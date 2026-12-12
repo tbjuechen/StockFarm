@@ -129,4 +129,17 @@ nav button:first-child {
 td {
   padding-block: 10px;
 }
+@media (max-width: 1100px) {
+  table {
+    min-width: 0;
+  }
+  th,
+  td {
+    padding-inline: 12px;
+  }
+  td:nth-child(3) {
+    white-space: normal;
+    min-width: 140px;
+  }
+}
 </style>
