@@ -12,6 +12,10 @@ from stockfarm.workers.metadata import scheduler
 WORKER = """
 import sqlite3, sys, time
 from stockfarm.workers.metadata.download import progress, authorize
+if sys.argv[2] == "download":
+    progress(2, "starting download", transfer={"rows": 0, "pages": 0, "total": None})
+    progress(2, "received page", transfer={"rows": 500, "pages": 1, "total": None, "cursor": "sh.600000"})
+    time.sleep(60)
 with sqlite3.connect(sys.argv[1]) as db:
     db.execute("INSERT INTO data_sources(code, name) VALUES ('test', 'test')")
     progress(6, "inside transaction")
@@ -71,3 +75,18 @@ def test_commit_authorization_wins(tmp_path, monkeypatch):
         wait_state(client, "succeeded")
         with connection(tmp_path / "metadata.db") as db:
             assert db.execute("SELECT code FROM data_sources").fetchall() == [("test",)]
+
+
+def test_cancel_download_preserves_last_page(tmp_path, monkeypatch):
+    launch(monkeypatch, tmp_path, "download")
+    with TestClient(app) as client:
+        client.post("/api/metadata/refresh")
+        run = wait_state(client, "received page")
+        url = "/api/processes/" + run["id"]
+        stats = run["transfers"]["2"]
+        assert stats["rows"] == 500 and stats["pages"] == 1
+        assert stats["cursor"] == "sh.600000" and stats["total"] is None
+        assert stats["received_at"] >= stats["started_at"]
+        assert client.post(url + "/cancel").status_code == 202
+        wait_state(client, "cancelled")
+        assert client.get(url).json()["transfers"]["2"] == stats
