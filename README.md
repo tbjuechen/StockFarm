@@ -2,7 +2,7 @@
 
 面向个人研究者的本地 A 股行情与量化模拟平台。
 
-**开发进度** · 已支持 SQLite 自动初始化和 BaoStock 沪深 A 股元数据同步。实时行情、历史回补和看板仍在开发中。
+**开发进度** · 已支持 SQLite 自动初始化、BaoStock 沪深 A 股元数据同步和进程管理页面。实时行情、历史回补和看板仍在开发中。
 
 ## 首期计划
 
@@ -40,6 +40,16 @@ uv run --locked --directory source/backend uvicorn stockfarm.main:app --reload
 ```
 
 访问[健康检查](http://127.0.0.1:8000/api/health)确认服务已启动。数据目录配置、测试命令和一期验收条件见[后端 README](source/backend/README.md)。
+
+## 打开进程管理页面
+
+保持后端运行，在另一个终端从仓库根目录启动 Vue 开发服务。
+
+```sh
+npm run dev --prefix source/frontend
+```
+
+打开 [进程管理](http://localhost:5173/)，可手动同步元数据、查看阶段进度、展开日志或终止下载。开发服务将 `/api` 转发至本机 8000 端口。取消边界与记录保留规则见[后端说明](source/backend/README.md#进程管理)。
 
 ## 项目边界
 
