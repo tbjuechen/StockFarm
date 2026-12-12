@@ -183,3 +183,28 @@ def test_spool_survives_interruption(tmp_path):
     with staging(tmp_path, "a", "b", False) as stage:
         assert [x[0] for x in outstanding(stage, [day], stocks)] == ["sz.000001"]
         assert list(read_day(stage, day)) == [list(ROWS[0])]
+
+
+def test_stock_job_spans_all_years(tmp_path, monkeypatch):
+    from stockfarm.workers.backfill import daily
+
+    jobs = []
+
+    def capture(stage, days, planned, workers, metrics):
+        assert metrics["total"] == 1 and metrics["unit"] == "stock"
+        jobs.extend(planned)
+        raise RuntimeError("plan only")
+
+    monkeypatch.setattr(daily, "download_stocks", capture)
+    with pytest.raises(RuntimeError, match="plan only"):
+        daily.by_stock(
+            None,
+            tmp_path,
+            "1990-12-19",
+            "2026-12-11",
+            True,
+            [20261211, 20200102, 19991231, 19901219],
+            [("sh.600000", 1, 19991110, None)],
+            2,
+        )
+    assert jobs == [("sh.600000", "1999-12-31", "2026-12-11")]

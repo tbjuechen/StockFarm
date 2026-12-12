@@ -58,7 +58,7 @@ def verify(metrics):
         raise RuntimeError(f"{metrics['failed']} 项未完成，请查看日志后重试")
 
 
-def download_block(stage, days, jobs, workers, metrics):
+def download_stocks(stage, days, jobs, workers, metrics):
     dates = set(days)
     metrics["range"] = f"{iso(days[-1])} 至 {iso(days[0])}"
     progress(1, f"{metrics['range']} · 待下载 {len(jobs)} 只股票", transfer=metrics)
@@ -76,36 +76,25 @@ def download_block(stage, days, jobs, workers, metrics):
 
 
 def by_stock(db, root, start, end, full, days, stocks, workers):
-    # Anchor four-year windows to the requested end, not to remaining dates.
-    blocks = {}
-    for day in days:
-        block = (int(end[:4]) - day // 10000) // 4
-        blocks.setdefault(block, []).append(day)
-    total = sum(
-        sum(1 for _ in stock_ranges(chunk, stocks)) for chunk in blocks.values()
-    )
-    downloads = stats(total)
-    commits = stats(len(days))
-    for index, chunk in blocks.items():
-        with staging(root, start, f"{end}-{index}", full) as stage:
-            jobs = outstanding(stage, chunk, stocks)
-            reused = sum(1 for _ in stock_ranges(chunk, stocks)) - len(jobs)
-            downloads["reused"] = downloads.get("reused", 0) + reused
-            downloads["rows"] += reused
-            downloads["pages"] += reused
-            download_block(stage, chunk, jobs, workers, downloads)
-            progress(2, "逐日校验并写入 " + downloads["range"], transfer=commits)
-            began = monotonic()
-            prior_ms = commits.get("write_ms", 0)
-            for day in chunk:
-                message = publish(db, day, read_day(stage, day), stocks, commits)
-                commits["write_ms"] = prior_ms + round((monotonic() - began) * 1000)
-                progress(2, message, transfer={**commits, "cursor": iso(day)})
-            if commits["failed"]:
-                with stage:
-                    stage.execute("DELETE FROM ready")
-            verify(commits)
-            verify(downloads)
+    with staging(root, start, end, full) as stage:
+        jobs = outstanding(stage, days, stocks)
+        total = sum(1 for _ in stock_ranges(days, stocks))
+        reused = total - len(jobs)
+        downloads = stats(total)
+        downloads.update(unit="stock", reused=reused, rows=reused, pages=reused)
+        download_stocks(stage, days, jobs, workers, downloads)
+        commits = stats(len(days))
+        progress(2, "逐日校验并写入 " + downloads["range"], transfer=commits)
+        began = monotonic()
+        for day in days:
+            message = publish(db, day, read_day(stage, day), stocks, commits)
+            commits["write_ms"] = round((monotonic() - began) * 1000)
+            progress(2, message, transfer={**commits, "cursor": iso(day)})
+        if commits["failed"]:
+            with stage:
+                stage.execute("DELETE FROM ready")
+        verify(commits)
+        verify(downloads)
 
 
 def main(start, end, mode, strategy, workers):

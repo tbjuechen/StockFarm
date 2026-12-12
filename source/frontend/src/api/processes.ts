@@ -51,6 +51,7 @@ export async function request<T>(
 export interface Transfer {
   rows: number;
   pages: number;
+  unit?: "stock";
   active?: string[];
   requests?: number;
   download_ms?: number;

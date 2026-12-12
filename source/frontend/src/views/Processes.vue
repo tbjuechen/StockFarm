@@ -226,7 +226,9 @@ onUnmounted(() => {
                     {{ r.transfers[r.step].total }}
                     {{
                       r.options.strategy === "stock" && r.step === 1
-                        ? "批"
+                        ? r.transfers[1]?.unit === "stock"
+                          ? "只"
+                          : "批"
                         : "天"
                     }}</span
                   ><span v-else-if="r.transfers[r.step]"

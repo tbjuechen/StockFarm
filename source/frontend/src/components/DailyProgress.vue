@@ -4,6 +4,9 @@ import { count, type Run, type Transfer } from "../api/processes";
 const props = defineProps<{ run: Run; clock: number }>();
 const stock = computed(() => props.run.options?.strategy === "stock");
 const dl = computed(() => props.run.transfers[1]);
+const stockUnit = computed(() =>
+  dl.value && dl.value.unit !== "stock" ? "批" : "只",
+);
 const saved = computed(() => props.run.transfers[stock.value ? 2 : 1]);
 const live = computed(() => props.run.state === "running");
 const qps = computed(() => {
@@ -20,7 +23,7 @@ const tracks = computed(() => [
   {
     name: stock.value ? "股票下载" : "交易日回补",
     t: dl.value,
-    unit: stock.value ? "批" : "天",
+    unit: stock.value ? stockUnit.value : "天",
   },
   ...(stock.value ? [{ name: "逐日入库", t: saved.value, unit: "天" }] : []),
 ]);
@@ -93,7 +96,7 @@ const estimate = computed(() => {
           <span>停牌记录</span><b>{{ count(saved?.suspended ?? 0) }}</b>
         </div>
         <div :class="{ error: dl?.failed || saved?.failed }">
-          <span>失败{{ stock ? "（批 / 天）" : "天数" }}</span
+          <span>失败{{ stock ? "（" + stockUnit + " / 天）" : "天数" }}</span
           ><b
             >{{ stock ? (dl?.failed ?? 0) + " / " : ""
             }}{{ saved?.failed ?? 0 }}</b
@@ -104,7 +107,9 @@ const estimate = computed(() => {
     <footer>
       <span v-if="dl?.range">{{ dl.range }}</span>
       <span v-if="stock && dl?.records">已接收 {{ count(dl.records) }} 条</span
-      ><span v-if="dl?.reused">复用 {{ count(dl.reused) }} 批</span>
+      ><span v-if="dl?.reused"
+        >复用 {{ count(dl.reused) }} {{ stockUnit }}</span
+      >
       <span v-if="live && run.step === 1 && dl?.active?.length"
         >下载中　{{ dl.active.join(" · ") }}</span
       >
