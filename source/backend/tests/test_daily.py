@@ -272,3 +272,53 @@ def test_chart_api(tmp_path, monkeypatch):
             bar["turnover"],
             bar["turnover_rate"],
         ) == (20261211, 10.1234, 120, 1234.57, 0.015)
+
+
+def test_sync_one_stock(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from test_processes import wait_state
+
+    from stockfarm.main import app
+    from stockfarm.services.backfill.daily import FIELDS
+
+    seed(tmp_path)
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    (tmp_path / "baostock.py").write_text(f"""
+class Result:
+    error_code="0"
+    fields={FIELDS.split()!r}
+    per_page_count="2000"
+    cur_row_num=0
+    def next(self): return self.cur_row_num<len(self.data)
+    def get_row_data(self):
+        self.cur_row_num+=1
+        return self.data[self.cur_row_num-1]
+def login():return Result()
+def logout():pass
+def query_history_k_data_plus(code,fields,start,end,freq,adjust):
+    assert code=="sh.600000"
+    result=Result()
+    result.data=[(day,*{ROWS[0][1:]!r}) for day in [start,end]]
+    return result
+""")
+    with store(tmp_path) as db:
+        save_day(
+            db,
+            20261211,
+            "prior",
+            *normalize(20261211, ROWS, universe(db)),
+            lambda: None,
+        )
+    with TestClient(app) as client:
+        assert client.post("/api/daily/sync/unknown").status_code == 404
+        assert client.post("/api/daily/sync/600000.SH").status_code == 202
+        run = wait_state(client, "succeeded")
+        assert run["options"]["symbol"] == "600000.SH"
+        assert run["transfers"]["1"]["requests"] == 1
+        assert len(client.get("/api/daily/bars/600000.SH").json()["bars"]) == 2
+        with store(tmp_path) as db:
+            assert plan(db, 20261210, 20261211)[0] == [20261210]
+            assert db.execute(
+                "SELECT count(*) FROM meta.instrument_status"
+            ).fetchone() == (3,)

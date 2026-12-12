@@ -9,6 +9,7 @@ from stockfarm.storage.repositories.bars.daily import (
     plan,
     search_stocks,
     store,
+    target_stock,
 )
 from stockfarm.workers.metadata.scheduler import SHANGHAI
 
@@ -77,3 +78,30 @@ def bars(request: Request, symbol: str):
     if result is None:
         raise HTTPException(404, "未找到该股票，请检查代码或同步证券资料")
     return result
+
+
+@router.post("/sync/{symbol}", status_code=202)
+async def sync_stock(request: Request, symbol: str):
+    scheduler = request.app.state.metadata
+    symbol = symbol.upper()
+    with store(scheduler.path.parent) as db:
+        stock = target_stock(db, symbol)
+        if not stock:
+            raise HTTPException(404, "未找到股票，请先同步证券资料")
+        first, last = db.execute(
+            """SELECT min(trade_date),max(trade_date) FROM meta.trading_calendar
+        WHERE exchange='SH' AND is_open=1 AND trade_date>=? AND trade_date<? AND trade_date<=?""",
+            (stock[2], stock[3] or 99999999, cutoff().strftime("%Y%m%d")),
+        ).fetchone()
+    if not first:
+        raise HTTPException(422, "上市区间内暂无可用交易日，请检查交易日历")
+    options = Backfill(
+        start=date.fromisoformat(str(first)),
+        end=date.fromisoformat(str(last)),
+        mode="full",
+        strategy="stock",
+    )
+    run_id = scheduler.request_daily(options, symbol=symbol)
+    if not run_id:
+        raise HTTPException(409, "已有 BaoStock 任务正在执行，请稍后再试")
+    return {"id": run_id, "symbol": symbol}

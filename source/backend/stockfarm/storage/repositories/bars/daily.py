@@ -155,3 +155,12 @@ def search_stocks(root, query):
                 {"q": query.strip().upper()},
             )
         ]
+
+
+def target_stock(db, symbol):
+    return db.execute(
+        """SELECT m.source_symbol,i.id,i.list_date,i.delist_date
+        FROM meta.instruments i JOIN meta.instrument_mappings m ON m.instrument_id=i.id
+        WHERE i.symbol=? AND i.asset_type='STOCK' AND m.source='baostock'""",
+        (symbol,),
+    ).fetchone()

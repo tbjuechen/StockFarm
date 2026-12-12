@@ -13,6 +13,7 @@ from stockfarm.storage.repositories.bars.daily import (
     save_batch,
     save_day,
     store,
+    target_stock,
     universe,
 )
 from stockfarm.storage.repositories.bars.stocks import stock_plan
@@ -61,7 +62,7 @@ def verify(metrics):
 BATCH_SIZE = 10
 
 
-def by_stock(db, full, days, stocks, workers):
+def by_stock(db, full, days, stocks, workers, single=False):
     db.execute("PRAGMA main.cache_size=-65536")
     db.execute("PRAGMA meta.cache_size=-65536")
     planned, specs, coverage = stock_plan(db, days, stocks, full)
@@ -73,7 +74,7 @@ def by_stock(db, full, days, stocks, workers):
         reused=reused,
         rows=reused,
         pages=reused,
-        batch_size=BATCH_SIZE,
+        batch_size=1 if single else BATCH_SIZE,
         committed=0,
         write_ms=0,
         range=f"{iso(days[-1])} 至 {iso(days[0])}",
@@ -93,6 +94,15 @@ def by_stock(db, full, days, stocks, workers):
             if invalidate
             else set()
         )
+        if single:
+            # Never promote one stock to a full-market checkpoint.
+            old = dict(
+                db.execute(
+                    "SELECT trade_date,is_trading FROM meta.instrument_status WHERE instrument_id=?",
+                    (stocks[0][1],),
+                )
+            )
+            affected = {d for _, d, trading, _ in batch[0][1] if old.get(d) != trading}
         save_batch(db, batch, authorize, affected)
         invalidate.difference_update(affected)
         elapsed = round((monotonic() - began) * 1000)
@@ -109,7 +119,11 @@ def by_stock(db, full, days, stocks, workers):
         )
         batch.clear()
 
-    progress(1, f"待下载 {len(jobs)} 只 · 每 {BATCH_SIZE} 只提交", transfer=metrics)
+    progress(
+        1,
+        f"待下载 {len(jobs)} 只 · 每 {metrics['batch_size']} 只提交",
+        transfer=metrics,
+    )
     for key, rows in download(jobs, workers, metrics):
         metrics["pages"] += 1
         pk, first, last, n = specs[key]
@@ -123,9 +137,12 @@ def by_stock(db, full, days, stocks, workers):
             metrics["rows"] += 1
             metrics["records"] = metrics.get("records", 0) + len(rows)
             metrics["message"] = f"{key} 已下载 · {len(rows):,} 条"
-            if len(batch) == BATCH_SIZE:
+            if len(batch) == metrics["batch_size"]:
                 flush()
     flush()
+    if single:
+        verify(metrics)
+        return
     progress(2, "核对交易日覆盖")
     complete = coverage.finish(db, os.environ["STOCKFARM_RUN_ID"], authorize)
     summary = stats(len(days))
@@ -141,11 +158,18 @@ def by_stock(db, full, days, stocks, workers):
     verify(summary)
 
 
-def main(start, end, mode, strategy, workers):
+def main(start, end, mode, strategy, workers, symbol=None):
     root = data_directory()
     workers = int(workers)
     with store(root) as db:
         days, _ = plan(db, day_number(start), day_number(end), mode == "full")
+        if symbol:
+            stock = target_stock(db, symbol)
+            if not stock or not days:
+                raise ValueError("未找到可同步的股票或交易日")
+            by_stock(db, True, days, [stock], 1, single=True)
+            progress(2, f"{symbol} 已同步")
+            return
         stocks = universe(db)
         if strategy == "stock":
             by_stock(db, mode == "full", days, stocks, workers)
