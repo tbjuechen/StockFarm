@@ -52,9 +52,12 @@ def normalize(day, rows, universe):
 
 def append_quote(pk, day, fields, bars, statuses):
     o, h, l, c, prev, volume, amount, turn, trading, st = fields
-
-    statuses.append((pk, day, flag(trading), flag(st) if st else None))
-    if trading == "1":
+    is_trading = flag(trading)
+    # BaoStock occasionally marks a no-trade day as trading with blank volume and amount.
+    if is_trading and not volume and not amount:
+        is_trading = 0
+    statuses.append((pk, day, is_trading, flag(st) if st else None))
+    if is_trading:
         bars.append(bar_values(pk, day, o, h, l, c, prev, volume, amount, turn))
 
 
