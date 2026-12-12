@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, onUnmounted } from "vue";
+import MetadataCatalog from "./views/MetadataCatalog.vue";
 import Processes from "./views/Processes.vue";
 import Instruments from "./views/Instruments.vue";
 import TradingCalendar from "./views/TradingCalendar.vue";
@@ -23,7 +24,26 @@ const pages = [
     icon: "M3 5h18v16H3zM3 10h18M8 3v4M16 3v4M7 14h3M14 14h3M7 17h3",
     view: TradingCalendar,
   },
+  {
+    path: "#/trading-status",
+    label: "交易状态",
+    icon: "M3 12h4l3-6 4 12 3-6h4",
+    view: MetadataCatalog,
+  },
+  {
+    path: "#/industries",
+    label: "行业分类",
+    icon: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+    view: MetadataCatalog,
+  },
+  {
+    path: "#/sources",
+    label: "数据源与同步版本",
+    icon: "M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0",
+    view: MetadataCatalog,
+  },
 ];
+const groupOpen = ref(true);
 const sidebarKey = "stockfarm.sidebar.collapsed";
 const collapsed = ref(localStorage.getItem(sidebarKey) === "true");
 const toggleLabel = computed(() => (collapsed.value ? "展开侧栏" : "收起侧栏"));
@@ -38,6 +58,7 @@ const current = computed(
 );
 function navigate() {
   hash.value = location.hash;
+  if (current.value !== pages[0]) groupOpen.value = true;
 }
 window.addEventListener("hashchange", navigate);
 onUnmounted(() => window.removeEventListener("hashchange", navigate));
@@ -57,6 +78,7 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
         ><span>StockFarm</span></strong
       >
       <button
+        class="toggle"
         type="button"
         :aria-label="toggleLabel"
         :title="toggleLabel"
@@ -70,25 +92,63 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
       </button>
       <nav id="sidebar-links" aria-label="功能列表">
         <a
-          v-for="page in pages"
-          :key="page.path"
-          :href="page.path"
-          :aria-label="page.label"
-          :title="collapsed ? page.label : undefined"
-          :aria-current="page.path === current.path ? 'page' : undefined"
-          ><svg width="18" viewBox="0 0 24 24" aria-hidden="true">
-            <path :d="page.icon" /></svg
-          ><span>{{ page.label }}</span></a
+          :href="pages[0].path"
+          :aria-current="current === pages[0] ? 'page' : undefined"
+          aria-label="进程管理"
+          title="进程管理"
         >
+          <svg width="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path :d="pages[0].icon" /></svg
+          ><span>进程管理</span>
+        </a>
+        <button
+          class="group"
+          aria-label="元数据管理"
+          title="元数据管理"
+          aria-controls="metadata-links"
+          :aria-expanded="groupOpen"
+          @click="groupOpen = !groupOpen"
+        >
+          <svg width="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 6h7l2 2h9v12H3z" />
+          </svg>
+          <span>元数据管理</span>
+          <svg class="arrow" width="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="m5 3 5 5-5 5" />
+          </svg>
+        </button>
+        <div id="metadata-links" v-show="groupOpen">
+          <a
+            v-for="page in pages.slice(1)"
+            :key="page.path"
+            :href="page.path"
+            :aria-label="page.label"
+            :title="collapsed ? page.label : undefined"
+            :aria-current="page === current ? 'page' : undefined"
+          >
+            <svg width="18" viewBox="0 0 24 24" aria-hidden="true">
+              <path :d="page.icon" />
+            </svg>
+            <span>{{ page.label }}</span></a
+          >
+        </div>
       </nav>
     </aside>
-    <component :is="current.view" />
+    <component
+      :is="current.view"
+      :key="current.path"
+      v-bind="
+        current.view === MetadataCatalog
+          ? { page: current.path.slice(2), title: current.label }
+          : {}
+      "
+    />
   </div>
 </template>
 <style scoped>
 .layout {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
+  grid-template-columns: 210px minmax(0, 1fr);
   min-height: 100vh;
 }
 aside {
@@ -105,8 +165,11 @@ aside nav {
   height: auto;
   padding: 0;
   margin-top: 30px;
+  max-height: calc(100vh - 118px);
+  overflow-y: auto;
   border: 0;
 }
+.group,
 a {
   display: flex;
   align-items: center;
@@ -116,6 +179,7 @@ a {
   text-decoration: none;
   border-radius: 7px;
 }
+.group:hover,
 a:hover {
   background: #f5f7f8;
 }
@@ -131,7 +195,7 @@ aside {
   height: 100vh;
   z-index: 1;
 }
-button {
+.toggle {
   position: absolute;
   top: 27px;
   right: -13px;
@@ -145,7 +209,7 @@ button {
   border: 1px solid #dfe6e9;
   border-radius: 50%;
 }
-button:hover {
+.toggle:hover {
   color: #08775f;
   background: #f0faf7;
 }
@@ -157,8 +221,32 @@ a svg {
   stroke-linejoin: round;
   stroke-width: 1.8;
 }
-.collapsed button svg {
+.collapsed .toggle svg {
   transform: rotate(180deg);
+}
+.group {
+  margin: 0;
+  height: auto;
+  border: 0;
+  white-space: nowrap;
+}
+.arrow {
+  margin-left: auto;
+}
+.group[aria-expanded="true"] .arrow {
+  transform: rotate(90deg);
+}
+#metadata-links {
+  display: grid;
+  gap: 3px;
+  margin-left: 24px;
+  border-left: 1px solid #dfe6e9;
+  padding-left: 8px;
+}
+#metadata-links a {
+  font-size: 13px;
+  padding: 10px 8px;
+  gap: 7px;
 }
 @media (min-width: 721px) {
   .layout.collapsed {
@@ -170,6 +258,15 @@ a svg {
   .collapsed span {
     display: none;
   }
+  .collapsed .arrow {
+    display: none;
+  }
+  .collapsed #metadata-links {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .collapsed .group,
   .collapsed a,
   .collapsed strong {
     justify-content: center;
@@ -181,14 +278,14 @@ a svg {
     height: auto;
     position: relative;
   }
-  button {
+  .toggle {
     top: 15px;
     right: 16px;
   }
-  button svg {
+  .toggle svg {
     transform: rotate(90deg);
   }
-  .collapsed button svg {
+  .collapsed .toggle svg {
     transform: rotate(-90deg);
   }
   .collapsed aside nav {
@@ -208,6 +305,15 @@ a svg {
     flex-wrap: wrap;
     margin-top: 12px;
   }
+  #metadata-links {
+    display: flex;
+    flex-wrap: wrap;
+    margin: 0;
+    border: none;
+    padding: 0;
+    width: 100%;
+  }
+  .group,
   a {
     padding: 6px 12px;
   }
