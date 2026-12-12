@@ -2,7 +2,7 @@
 
 面向个人研究者的本地 A 股行情与量化模拟平台。
 
-**项目处于设计阶段。** 当前仓库提供目录骨架、依赖锁文件和设计文档，尚无可运行的应用。
+**开发进度** · 已支持本地 SQLite 初始化。行情采集、历史回补和看板仍在开发中。
 
 ## 首期计划
 
@@ -30,6 +30,22 @@ npm ci --prefix source/frontend
 ```
 
 后端虚拟环境位于 `source/backend/.venv`。前后端分别维护锁文件。变更依赖和提交代码前请阅读[贡献指南](CONTRIBUTING.md)。
+
+## 初始化本地数据库
+
+在仓库根目录执行以下命令。初始化无需联网获取行情，可重复运行，已有业务数据会保留。
+
+```sh
+uv run --locked --directory source/backend python -m stockfarm.storage
+```
+
+默认在 `data/` 创建 `metadata.db`、`daily.db`、`system.db` 和 `user.db`。可在命令末尾添加 `--data-dir data/dev`，或设置环境变量 `STOCKFARM_DATA_DIR`。命令行参数优先，相对路径从仓库根目录解析。请使用 SQLite 3.37 或更高版本以支持 STRICT 表。
+
+运行后端测试：
+
+```sh
+uv run --locked --directory source/backend pytest -q
+```
 
 ## 项目边界
 

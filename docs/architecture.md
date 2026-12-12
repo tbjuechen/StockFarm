@@ -1,6 +1,6 @@
 # StockFarm 架构设计
 
-首版面向本机部署。以下是拟实现的运行方式，当前提交仅包含目录和依赖配置。
+首版面向本机部署。SQLite 初始化已实现，以下运行流程为后续规划。
 
 ```mermaid
 flowchart LR
@@ -45,14 +45,22 @@ flowchart LR
 
 存储后端按数据集配置，首版用内存与 SQLite。运行数据放在根目录 `data/`，不入库。每个 SQLite 文件由单一写入任务批量提交。先提交行情再推进检查点，跨文件中断时允许幂等重放。
 
-| 文件 | 计划表 | 关键约束 |
+| 文件 | 已初始化的表 | 关键约束 |
 | --- | --- | --- |
-| metadata.db | instruments、trading_calendar、instrument_status、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
+| metadata.db | instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
 | daily.db | bars_1d | 不复权日线按证券和交易日唯一 |
 | system.db | sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
 | user.db | watchlist_groups、watchlist_items | 同一组内证券唯一 |
 
 价格按元放大 10,000 倍存整数，成交量用股，成交额用分。交易日期使用上海时区 YYYYMMDD，时间戳使用 Unix 毫秒。分钟线、复权因子和按日归档的秒级快照后续扩展。
+
+## SQLite 初始化与升级
+
+在启动采集和 API 进程前调用 `stockfarm.storage.backends.sqlite.initialize_databases()`。初始化仅处理上表中的四个文件，不下载数据或导入其他数据库。所有连接通过 `connection(path)` 开启外键检查、5 秒锁等待和 NORMAL 同步模式。初始化时启用 WAL。跨库证券 ID 的一致性由写入服务检查。
+
+每个文件独立使用 `PRAGMA user_version` 记录版本。首次建表执行 [001 迁移](../source/backend/stockfarm/storage/migrations/001)。新增版本时保留旧脚本，按序增加迁移目录，每个库各提供一份同名 SQL 文件，无变更时可留空。更新版本常量和预期表集合。SQL 每条语句以分号结束并换行，事务由初始化模块管理。
+
+单库迁移在写锁内执行，失败时回滚该库。已完成的其他库保留版本，修复后可重新执行。遇到无版本的非空库、超出支持范围的版本或缺失预期表时停止并报告错误，不自动删除数据。
 
 ## 后端目录职责
 
