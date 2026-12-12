@@ -115,3 +115,43 @@ def save_batch(db, batch, authorize, invalidate=()):
             stamp,
         )
         authorize()
+
+
+def chart_data(root, symbol):
+    """Return final unadjusted prices in yuan, volume in shares, turnover in yuan."""
+    import sqlite3
+
+    with store(root) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        stock = db.execute(
+            """SELECT id,symbol,name,exchange,status FROM meta.instruments
+            WHERE asset_type='STOCK' AND symbol=?""",
+            (symbol,),
+        ).fetchone()
+        if not stock:
+            return None
+        bars = db.execute(
+            """SELECT trade_date,open/10000.0 AS open,high/10000.0 AS high,
+            low/10000.0 AS low,close/10000.0 AS close,prev_close/10000.0 AS prev_close,
+            volume,amount/100.0 AS turnover,turnover_rate
+            FROM bars_1d WHERE instrument_id=? AND is_final=1 ORDER BY trade_date""",
+            (stock["id"],),
+        )
+        return {**dict(stock), "bars": [dict(row) for row in bars]}
+
+
+def search_stocks(root, query):
+    with connection(root / "metadata.db") as db:
+        return [
+            {"symbol": symbol, "name": name}
+            for symbol, name in db.execute(
+                """
+            SELECT symbol,name FROM instruments WHERE asset_type='STOCK'
+            AND (instr(symbol,:q)>0 OR instr(name,:q)>0 OR instr(exchange||code,:q)>0)
+            ORDER BY (code=:q OR name=:q OR symbol=:q) DESC, (status='LISTED') DESC,
+                     (instr(code,:q)=1) DESC, symbol LIMIT 12
+        """,
+                {"q": query.strip().upper()},
+            )
+        ]

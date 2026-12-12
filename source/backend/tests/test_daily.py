@@ -237,3 +237,38 @@ def test_stock_batches_resume_and_tail(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="cancel"):
             daily.by_stock(db, True, [day], stocks, 2)
         assert count() == 12 and plan(db, day, day)[1]["bars"] == 12
+
+
+def test_chart_api(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from stockfarm.main import app
+
+    seed(tmp_path)
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    with store(tmp_path) as db:
+        for day in [20261211, 20261210]:
+            raw = [(f"2026-12-{day % 100}", *r[1:]) for r in ROWS]
+            save_day(
+                db, day, "sample", *normalize(day, raw, universe(db)), lambda: None
+            )
+        with db:
+            db.execute("UPDATE bars_1d SET is_final=0 WHERE trade_date=20261210")
+    with TestClient(app) as client:
+        for q in ["甲", "600000", "sh600000"]:
+            assert (
+                client.get("/api/daily/search", params={"q": q}).json()[0]["symbol"]
+                == "600000.SH"
+            )
+        url = "/api/daily/bars/"
+        assert client.get(url + "missing").status_code == 404
+        assert client.get(url + "000001.SZ").json()["bars"] == []
+        result = client.get(url + "600000.sh").json()
+        (bar,) = result["bars"]
+        assert (
+            bar["trade_date"],
+            bar["open"],
+            bar["volume"],
+            bar["turnover"],
+            bar["turnover_rate"],
+        ) == (20261211, 10.1234, 120, 1234.57, 0.015)

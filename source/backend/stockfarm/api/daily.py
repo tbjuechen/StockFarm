@@ -1,10 +1,15 @@
 from datetime import date, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from stockfarm.storage.repositories.bars.daily import plan, store
+from stockfarm.storage.repositories.bars.daily import (
+    chart_data,
+    plan,
+    search_stocks,
+    store,
+)
 from stockfarm.workers.metadata.scheduler import SHANGHAI
 
 router = APIRouter(prefix="/api/daily", tags=["daily"])
@@ -59,3 +64,16 @@ async def backfill(request: Request, body: Backfill):
     if not run_id:
         raise HTTPException(409, "已有 BaoStock 任务正在执行")
     return {"id": run_id, **info}
+
+
+@router.get("/search")
+def search(request: Request, q: str = Query(min_length=1, max_length=40)):
+    return search_stocks(request.app.state.metadata.path.parent, q)
+
+
+@router.get("/bars/{symbol}")
+def bars(request: Request, symbol: str):
+    result = chart_data(request.app.state.metadata.path.parent, symbol.upper())
+    if result is None:
+        raise HTTPException(404, "未找到该股票，请检查代码或同步证券资料")
+    return result
