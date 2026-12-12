@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, onUnmounted } from "vue";
+import { computed, ref, onUnmounted, defineAsyncComponent } from "vue";
 import MetadataCatalog from "./views/MetadataCatalog.vue";
 import Processes from "./views/Processes.vue";
 import Instruments from "./views/Instruments.vue";
 import TradingCalendar from "./views/TradingCalendar.vue";
 
+const stockPage = {
+  path: "#/stock",
+  label: "个股看板",
+  view: defineAsyncComponent(() => import("./views/Stock.vue")),
+};
 const pages = [
   {
     path: "#/processes",
@@ -58,12 +63,15 @@ function readPath() {
   return location.hash;
 }
 const hash = ref(readPath());
-const current = computed(
-  () => pages.find((p) => p.path === hash.value) ?? pages[0],
+const current = computed(() =>
+  hash.value.split("/")[1] === "stock"
+    ? stockPage
+    : (pages.find((p) => p.path === hash.value) ?? pages[0]),
 );
 function navigate() {
   hash.value = readPath();
-  if (current.value !== pages[0]) groupOpen.value = true;
+  if (current.value !== pages[0] && current.value !== stockPage)
+    groupOpen.value = true;
 }
 window.addEventListener("hashchange", navigate);
 onUnmounted(() => window.removeEventListener("hashchange", navigate));
@@ -106,6 +114,18 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
             <path :d="pages[0].icon" /></svg
           ><span>进程管理</span>
         </a>
+        <a
+          href="#/stock"
+          :aria-current="current === stockPage ? 'page' : undefined"
+          title="个股看板"
+          aria-label="个股看板"
+        >
+          <svg width="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M5 5v4m0 7v4M3 9h4v7H3zM12 2v3m0 9v4M10 5h4v9h-4zM19 7v4m0 7v4m-2-11h4v7h-4z"
+            /></svg
+          ><span>个股看板</span>
+        </a>
         <button
           class="group"
           aria-label="元数据管理"
@@ -141,11 +161,13 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
     </aside>
     <component
       :is="current.view"
-      :key="current.path"
+      :key="hash"
       v-bind="
-        current.view === MetadataCatalog
-          ? { page: current.path.slice(2), title: current.label }
-          : {}
+        current === stockPage
+          ? { symbol: hash.split('/')[2] || '600006.SH' }
+          : current.view === MetadataCatalog
+            ? { page: current.path.slice(2), title: current.label }
+            : {}
       "
     />
   </div>

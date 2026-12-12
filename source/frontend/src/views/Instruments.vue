@@ -95,7 +95,9 @@ onMounted(() => load(0));
           </thead>
           <tbody>
             <tr v-for="r in rows" :key="r.symbol">
-              <td>{{ r.symbol }}</td>
+              <td>
+                <a :href="'#/stock/' + r.symbol">{{ r.symbol }}</a>
+              </td>
               <td>{{ r.name }}</td>
               <td>{{ r.industry ?? "—" }}</td>
               <td>{{ formatDate(r.list_date) }}</td>
@@ -126,6 +128,14 @@ onMounted(() => load(0));
   </main>
 </template>
 <style scoped>
+a {
+  color: #08775f;
+  text-decoration: none;
+  font-weight: 550;
+}
+a:hover {
+  text-decoration: underline;
+}
 nav button {
   margin: 0 0 0 12px;
   white-space: nowrap;
