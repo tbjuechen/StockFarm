@@ -14,25 +14,24 @@ SHANGHAI = ZoneInfo("Asia/Shanghai")
 logger = logging.getLogger("uvicorn.error")
 
 
-async def run_download(path):
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "stockfarm.workers.metadata.download",
-        env={**os.environ, "STOCKFARM_DATA_DIR": str(path.parent)},
-        stderr=asyncio.subprocess.PIPE,
+STAGES = [
+    "登录",
+    "交易日历",
+    "证券资料",
+    "交易状态",
+    "行业分类",
+    "校验",
+    "写入",
+    "提交",
+]
+
+
+async def run_download(path, manager, run):
+    await manager.execute(
+        run,
+        [sys.executable, "-u", "-m", "stockfarm.workers.metadata.download"],
+        {**os.environ, "STOCKFARM_DATA_DIR": str(path.parent)},
     )
-    try:
-        _, stderr = await asyncio.wait_for(process.communicate(), timeout=600)
-    except TimeoutError as exc:
-        raise RuntimeError("BaoStock download exceeded 10 minutes") from exc
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-    if process.returncode:
-        detail = stderr.decode(errors="replace").strip().splitlines()
-        raise RuntimeError(detail[-1][:300] if detail else "Metadata download failed")
 
 
 def next_delay(snapshot, now):
@@ -51,7 +50,9 @@ def next_delay(snapshot, now):
 
 
 class MetadataScheduler:
-    def __init__(self):
+    def __init__(self, manager):
+        self.manager = manager
+        self.pending = None
         self.path = data_directory() / "metadata.db"
         self.running = False
         self.error = None
@@ -60,6 +61,7 @@ class MetadataScheduler:
     def request(self):
         if self.running or self.requested.is_set():
             return False
+        self.pending = self.manager.register("沪深 A 股元数据", "手动", STAGES)
         self.requested.set()
         return True
 
@@ -72,10 +74,13 @@ class MetadataScheduler:
 
     async def run(self):
         auto = os.getenv("STOCKFARM_METADATA_AUTO", "1") != "0"
+        cancelled_at = None
         while True:
             delay = None
             if auto:
                 snapshot = await asyncio.to_thread(current, self.path)
+                if cancelled_at:
+                    snapshot = {"synced_at": cancelled_at}
                 delay = (
                     900 if self.error else next_delay(snapshot, datetime.now(SHANGHAI))
                 )
@@ -84,12 +89,20 @@ class MetadataScheduler:
                     await asyncio.wait_for(self.requested.wait(), timeout=delay)
                 except TimeoutError:
                     pass
+            run = self.pending or self.manager.register(
+                "沪深 A 股元数据", "自动", STAGES
+            )
+            self.pending = None
             self.requested.clear()
             self.running = True
             self.error = None
             try:
-                await run_download(self.path)
-                logger.info("BaoStock metadata updated")
+                if run.stop.is_set():
+                    run.finish("cancelled", "已取消，未启动下载")
+                else:
+                    await run_download(self.path, self.manager, run)
+                cancelled_at = run.finished_at if run.state == "cancelled" else None
+                logger.info("Metadata refresh: %s", run.state)
             except Exception as exc:
                 self.error = str(exc)
                 logger.exception("Metadata refresh failed, retaining cached data")

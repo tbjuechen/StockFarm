@@ -17,13 +17,14 @@ def test_startup_refresh_and_failure(tmp_path, monkeypatch):
     started = Event()
     calls = []
 
-    async def download(path):
+    async def download(path, manager, run):
         calls.append(path)
         started.set()
         if len(calls) == 1:
             while not release.is_set():
                 await asyncio.sleep(0.01)
             publish(path, normalize(*sample()))
+            run.finish("succeeded", "ok")
         else:
             raise ValueError("unavailable")
 

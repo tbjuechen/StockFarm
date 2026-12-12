@@ -6,6 +6,8 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 
 from .api.metadata import router
+from .api.processes import router as process_router
+from .services.processes.manager import ProcessManager
 from .storage.backends.sqlite import initialize_databases
 from .workers.metadata.scheduler import MetadataScheduler
 
@@ -14,7 +16,8 @@ from .workers.metadata.scheduler import MetadataScheduler
 async def lifespan(app: FastAPI):
     # Wait for every database before accepting requests or starting collectors.
     await to_thread(initialize_databases)
-    app.state.metadata = MetadataScheduler()
+    app.state.processes = ProcessManager()
+    app.state.metadata = MetadataScheduler(app.state.processes)
     worker = create_task(app.state.metadata.run())
     try:
         yield
@@ -26,6 +29,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="StockFarm", version="0.1.0", lifespan=lifespan)
 app.include_router(router)
+app.include_router(process_router)
 
 
 @app.get("/api/health")

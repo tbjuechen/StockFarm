@@ -1,0 +1,160 @@
+"""Single-event-loop supervisor. Only backend code can register worker commands."""
+
+import asyncio
+import json
+import time
+from collections import deque
+from uuid import uuid4
+
+TERMINAL = {"succeeded", "cancelled", "failed", "unknown"}
+
+
+def now():
+    return time.time_ns() // 1_000_000
+
+
+class Run:
+    def __init__(self, name, trigger, stages):
+        self.id = uuid4().hex
+        self.name = name
+        self.trigger = trigger
+        self.stages = stages
+        self.started_at = now()
+        self.finished_at = None
+        self.pid = None
+        self.state = "starting"
+        self.step = 0
+        self.logs = deque(maxlen=500)
+        self.stop = asyncio.Event()
+        self.log("任务已创建")
+
+    def log(self, message, level="info"):
+        self.logs.append({"time": now(), "level": level, "message": message[:1000]})
+
+    def summary(self):
+        return {
+            "id": self.id,
+            "name": self.name,
+            "trigger": self.trigger,
+            "pid": self.pid,
+            "state": self.state,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "step": self.step,
+            "stages": self.stages,
+            "last": self.logs[-1]["message"],
+        }
+
+    def cancel(self):
+        if self.state in TERMINAL or self.state == "committing":
+            return False
+        if not self.stop.is_set():
+            self.state = "cancelling"
+            self.log("已收到取消请求，等待进程退出", "warning")
+            self.stop.set()
+        return True
+
+    def finish(self, state, message):
+        self.state = state
+        self.finished_at = now()
+        if state == "succeeded":
+            self.step = len(self.stages)
+        self.log(message, "error" if state in {"failed", "unknown"} else "info")
+
+
+class ProcessManager:
+    def __init__(self):
+        self.runs = {}
+
+    def register(self, name, trigger, stages):
+        finished = [key for key, run in self.runs.items() if run.state in TERMINAL]
+        for key in finished[:-99]:
+            del self.runs[key]
+        run = Run(name, trigger, stages)
+        self.runs[run.id] = run
+        return run
+
+    async def execute(self, run, command, env, timeout=600):
+        process = None
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                env=env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            run.pid = process.pid
+            if not run.stop.is_set():
+                run.state = "running"
+            run.log(f"进程已启动 · PID {run.pid}")
+            await asyncio.wait_for(_watch(process, run), timeout)
+            if run.stop.is_set():
+                run.finish("cancelled", "进程已停止，未提交本次数据")
+            elif process.returncode or run.state != "committing":
+                raise RuntimeError(f"进程退出码 {process.returncode}，未确认提交结果")
+            else:
+                run.finish("succeeded", "事务已提交")
+        except (Exception, asyncio.CancelledError) as exc:
+            if process and process.returncode is None:
+                await _terminate(process)
+            if run.state == "committing":
+                run.finish("unknown", "提交期间进程异常，请核对数据版本")
+            else:
+                run.finish(
+                    "failed",
+                    "下载超时"
+                    if isinstance(exc, TimeoutError)
+                    else str(exc) or "服务关闭",
+                )
+            raise
+
+
+async def _terminate(process):
+    if process.returncode is None:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+    await process.communicate()
+
+
+async def _watch(process, run):
+    reader = asyncio.create_task(_read(process, run))
+    cancel = asyncio.create_task(run.stop.wait())
+    try:
+        await asyncio.wait([reader, cancel], return_when=asyncio.FIRST_COMPLETED)
+        if run.stop.is_set():
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+            await _terminate(process)
+        else:
+            await reader
+    finally:
+        reader.cancel()
+        cancel.cancel()
+        await asyncio.gather(reader, cancel, return_exceptions=True)
+
+
+async def _read(process, run):
+    async for raw in process.stdout:
+        text = raw.decode(errors="replace").strip()
+        if not text.startswith("SF_EVENT "):
+            if text:
+                run.log(text)
+            continue
+        event = json.loads(text.removeprefix("SF_EVENT "))
+        if run.stop.is_set():
+            continue
+        if event["kind"] == "commit":
+            if run.state != "running":
+                raise RuntimeError("Invalid commit request")
+            # No await between checking cancellation and granting the commit.
+            run.state = "committing"
+            run.log("已授权提交，等待数据库确认")
+            process.stdin.write(b"COMMIT\n")
+            await process.stdin.drain()
+        else:
+            run.step = event["step"]
+            run.log(event["message"])
+    await process.wait()

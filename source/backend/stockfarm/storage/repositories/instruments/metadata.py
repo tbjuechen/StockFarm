@@ -29,7 +29,7 @@ def current(path):
         return latest(db)
 
 
-def publish(path, snapshot: Snapshot):
+def publish(path, snapshot: Snapshot, *, before_commit=None):
     counts = snapshot.counts()
     now = time_ns() // 1_000_000
     with connection(path) as db, db:
@@ -107,6 +107,9 @@ def publish(path, snapshot: Snapshot):
                 for key, count in counts.items()
             ),
         )
+
+        if before_commit is not None:
+            before_commit()
 
 
 def list_instruments(path, limit, offset, include_delisted):

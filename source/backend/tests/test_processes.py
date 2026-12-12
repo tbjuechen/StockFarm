@@ -1,0 +1,73 @@
+import os
+import sys
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from stockfarm.main import app
+from stockfarm.storage.backends.sqlite import connection
+from stockfarm.workers.metadata import scheduler
+
+WORKER = """
+import sqlite3, sys, time
+from stockfarm.workers.metadata.download import progress, authorize
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("INSERT INTO data_sources(code, name) VALUES ('test', 'test')")
+    progress(6, "inside transaction")
+    if sys.argv[2] == "block":
+        time.sleep(60)
+    authorize()
+    if sys.argv[2] == "commit":
+        time.sleep(0.2)
+"""
+
+
+def launch(monkeypatch, tmp_path, mode):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+
+    async def start(path, manager, run):
+        await manager.execute(
+            run,
+            [sys.executable, "-u", "-c", WORKER, str(path), mode],
+            os.environ.copy(),
+        )
+
+    monkeypatch.setattr(scheduler, "run_download", start)
+
+
+def wait_state(client, state):
+    end = time.monotonic() + 4
+    while time.monotonic() < end:
+        runs = client.get("/api/processes").json()
+        if runs and (runs[0]["state"] == state or runs[0]["last"] == state):
+            return runs[0]
+        time.sleep(0.01)
+    pytest.fail(f"Expected {state}: {runs}")
+
+
+def test_cancel_blocking_worker_rolls_back(tmp_path, monkeypatch):
+    launch(monkeypatch, tmp_path, "block")
+    with TestClient(app) as client:
+        assert client.post("/api/metadata/refresh").status_code == 202
+        run = wait_state(client, "inside transaction")
+        url = "/api/processes/" + run["id"]
+        assert client.get(url).json()["logs"][-1]["message"] == "inside transaction"
+        assert client.post(url + "/cancel").status_code == 202
+        wait_state(client, "cancelled")
+        assert client.post(url + "/cancel").status_code == 409
+        assert client.post("/api/processes/123/cancel").status_code == 404
+        with connection(tmp_path / "metadata.db") as db:
+            db.execute("BEGIN IMMEDIATE")
+            assert not db.execute("SELECT code FROM data_sources").fetchall()
+
+
+def test_commit_authorization_wins(tmp_path, monkeypatch):
+    launch(monkeypatch, tmp_path, "commit")
+    with TestClient(app) as client:
+        client.post("/api/metadata/refresh")
+        run = wait_state(client, "committing")
+        assert client.post("/api/processes/" + run["id"] + "/cancel").status_code == 409
+        wait_state(client, "succeeded")
+        with connection(tmp_path / "metadata.db") as db:
+            assert db.execute("SELECT code FROM data_sources").fetchall() == [("test",)]

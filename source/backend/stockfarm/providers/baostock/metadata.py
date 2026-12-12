@@ -22,7 +22,7 @@ def read_rows(result, fields):
     return rows
 
 
-def download(today: date):
+def download(today: date, progress):
     import socket
 
     import baostock as bs
@@ -30,17 +30,21 @@ def download(today: date):
 
     socket.setdefaulttimeout(40)
     settings.BAOSTOCK_PER_PAGE_COUNT = 500
+    progress(0, "正在连接 BaoStock")
     check(bs.login())
     try:
+        progress(1, "正在下载交易日历")
         calendar = read_rows(
             bs.query_trade_dates(start_date="1990-12-19", end_date=today.isoformat()),
             "calendar_date is_trading_day",
         )
         if not calendar or calendar[-1][0] != today.isoformat():
             raise ValueError("Trading calendar does not cover today")
+        progress(2, f"已获取 {len(calendar)} 个日历日，正在下载证券资料")
         basics = read_rows(
             bs.query_stock_basic(), "code code_name ipoDate outDate type status"
         )
+        progress(3, f"已获取 {len(basics)} 条证券资料，正在下载交易状态")
         days = [day for day, flag in calendar if flag == "1"]
         for day in reversed(days[-2:]):
             if today - date.fromisoformat(day) > timedelta(days=20):
@@ -50,6 +54,7 @@ def download(today: date):
                 break
         else:
             raise ValueError("No published trading status")
+        progress(4, f"交易日 {day}，正在下载行业分类")
         industries = read_rows(bs.query_stock_industry(), "code industry")
         return calendar, basics, day, stocks, industries
     finally:
