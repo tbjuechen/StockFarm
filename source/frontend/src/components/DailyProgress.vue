@@ -1,0 +1,193 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import { count, type Run, type Transfer } from "../api/processes";
+const props = defineProps<{ run: Run; clock: number }>();
+const stock = computed(() => props.run.options?.strategy === "stock");
+const dl = computed(() => props.run.transfers[1]);
+const saved = computed(() => props.run.transfers[stock.value ? 2 : 1]);
+const live = computed(() => props.run.state === "running");
+const qps = computed(() => {
+  const t = dl.value;
+  if (!t?.requests || !t.download_ms) return "—";
+  const elapsed =
+    t.download_ms +
+    (live.value && props.run.step === 1
+      ? Math.max(0, props.clock - (t.received_at ?? props.clock))
+      : 0);
+  return ((1000 * t.requests) / elapsed).toFixed(2);
+});
+const tracks = computed(() => [
+  {
+    name: stock.value ? "股票下载" : "交易日回补",
+    t: dl.value,
+    unit: stock.value ? "批" : "天",
+  },
+  ...(stock.value ? [{ name: "逐日入库", t: saved.value, unit: "天" }] : []),
+]);
+function percent(t?: Transfer) {
+  if (!t) return "—";
+  if (!t.total || t.pages === t.total) return "100%";
+  return Math.min(9999, Math.round((t.pages * 10000) / t.total)) / 100 + "%";
+}
+function duration(seconds: number) {
+  const n = Math.ceil(seconds);
+  if (n < 60) return n + " 秒";
+  if (n < 3600) return Math.floor(n / 60) + " 分 " + (n % 60) + " 秒";
+  return Math.floor(n / 3600) + " 小时 " + Math.floor((n % 3600) / 60) + " 分";
+}
+const estimate = computed(() => {
+  const t = props.run.transfers[props.run.step];
+  if (!live.value || !t?.total) return "—";
+  const done = t.pages - (t.reused ?? 0);
+  if (!done) return "估算中…";
+  const remaining = t.total - t.pages;
+  if (!remaining) return "收尾中";
+  const elapsed =
+    t.download_ms ??
+    t.write_ms ??
+    (t.received_at ?? props.clock) - t.started_at;
+  return "约 " + duration((elapsed / 1000 / done) * remaining);
+});
+</script>
+<template>
+  <section class="daily">
+    <header>
+      <b>日 K 回补</b
+      ><span class="tag">{{ stock ? "按股票" : "按交易日" }}</span
+      ><span>BaoStock · {{ run.options?.workers ?? 1 }} Worker</span
+      ><a href="#/calendar">查看交易日历 →</a>
+    </header>
+    <div class="body">
+      <div v-for="{ name, t, unit } in tracks" :key="name" class="track">
+        <div class="line">
+          <b>{{ name }}</b><span v-if="t"
+            >{{ count(t.pages) }} / {{ count(t.total ?? 0) }} {{ unit }}</span
+          ><span v-else>等待开始</span><strong>{{ percent(t) }}</strong>
+        </div>
+        <progress
+          :aria-label="name"
+          :max="t?.total || 1"
+          :value="t?.total ? t.pages : t ? 1 : 0"
+        ></progress>
+      </div>
+      <div class="stats">
+        <div>
+          <span>{{
+            stock
+              ? run.step === 2
+                ? "预计入库剩余"
+                : "预计下载剩余"
+              : "预计剩余时间"
+          }}</span><b>{{ estimate }}</b>
+        </div>
+        <div>
+          <span>平均 QPS</span><b>{{ qps }}</b>
+        </div>
+        <div>
+          <span>已提交交易日</span><b>{{ count(saved?.rows ?? 0) }}</b>
+        </div>
+        <div>
+          <span>日 K 条数</span><b>{{ count(saved?.bars ?? 0) }}</b>
+        </div>
+        <div>
+          <span>停牌记录</span><b>{{ count(saved?.suspended ?? 0) }}</b>
+        </div>
+        <div :class="{ error: dl?.failed || saved?.failed }">
+          <span>失败{{ stock ? "（批 / 天）" : "天数" }}</span
+          ><b
+            >{{ stock ? (dl?.failed ?? 0) + " / " : ""
+            }}{{ saved?.failed ?? 0 }}</b
+          >
+        </div>
+      </div>
+    </div>
+    <footer>
+      <span v-if="dl?.range">{{ dl.range }}</span>
+      <span v-if="stock && dl?.records">已接收 {{ count(dl.records) }} 条</span
+      ><span v-if="dl?.reused">复用 {{ count(dl.reused) }} 批</span>
+      <span v-if="live && run.step === 1 && dl?.active?.length"
+        >下载中　{{ dl.active.join(" · ") }}</span
+      >
+      <span v-else>{{ run.last }}</span>
+      <span v-if="!live && saved?.cursor">最近处理　{{ saved.cursor }}</span>
+    </footer>
+  </section>
+</template>
+<style scoped>
+.daily {
+  white-space: normal;
+  color: #617681;
+  font-size: 13px;
+}
+header,
+footer,
+.line {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+header,
+footer,
+.body {
+  padding: 16px 22px;
+}
+header {
+  border-bottom: 1px solid #e7eeef;
+}
+b {
+  color: #19353e;
+}
+header b {
+  font-size: 15px;
+}
+a,
+strong {
+  margin-left: auto;
+  text-decoration: none;
+  color: #08775f;
+}
+.tag {
+  color: #08775f;
+  background: #e7f6f0;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+strong {
+  font-size: 17px;
+}
+progress {
+  height: 9px;
+  display: block;
+  margin: 7px 0 18px;
+}
+progress::-webkit-progress-value {
+  min-width: 0;
+}
+.stats {
+  display: grid;
+  grid-template-columns: 1.6fr repeat(5, 1fr);
+  gap: 12px;
+}
+.stats b {
+  display: block;
+  font-size: 18px;
+  margin-top: 3px;
+}
+.stats > div + div {
+  border-left: 1px solid #e6edee;
+  padding-left: 16px;
+}
+.error b {
+  color: #ba413e;
+}
+footer {
+  background: #f8fbfb;
+  border-top: 1px solid #e7eeef;
+  padding-block: 12px;
+}
+footer span + span {
+  margin-left: auto;
+}
+</style>

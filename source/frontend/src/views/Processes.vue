@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import DailyProgress from "../components/DailyProgress.vue";
 import DailyBackfill from "../components/DailyBackfill.vue";
 import SyncMetadata from "../components/SyncMetadata.vue";
 import ProcessLogs from "../components/ProcessLogs.vue";
@@ -220,9 +221,14 @@ onUnmounted(() => {
               <td>
                 <div class="meter">
                   {{ r.stages[r.step] ?? "完成" }}
-                  <span v-if="r.options?.start && r.transfers[1]"
-                    >{{ r.transfers[1].rows }} /
-                    {{ r.transfers[1].total }} 天</span
+                  <span v-if="r.options?.start && r.transfers[r.step]"
+                    >{{ r.transfers[r.step].pages }} /
+                    {{ r.transfers[r.step].total }}
+                    {{
+                      r.options.strategy === "stock" && r.step === 1
+                        ? "批"
+                        : "天"
+                    }}</span
                   ><span v-else-if="r.transfers[r.step]"
                     >{{ count(r.transfers[r.step].rows) }} 条 ·
                     {{ r.transfers[r.step].pages }} 页</span
@@ -231,7 +237,11 @@ onUnmounted(() => {
                 </div>
                 <progress
                   v-if="r.transfers[r.step]?.total"
-                  :value="r.transfers[r.step].rows"
+                  :value="
+                    r.options?.start
+                      ? r.transfers[r.step].pages
+                      : r.transfers[r.step].rows
+                  "
                   :max="r.transfers[r.step].total ?? 1"
                 />
                 <div v-else-if="r.transfers[r.step]" class="muted">
@@ -278,19 +288,11 @@ onUnmounted(() => {
               class="detail-row"
             >
               <td colspan="6">
-                <section v-if="r.options?.start" class="daily">
-                  <b>日 K 回补 · {{ r.options.qps }} QPS</b>　{{
-                    r.transfers[1]?.cursor
-                  }}
-                  <p v-if="r.transfers[1]">
-                    已提交 {{ r.transfers[1].rows }} /
-                    {{ r.transfers[1].total }} 天　·　日 K
-                    {{ count(r.transfers[1].bars ?? 0) }} 条　·　停牌
-                    {{ count(r.transfers[1].suspended ?? 0) }} 条　·　失败
-                    {{ r.transfers[1].failed }} 天
-                  </p>
-                  {{ r.last }}　<a href="#/calendar">查看交易日历</a>
-                </section>
+                <DailyProgress
+                  v-if="r.options?.start"
+                  :run="r"
+                  :clock="clock"
+                />
                 <DownloadProgress v-else :run="r" :clock="clock" />
               </td>
             </tr>
@@ -359,13 +361,6 @@ onUnmounted(() => {
   background: white;
   color: #08775f;
   border: 1px solid #b4d9d1;
-}
-.daily {
-  padding: 18px;
-  white-space: normal;
-}
-.daily a {
-  color: #08775f;
 }
 .scope {
   display: block;

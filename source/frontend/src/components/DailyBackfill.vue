@@ -10,7 +10,13 @@ interface Plan {
   bars: number;
   suspended: number;
 }
-const form = reactive({ start: "", end: "", mode: "incremental", qps: 2 });
+const form = reactive({
+  start: "",
+  end: "",
+  mode: "incremental",
+  workers: 1,
+  strategy: "day",
+});
 const first = ref(""),
   last = ref(""),
   info = ref<Plan>(),
@@ -25,7 +31,12 @@ async function preview() {
   const id = ++seq;
   info.value = undefined;
   error.value = "";
-  if (!form.start || !form.end || !(form.qps > 0)) return;
+  if (
+    !form.start ||
+    !form.end ||
+    !(Number.isInteger(form.workers) && form.workers > 0)
+  )
+    return;
   try {
     const result = await request<Plan>("daily/plan", "POST", form);
     if (id === seq) info.value = result;
@@ -52,12 +63,15 @@ onMounted(async () => {
     }
     first.value = dateText(bounds.first);
     last.value = dateText(bounds.last);
-    range(30);
+    range(0);
     const saved = localStorage.getItem(key)?.split(",");
     if (saved && saved[0] >= first.value && saved[1] <= last.value) {
       form.start = saved[0];
       form.end = saved[1];
-      form.qps = Number(saved[2]) || 2;
+      if (saved.length === 4) {
+        form.workers = Number(saved[2]) || 1;
+        form.strategy = saved[3] === "stock" ? "stock" : "day";
+      }
     }
   } catch (e) {
     error.value = (e as Error).message;
@@ -71,7 +85,10 @@ async function submit() {
   busy.value = true;
   try {
     await request("daily/backfill", "POST", form);
-    localStorage.setItem(key, [form.start, form.end, form.qps].join(","));
+    localStorage.setItem(
+      key,
+      [form.start, form.end, form.workers, form.strategy].join(","),
+    );
     emit("started");
   } catch (e) {
     error.value = (e as Error).message;
@@ -115,6 +132,23 @@ async function submit() {
         </button>
       </nav>
       <form @submit.prevent="submit">
+        <div class="strategies">
+          <button
+            type="button"
+            v-for="(label, k) in { day: '按交易日', stock: '按股票' }"
+            :key="k"
+            :aria-pressed="form.strategy === k"
+            :disabled="busy"
+            @click="form.strategy = k"
+          >
+            {{ label }}
+            <small>{{
+              k === "day"
+                ? "每次下载一天的全市场行情"
+                : "分段下载每只股票的历史行情"
+            }}</small>
+          </button>
+        </div>
         <div class="quick">
           <b>回补区间</b
           ><button
@@ -151,24 +185,33 @@ async function submit() {
               :max="last"
           /></label>
           <label
-            >请求频率上限（QPS）<input
-              v-model.number="form.qps"
+            >下载 Worker 数<input
+              v-model.number="form.workers"
               type="number"
-              step="any"
-              min="0"
+              step="1"
+              min="1"
               :disabled="busy"
               required
           /></label>
         </div>
         <p>
-          从最近的交易日向前下载，每次请求一个交易日的全市场数据。单连接串行请求，实际速度受响应时间影响。
+          {{
+            form.strategy === "stock"
+              ? "按股票分段暂存到磁盘，每段最多 4 年，逐日校验入库。"
+              : "优先下载近期交易日，每天独立校验并提交。"
+          }}
+          每个 Worker 使用独立连接。<span
+            v-if="form.workers > 1"
+            class="warning"
+            >仅在数据源授权并发连接时使用多个 Worker。</span
+          >
         </p>
         <div class="stats" v-if="info">
           <div
             v-for="(v, k) in {
               交易日: info.trading_days,
               已提交: info.completed,
-              本次下载: info.pending,
+              回补天数: info.pending,
               '已存日 K': info.bars,
               停牌记录: info.suspended,
             }"
@@ -177,7 +220,12 @@ async function submit() {
             {{ k }}<strong>{{ count(v) }}</strong>
           </div>
         </div>
-        <p v-if="!(form.qps > 0)" role="alert">QPS 必须大于 0</p>
+        <p
+          v-if="!(Number.isInteger(form.workers) && form.workers > 0)"
+          role="alert"
+        >
+          Worker 数必须为正整数
+        </p>
         <p v-if="error" role="alert">{{ error }}</p>
         <footer>
           <div>
@@ -198,6 +246,33 @@ async function submit() {
   </dialog>
 </template>
 <style scoped>
+.strategies {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.strategies button {
+  text-align: left;
+  padding: 12px 14px;
+  border: 1px solid #dce4e7;
+  border-radius: 10px;
+  color: #37515b;
+}
+.strategies button[aria-pressed="true"] {
+  background: #f0faf6;
+  color: #08775f;
+  border-color: #3aaa91;
+}
+.strategies small {
+  display: block;
+  font-weight: 400;
+  margin-top: 3px;
+}
+.warning {
+  color: #ac590a;
+}
+
 dialog {
   width: min(740px, 94vw);
   padding: 0;
@@ -227,9 +302,6 @@ header button {
   font-size: 24px;
   color: inherit;
 }
-.stats > div {
-  flex-basis: 95px;
-}
 form {
   padding: 24px;
 }
@@ -247,7 +319,7 @@ footer,
 }
 label,
 .stats > div {
-  flex: 1 1 120px;
+  flex: 1 1 95px;
   min-width: 0;
   color: #627681;
   font-size: 13px;
@@ -273,7 +345,7 @@ input {
   margin: 24px 0;
 }
 strong {
-  font-size: 24px;
+  font-size: clamp(17px, 2vw, 21px);
   margin-top: 5px;
 }
 p,
