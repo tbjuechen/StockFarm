@@ -14,6 +14,7 @@ export interface Bar {
   turnover_rate: number | null;
 }
 export interface Quote extends Stock {
+  asset_type: "INDEX" | "STOCK";
   bars: Bar[];
   exchange: string;
   status: string;

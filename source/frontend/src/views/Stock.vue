@@ -36,7 +36,7 @@ watch(term, (value) => {
       );
       if (seq !== id) return;
       hits.value = result;
-      if (!result.length) message.value = "未找到匹配的股票";
+      if (!result.length) message.value = "未找到匹配的股票或指数";
     } catch {
       if (seq === id) message.value = "搜索失败，请重试";
     }
@@ -111,6 +111,8 @@ async function load() {
   }
 }
 onMounted(load);
+const isIndex = computed(() => quote.value?.asset_type === "INDEX");
+const syncLabel = computed(() => (isIndex.value ? "同步指数" : "同步该股"));
 const bar = computed(() => quote.value?.bars.at(-1));
 const delta = computed(() =>
   bar.value?.prev_close ? bar.value.close - bar.value.prev_close : null,
@@ -129,13 +131,17 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
       value: price(n),
       color: tone(n && b?.prev_close ? n - b.prev_close : 0),
     });
-    return [
+    const common = [
       priceMetric("今开", b?.open),
       { name: "昨收", value: price(b?.prev_close) },
       priceMetric("最高", b?.high),
       priceMetric("最低", b?.low),
       { name: "成交量（股）", value: amount(b?.volume) },
       { name: "成交额（元）", value: amount(b?.turnover) },
+    ];
+    if (isIndex.value) return common;
+    return [
+      ...common,
       {
         name: "换手率",
         value:
@@ -173,8 +179,8 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
         </svg>
         <input
           v-model="term"
-          aria-label="搜索股票"
-          placeholder="股票代码或名称"
+          aria-label="搜索股票或指数"
+          placeholder="股票或指数代码、名称"
           @focus="open = true"
           @keydown.enter="choose(hits[0])"
         />
@@ -205,9 +211,9 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
         class="primary sync"
         :disabled="loading || syncing || !quote"
         @click="syncStock"
-        title="从 BaoStock 同步当前股票上市以来的全部日 K"
+        title="从 BaoStock 同步当前标的的全部日 K"
       >
-        {{ syncing ? "同步中…" : "同步该股" }}
+        {{ syncing ? "同步中…" : syncLabel }}
       </button>
     </div>
     <p class="notice" role="status" v-if="syncNote">
@@ -220,9 +226,9 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
           <div>
             <div class="identity">
               <h1>{{ quote.name }}</h1>
-              <b>{{ quote.exchange === "SH" ? "沪" : "深" }}</b>{{
-                quote.symbol
-              }}
+              <b>{{
+                isIndex ? "指数" : quote.exchange === "SH" ? "沪" : "深"
+              }}</b>{{ quote.symbol }}
               <span v-if="quote.status === 'DELISTED'">已退市</span>
             </div>
             <div :class="tone(delta)">
@@ -253,27 +259,23 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
                     : "—"
                 }}</b>
               </div>
-              <div>涨停价<b>—</b></div>
-              <div>跌停价<b>—</b></div>
+              <div v-if="!isIndex">涨停价<b>—</b></div>
+              <div v-if="!isIndex">跌停价<b>—</b></div>
             </div>
           </div>
         </div>
         <div class="valuation">
           <span
-            v-for="v in [
-              'PE (TTM)',
-              'PE (MRQ)',
-              'PB (MRQ)',
-              'PS (TTM)',
-              'PCF (TTM)',
-            ]"
+            v-for="v in isIndex
+              ? []
+              : ['PE (TTM)', 'PE (MRQ)', 'PB (MRQ)', 'PS (TTM)', 'PCF (TTM)']"
             :key="v"
             >{{ v }}　—</span
           ><b>{{
             bar ? "本地收盘 · " + dateLabel(bar.trade_date) : "暂无日线"
           }}</b>
         </div>
-        <div class="metrics">
+        <div class="metrics" :class="{ index: isIndex }">
           <div v-for="m in metrics" :key="m.name">
             {{ m.name }}<b :class="m.color">{{ m.value }}</b>
           </div>
@@ -281,7 +283,9 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
       </section>
       <StockChart v-if="bar" :bars="quote.bars" />
       <section v-else class="empty">
-        本地暂无该股票的日 K 数据。点击上方“同步该股”下载历史行情。
+        本地暂无{{ quote.name }}的日 K 数据。点击上方“{{
+          syncLabel
+        }}”下载历史行情。
       </section>
     </template>
     <p v-else-if="loading">读取行情中…</p>
@@ -469,6 +473,11 @@ i {
 }
 .stock :deep(.down) {
   color: #069968;
+}
+@container (width > 560px) {
+  .metrics.index {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
 }
 @container (max-width:900px) {
   .metrics {

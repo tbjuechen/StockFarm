@@ -15,7 +15,7 @@ npm run dev
 | --- | --- | --- |
 | `#/processes` | [进程管理](src/views/Processes.vue) | 每秒刷新任务和性能摘要，支持筛选、展开明细、日志与取消 |
 | `#/daily` | [回补弹窗](src/components/DailyBackfill.vue) | 打开进程管理中的日 K 回补表单，预览区间后手动提交 |
-| `#/stock/600006.SH` | [个股看板](src/views/Stock.vue) | 搜索、读取行情、发起单股同步。省略代码时默认显示东风股份 |
+| `#/stock/600006.SH` | [个股看板](src/views/Stock.vue) | 搜索、读取行情、发起单股同步。省略代码时默认显示上证指数（`000001.SH`） |
 | `#/instruments` | [证券列表](src/views/Instruments.vue) | 分页、包含退市股票、点击代码进入个股看板 |
 | `#/calendar` | [交易日历](src/views/TradingCalendar.vue) | 按交易所查看开休市、相邻交易日和可隐藏的日 K 覆盖 |
 | `#/trading-status`、`#/industries`、`#/sources` | [元数据查询](src/views/MetadataCatalog.vue) | 查看交易状态、行业、数据源与同步版本 |

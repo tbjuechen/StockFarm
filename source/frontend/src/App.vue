@@ -164,7 +164,7 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
       :key="hash"
       v-bind="
         current === stockPage
-          ? { symbol: hash.split('/')[2] || '600006.SH' }
+          ? { symbol: hash.split('/')[2] || '000001.SH' }
           : current.view === MetadataCatalog
             ? { page: current.path.slice(2), title: current.label }
             : {}
