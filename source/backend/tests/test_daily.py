@@ -349,3 +349,18 @@ def query_history_k_data_plus(code,fields,start,end,freq,adjust):
         assert index["name"] == "上证指数" and index["asset_type"] == "INDEX"
         assert len(index["bars"]) == 2
         assert not client.get("/api/daily/bars/000001.SZ").json()["bars"]
+
+
+def test_index_rejects_partial_download_and_skips_invalid_ohlc():
+    from stockfarm.services.backfill.daily import normalize_index
+
+    dates = {20261210, 20261211}
+    valid = ("2026-12-11", "sh.000001", *ROWS[0][2:9])
+    inconsistent = ("2026-12-10", "sh.000001", "12", *valid[3:])
+    bars, skipped = normalize_index(7, [inconsistent, valid], dates)
+    assert skipped == ["2026-12-10"]
+    assert [b[:2] for b in bars] == [(7, 20261211)]
+    with pytest.raises(ValueError):
+        normalize_index(7, [valid], dates)
+    with pytest.raises(ValueError):
+        normalize_index(7, [valid, valid], dates)

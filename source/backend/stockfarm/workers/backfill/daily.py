@@ -5,7 +5,12 @@ import sys
 from sqlite3 import IntegrityError
 from time import monotonic
 
-from stockfarm.services.backfill.daily import INDEX_SYMBOL, normalize, normalize_stock
+from stockfarm.services.backfill.daily import (
+    INDEX_SYMBOL,
+    normalize,
+    normalize_index,
+    normalize_stock,
+)
 from stockfarm.services.metadata.snapshot import day_number
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.bars.daily import (
@@ -172,19 +177,20 @@ def sync_index(db, start, end):
         raise ValueError("请先同步交易日历")
     metrics = stats(1)
     metrics.update(unit="stock", batch_size=1, range=f"{start} 至 {end}")
-    for key, rows in download([(code, start, end)], 1, metrics):
-        # Raw index bars have no turnover rate, suspension or ST fields.
-        quotes = ((*row, "3", "", "1", "") for row in rows)
-        bars, _ = normalize_stock(
-            key, pk, quotes, dates, min(dates), max(dates), len(dates)
-        )
+    for _, rows in download([(code, start, end)], 1, metrics):
+        bars, skipped = normalize_index(pk, rows, dates)
+        if skipped:
+            progress(
+                1, f"跳过 {len(skipped)} 条高低点异常的指数日 K · {', '.join(skipped)}"
+            )
         began = monotonic()
         save_batch(db, [(bars, [])], authorize)
         metrics.update(
             rows=1,
             pages=1,
             committed=1,
-            records=len(bars),
+            records=len(rows),
+            skipped=len(skipped),
             bars=len(bars),
             write_ms=round((monotonic() - began) * 1000),
             message=f"上证指数已入库 · {len(bars):,} 条",

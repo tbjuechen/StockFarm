@@ -55,22 +55,24 @@ def append_quote(pk, day, fields, bars, statuses):
 
     statuses.append((pk, day, flag(trading), flag(st) if st else None))
     if trading == "1":
-        fen = int((Decimal(amount) * 100).to_integral_value(rounding=ROUND_HALF_UP))
-        rate = float(Decimal(turn) / 100) if turn else None
-        bars.append(
-            (
-                pk,
-                day,
-                price(o),
-                price(h),
-                price(l),
-                price(c),
-                price(prev) or None if prev else None,
-                int(volume),
-                fen,
-                rate,
-            )
-        )
+        bars.append(bar_values(pk, day, o, h, l, c, prev, volume, amount, turn))
+
+
+def bar_values(pk, day, o, h, l, c, prev, volume, amount, turn=None):
+    fen = int((Decimal(amount) * 100).to_integral_value(rounding=ROUND_HALF_UP))
+    rate = float(Decimal(turn) / 100) if turn else None
+    return (
+        pk,
+        day,
+        price(o),
+        price(h),
+        price(l),
+        price(c),
+        price(prev) or None if prev else None,
+        int(volume),
+        fen,
+        rate,
+    )
 
 
 def normalize_stock(code, pk, rows, dates, first, last, expected):
@@ -102,3 +104,26 @@ def normalize_stock(code, pk, rows, dates, first, last, expected):
     if len(statuses) != expected:
         raise ValueError(f"{code} 应有 {expected} 天，收到 {len(statuses)} 天")
     return bars, statuses
+
+
+def normalize_index(pk, rows, dates):
+    """Reject incomplete responses, but isolate inconsistent historical OHLC rows."""
+    seen = set()
+    skipped = []
+    bars = []
+    for dt, code, o, h, l, c, prev, volume, amount in rows:
+        day = day_number(dt)
+        if code != INDEX_CODE or day not in dates or day in seen:
+            raise ValueError(f"指数代码或日期异常 {code} {dt}")
+        seen.add(day)
+        bar = bar_values(pk, day, o, h, l, c, prev, volume, amount)
+        opening, high, low, close = bar[2:6]
+        if not (0 < low <= opening <= high and low <= close <= high):
+            skipped.append(dt)
+            continue
+        bars.append(bar)
+    if seen != dates or not bars:
+        raise ValueError(
+            f"指数应有 {len(dates)} 天，收到 {len(seen)} 天，有效 {len(bars)} 天"
+        )
+    return bars, skipped
