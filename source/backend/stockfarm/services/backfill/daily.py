@@ -4,7 +4,10 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from stockfarm.services.metadata.snapshot import A_SHARE, day_number, flag
 
-FIELDS = "date code open high low close preclose volume amount adjustflag turn tradestatus isST"
+INDEX_SYMBOL = "000001.SH"
+INDEX_CODE = "sh.000001"
+INDEX_FIELDS = "date code open high low close preclose volume amount"
+FIELDS = INDEX_FIELDS + " adjustflag turn tradestatus isST"
 
 
 def price(value):

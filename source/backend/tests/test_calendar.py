@@ -24,10 +24,17 @@ def test_calendar(tmp_path, monkeypatch):
         assert opened["expected"] == 1 and opened["received"] == 0
         suspended = client.get(url + "&exchange=SZ").json()["days"][1]
         assert suspended["known_status"] == 1 and suspended["expected"] == 0
+        with connection(tmp_path / "metadata.db") as db:
+            pk = db.execute(
+                "SELECT id FROM instruments WHERE symbol='600000.SH'"
+            ).fetchone()[0]
         with connection(tmp_path / "daily.db") as db, db:
-            db.execute("""INSERT INTO bars_1d(instrument_id,trade_date,open,high,low,close,
+            db.execute(
+                """INSERT INTO bars_1d(instrument_id,trade_date,open,high,low,close,
                          volume,is_final,source,available_at,updated_at)
-                         VALUES (1,20261211,1,1,1,1,100,0,'test',1,1)""")
+                         VALUES (?,20261211,1,1,1,1,100,0,'test',1,1)""",
+                (pk,),
+            )
         assert client.get(url).json()["days"][1]["received"] == 0
         with connection(tmp_path / "daily.db") as db, db:
             db.execute("UPDATE bars_1d SET is_final=1")

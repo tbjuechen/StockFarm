@@ -297,8 +297,13 @@ class Result:
 def login():return Result()
 def logout():pass
 def query_history_k_data_plus(code,fields,start,end,freq,adjust):
-    assert code=="sh.600000"
     result=Result()
+    if code=="sh.000001":
+        assert fields=="date,code,open,high,low,close,preclose,volume,amount"
+        result.fields=fields.split(",")
+        result.data=[(day,code,*{ROWS[0][2:9]!r}) for day in [start,end]]
+        return result
+    assert code=="sh.600000"
     result.data=[(day,*{ROWS[0][1:]!r}) for day in [start,end]]
     return result
 """)
@@ -322,3 +327,25 @@ def query_history_k_data_plus(code,fields,start,end,freq,adjust):
             assert db.execute(
                 "SELECT count(*) FROM meta.instrument_status"
             ).fetchone() == (3,)
+
+        assert {
+            r["symbol"] for r in client.get("/api/daily/search?q=000001").json()
+        } == {"000001.SH", "000001.SZ"}
+        assert client.post("/api/daily/sync/000001.SH").status_code == 202
+        assert wait_state(client, "succeeded")["options"]["symbol"] == "000001.SH"
+        with store(tmp_path) as db:
+            assert plan(db, 20261210, 20261211)[0] == [20261210]
+            assert db.execute(
+                "SELECT count(*) FROM meta.instrument_status"
+            ).fetchone() == (3,)
+            save_day(
+                db,
+                20261211,
+                "refresh",
+                *normalize(20261211, ROWS, universe(db)),
+                lambda: None,
+            )
+        index = client.get("/api/daily/bars/000001.SH").json()
+        assert index["name"] == "上证指数" and index["asset_type"] == "INDEX"
+        assert len(index["bars"]) == 2
+        assert not client.get("/api/daily/bars/000001.SZ").json()["bars"]

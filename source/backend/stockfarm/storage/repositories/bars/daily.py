@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from time import time_ns
 
+from stockfarm.services.backfill.daily import INDEX_CODE, INDEX_SYMBOL
 from stockfarm.storage.backends.sqlite import connection
 
 
@@ -11,6 +12,18 @@ def store(root):
     with connection(root / "daily.db") as db:
         db.execute("ATTACH DATABASE ? AS meta", (str(root / "metadata.db"),))
         yield db
+
+
+def ensure_index(root):
+    """Keep a stable instrument ID outside the stock-only metadata snapshot."""
+    with connection(root / "metadata.db") as db, db:
+        db.execute(
+            """INSERT INTO instruments
+            (symbol,code,exchange,name,asset_type,list_date,status,updated_at)
+            VALUES (?, '000001','SH','上证指数','INDEX',19901219,'LISTED',?)
+            ON CONFLICT(symbol) DO NOTHING""",
+            (INDEX_SYMBOL, time_ns() // 1_000_000),
+        )
 
 
 def plan(db, start, end, full=False):
@@ -50,7 +63,8 @@ def save_day(db, day, run_id, bars, statuses, authorize):
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.execute(
-            "DELETE FROM bars_1d WHERE trade_date=? AND source='baostock'", (day,)
+            "DELETE FROM bars_1d WHERE trade_date=? AND source='baostock' AND instrument_id NOT IN (SELECT id FROM meta.instruments WHERE asset_type='INDEX')",
+            (day,),
         )
         write_quotes(db, bars, statuses, stamp)
         db.execute(
@@ -125,8 +139,8 @@ def chart_data(root, symbol):
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         stock = db.execute(
-            """SELECT id,symbol,name,exchange,status FROM meta.instruments
-            WHERE asset_type='STOCK' AND symbol=?""",
+            """SELECT id,symbol,name,exchange,status,asset_type FROM meta.instruments
+            WHERE asset_type IN ('STOCK','INDEX') AND symbol=?""",
             (symbol,),
         ).fetchone()
         if not stock:
@@ -147,7 +161,7 @@ def search_stocks(root, query):
             {"symbol": symbol, "name": name}
             for symbol, name in db.execute(
                 """
-            SELECT symbol,name FROM instruments WHERE asset_type='STOCK'
+            SELECT symbol,name FROM instruments WHERE asset_type IN ('STOCK','INDEX')
             AND (instr(symbol,:q)>0 OR instr(name,:q)>0 OR instr(exchange||code,:q)>0)
             ORDER BY (code=:q OR name=:q OR symbol=:q) DESC, (status='LISTED') DESC,
                      (instr(code,:q)=1) DESC, symbol LIMIT 12
@@ -158,6 +172,12 @@ def search_stocks(root, query):
 
 
 def target_stock(db, symbol):
+    if symbol == INDEX_SYMBOL:
+        return db.execute(
+            """SELECT ?,id,list_date,delist_date FROM meta.instruments
+            WHERE asset_type='INDEX' AND symbol=?""",
+            (INDEX_CODE, symbol),
+        ).fetchone()
     return db.execute(
         """SELECT m.source_symbol,i.id,i.list_date,i.delist_date
         FROM meta.instruments i JOIN meta.instrument_mappings m ON m.instrument_id=i.id
