@@ -289,7 +289,7 @@ onUnmounted(() => {
                     {{ count(r.transfers[1].suspended ?? 0) }} 条　·　失败
                     {{ r.transfers[1].failed }} 天
                   </p>
-                  {{ r.last }}　<a href="#/coverage">查看覆盖日历</a>
+                  {{ r.last }}　<a href="#/calendar">查看交易日历</a>
                 </section>
                 <DownloadProgress v-else :run="r" :clock="clock" />
               </td>

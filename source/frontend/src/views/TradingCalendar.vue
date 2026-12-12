@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { request, count } from "../api/processes";
-const props = defineProps<{ coverage?: boolean }>();
+const coverage = ref(true);
 interface Day {
   trade_date: number;
   is_open: number;
@@ -62,7 +62,7 @@ function move(delta: number) {
 function label(day?: Day) {
   if (!day) return "未覆盖";
   if (!day.is_open) return "休市";
-  if (!props.coverage) return "开市";
+  if (!coverage.value) return "开市";
   if (day.expected === null) return "待补";
   if (!day.expected) return "无需补";
   if (day.received === day.expected) return "齐全";
@@ -94,21 +94,24 @@ watch([start, exchange], load, { immediate: true });
   <main class="wrap">
     <div class="heading">
       <div>
-        <h1>{{ coverage ? "日 K 覆盖日历" : "交易日历" }}</h1>
+        <h1>交易日历</h1>
         <span v-if="data?.first"
           >本地覆盖　{{ format(data.first) }} 至 {{ format(data.last) }}</span
         >
         <span v-else>{{ loading ? "读取中…" : "尚无交易日历" }}</span>
       </div>
-      <div class="switch">
-        <button
-          v-for="(name, key) in { SH: '上交所', SZ: '深交所' }"
-          :key="key"
-          :aria-pressed="exchange === key"
-          @click="exchange = key"
-        >
-          {{ name }}
-        </button>
+      <div class="calendar-options">
+        <label><input type="checkbox" v-model="coverage" />显示日 K 覆盖</label>
+        <div class="switch">
+          <button
+            v-for="(name, key) in { SH: '上交所', SZ: '深交所' }"
+            :key="key"
+            :aria-pressed="exchange === key"
+            @click="exchange = key"
+          >
+            {{ name }}
+          </button>
+        </div>
       </div>
     </div>
     <section>
@@ -197,8 +200,9 @@ watch([start, exchange], load, { immediate: true });
                 :class="{
                   missing:
                     coverage &&
-                    c.day?.expected &&
-                    c.day.received !== c.day.expected,
+                    c.day?.is_open &&
+                    (c.day.expected === null ||
+                      c.day.received !== c.day.expected),
                 }"
                 >{{ label(c.day) }}</span
               >
@@ -227,7 +231,7 @@ watch([start, exchange], load, { immediate: true });
             </div>
           </div>
           <div v-if="coverage && active?.is_open">
-            <b>日线覆盖</b>
+            <b>日 K 覆盖</b>
             <div v-if="active.expected === null">
               缺少当日证券交易状态，暂无法核对。
             </div>
@@ -242,12 +246,29 @@ watch([start, exchange], load, { immediate: true });
       </template>
     </section>
     <p v-if="coverage" class="note">
-      <a href="#/daily">日 K 回补</a> ·
-      日线覆盖仅统计本地有当日交易状态且正常交易的股票，未收盘的日线不计入。
+      <a href="#/daily">日 K 回补</a> · 日 K
+      覆盖仅统计本地有当日交易状态且正常交易的股票，未收盘的日线不计入。
     </p>
   </main>
 </template>
 <style scoped>
+.calendar-options,
+.calendar-options label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.calendar-options label {
+  gap: 5px;
+  cursor: pointer;
+  accent-color: #08775f;
+}
+.heading {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 .switch,
 .controls,
 .toolbar,
