@@ -96,3 +96,44 @@ def test_database_failure_is_atomic(tmp_path):
             "SELECT name FROM instruments WHERE symbol='600000.SH'"
         ).fetchone() == ("甲",)
     assert current(path)["version"] == 1
+
+
+def test_reports_each_page_before_requesting_next():
+    from stockfarm.providers.baostock.metadata import fetch_pages
+    from stockfarm.services.processes.manager import Run
+
+    run = Run("test", "manual", ["login", "stocks"])
+
+    class Result:
+        fields = ("code",)
+        error_code = "0"
+        cur_row_num = 0
+        per_page_count = 2
+        data = (("sh.600001",), ("sh.600002",))
+        page = 1
+
+        def next(self):
+            if self.cur_row_num < len(self.data):
+                return True
+            if self.page == 2:
+                return False
+            assert run.transfers[1]["rows"] == 2
+            assert run.transfers[1]["total"] is None
+            self.page = 2
+            self.cur_row_num = 0
+            self.data = (("sz.000001",),)
+            return True
+
+        def get_row_data(self):
+            self.cur_row_num += 1
+            return self.data[self.cur_row_num - 1]
+
+    def emit(step, message, **metrics):
+        run.progress({"step": step, "message": message, **metrics})
+
+    fetch_pages(Result, "code", emit, 1, "证券资料")
+    stats = run.summary()["transfers"][1]
+    assert stats["pages"] == 2
+    assert stats["rows"] == stats["total"] == 3
+    assert stats["cursor"] == "sz.000001"
+    assert stats["finished_at"] >= stats["received_at"]

@@ -11,10 +11,10 @@ from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.instruments.metadata import publish
 
 
-def progress(step, message):
+def progress(step, message, **metrics):
     print(
         "SF_EVENT",
-        json.dumps({"kind": "progress", "step": step, "message": message}),
+        json.dumps({"kind": "progress", "step": step, "message": message, **metrics}),
         flush=True,
     )
 

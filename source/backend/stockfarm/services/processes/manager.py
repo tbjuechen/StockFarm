@@ -24,6 +24,7 @@ class Run:
         self.pid = None
         self.state = "starting"
         self.step = 0
+        self.transfers = {}
         self.logs = deque(maxlen=500)
         self.stop = asyncio.Event()
         self.log("任务已创建")
@@ -42,8 +43,24 @@ class Run:
             "finished_at": self.finished_at,
             "step": self.step,
             "stages": self.stages,
+            "transfers": self.transfers,
             "last": self.logs[-1]["message"],
         }
+
+    def progress(self, event):
+        self.step = event["step"]
+        self.log(event["message"])
+        stamp = self.logs[-1]["time"]
+        if "transfer" in event:
+            metric = event["transfer"]
+            if not metric["pages"]:
+                self.transfers[self.step] = {"started_at": stamp, **metric}
+            else:
+                current = self.transfers[self.step]
+                current.update(metric, received_at=stamp)
+        if event.get("complete"):
+            current = self.transfers[self.step]
+            current.update(finished_at=stamp, total=current["rows"])
 
     def cancel(self):
         if self.state in TERMINAL or self.state == "committing":
@@ -155,6 +172,5 @@ async def _read(process, run):
             process.stdin.write(b"COMMIT\n")
             await process.stdin.drain()
         else:
-            run.step = event["step"]
-            run.log(event["message"])
+            run.progress(event)
     await process.wait()
