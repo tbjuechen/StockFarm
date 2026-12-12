@@ -17,6 +17,12 @@ const includeDelisted = ref(false),
   more = ref(false),
   loading = ref(false),
   error = ref("");
+function formatDate(value: number | null) {
+  const date = String(value);
+  if (!/^\d{8}$/.test(date)) return "—";
+  return `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}`;
+}
+
 async function load(start: number) {
   loading.value = true;
   error.value = "";
@@ -85,8 +91,8 @@ onMounted(() => load(0));
               <td>{{ r.symbol }}</td>
               <td>{{ r.name }}</td>
               <td>{{ r.industry ?? "—" }}</td>
-              <td>{{ r.list_date ?? "—" }}</td>
-              <td>{{ r.trade_date ?? "—" }}</td>
+              <td>{{ formatDate(r.list_date) }}</td>
+              <td>{{ formatDate(r.trade_date) }}</td>
               <td>
                 {{
                   r.status === "DELISTED"
