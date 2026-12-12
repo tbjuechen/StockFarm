@@ -72,7 +72,7 @@ class MetadataScheduler:
         run = self.manager.register(
             "沪深 A 股日 K",
             "手动",
-            ["连接", "按股票下载", "逐日入库", "完成"]
+            ["连接", "按股票下载", "核对交易日", "完成"]
             if options.strategy == "stock"
             else ["连接", "按日回补", "完成"],
             ("bars_1d",),

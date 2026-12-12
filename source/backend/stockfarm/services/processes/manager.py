@@ -122,7 +122,7 @@ class ProcessManager:
             if run.stop.is_set():
                 run.finish(
                     "cancelled",
-                    "进程已停止，已提交的交易日保留"
+                    "进程已停止，已提交的数据保留"
                     if daily
                     else "进程已停止，未提交本次数据",
                 )
@@ -133,8 +133,13 @@ class ProcessManager:
                     or run.step != len(run.stages) - 1
                     or metric.get("rows") != metric.get("total")
                 ):
-                    raise RuntimeError("回补未完成，已提交的交易日保留，请查看日志")
-                run.finish("succeeded", "已按交易日提交")
+                    raise RuntimeError("回补未完成，已提交的数据保留，请查看日志")
+                run.finish(
+                    "succeeded",
+                    "股票已分批入库，交易日已核对"
+                    if run.options.get("strategy") == "stock"
+                    else "已按交易日提交",
+                )
             elif process.returncode or run.state != "committing":
                 raise RuntimeError(f"进程退出码 {process.returncode}，未确认提交结果")
             else:

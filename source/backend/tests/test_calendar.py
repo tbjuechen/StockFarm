@@ -18,6 +18,7 @@ def test_calendar(tmp_path, monkeypatch):
         data = client.get(url).json()
         assert data["first"] == 20261210 and data["last"] == 20261212
         unknown, opened, closed = data["days"]
+        assert unknown["unknown_status"] == 1 and opened["unknown_status"] == 0
         assert unknown["is_open"] and unknown["expected"] is None
         assert closed["prev_trade_date"] == 20261211 and not closed["is_open"]
         assert opened["expected"] == 1 and opened["received"] == 0

@@ -165,46 +165,75 @@ def query_history_k_data_plus(code,fields,start,end,freq,adjust):
         assert not list(tmp_path.glob("backfill-*.db"))
 
 
-def test_spool_survives_interruption(tmp_path):
-    from stockfarm.storage.repositories.bars.staging import (
-        outstanding,
-        read_day,
-        save_stock,
-        staging,
+def test_stock_job_spans_all_years():
+    from stockfarm.storage.repositories.bars.stocks import stock_plan
+
+    jobs, _, _ = stock_plan(
+        None,
+        [20261211, 20200102, 19991231, 19901219],
+        [("sh.600000", 1, 19991110, None)],
+        True,
     )
-
-    seed(tmp_path)
-    day = 20261211
-    with store(tmp_path) as db:
-        stocks = universe(db)
-    with pytest.raises(RuntimeError), staging(tmp_path, "a", "b", True) as stage:
-        save_stock(stage, ROWS[0][1], ROWS[:1], {day})
-        raise RuntimeError("interrupted")
-    with staging(tmp_path, "a", "b", False) as stage:
-        assert [x[0] for x in outstanding(stage, [day], stocks)] == ["sz.000001"]
-        assert list(read_day(stage, day)) == [list(ROWS[0])]
+    assert jobs == [("sh.600000", 19991231, 20261211)]
 
 
-def test_stock_job_spans_all_years(tmp_path, monkeypatch):
+def test_stock_batches_resume_and_tail(tmp_path, monkeypatch):
     from stockfarm.workers.backfill import daily
 
-    jobs = []
+    seed(tmp_path)
+    monkeypatch.setenv("STOCKFARM_RUN_ID", "test")
+    day = 20261211
+    with store(tmp_path) as db:
+        with db:
+            for i in range(12):
+                db.execute(
+                    """INSERT INTO meta.instruments(symbol,code,exchange,name,asset_type,list_date,status,updated_at)
+                    VALUES(?,?,'SH','甲','STOCK',20000101,'LISTED',1)""",
+                    (f"6010{i:02}.SH", f"6010{i:02}"),
+                )
+        stocks = [
+            (f"sh.{code}", pk, 20000101, None)
+            for code, pk in db.execute(
+                "SELECT code,id FROM meta.instruments WHERE code LIKE '6010%'"
+            )
+        ]
 
-    def capture(stage, days, planned, workers, metrics):
-        assert metrics["total"] == 1 and metrics["unit"] == "stock"
-        jobs.extend(planned)
-        raise RuntimeError("plan only")
+        def count():
+            with store(tmp_path) as other:
+                return other.execute("SELECT count(*) FROM bars_1d").fetchone()[0]
 
-    monkeypatch.setattr(daily, "download_stocks", capture)
-    with pytest.raises(RuntimeError, match="plan only"):
-        daily.by_stock(
-            None,
-            tmp_path,
-            "1990-12-19",
-            "2026-12-11",
-            True,
-            [20261211, 20200102, 19991231, 19901219],
-            [("sh.600000", 1, 19991110, None)],
-            2,
-        )
-    assert jobs == [("sh.600000", "1999-12-31", "2026-12-11")]
+        def stream(jobs, workers, metrics):
+            for key, _, _ in jobs:
+                yield key, [(ROWS[0][0], key, *ROWS[0][2:])]
+
+        def interrupt(jobs, workers, metrics):
+            for i, row in enumerate(stream(jobs, workers, metrics)):
+                if i == 9:
+                    assert count() == 0
+                if i == 10:
+                    assert count() == 10
+                yield row
+            raise RuntimeError("interrupted")
+
+        monkeypatch.setattr(daily, "download", interrupt)
+        monkeypatch.setattr(daily, "authorize", lambda: None)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            daily.by_stock(db, False, [day], stocks, 2)
+        assert count() == 10 and plan(db, day, day)[0] == [day]
+
+        def resume(jobs, workers, metrics):
+            assert len(jobs) == 2 and metrics["reused"] == 10
+            yield from stream(jobs, workers, metrics)
+
+        monkeypatch.setattr(daily, "download", resume)
+        daily.by_stock(db, False, [day], stocks, 2)
+        assert count() == 12 and plan(db, day, day)[1]["bars"] == 12
+        monkeypatch.setattr(daily, "download", stream)
+
+        def abort():
+            raise RuntimeError("cancel")
+
+        monkeypatch.setattr(daily, "authorize", abort)
+        with pytest.raises(RuntimeError, match="cancel"):
+            daily.by_stock(db, True, [day], stocks, 2)
+        assert count() == 12 and plan(db, day, day)[1]["bars"] == 12

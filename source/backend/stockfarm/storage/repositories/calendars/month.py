@@ -22,6 +22,9 @@ def read_month(path: Path, year: int, month: int, exchange: str):
         days = db.execute(
             """
             SELECT c.trade_date, c.is_open, c.prev_trade_date, c.next_trade_date,
+                   (SELECT count(*) FROM instruments a WHERE a.asset_type='STOCK'
+                     AND a.exchange=c.exchange AND a.list_date<=c.trade_date
+                     AND (a.delist_date IS NULL OR a.delist_date>c.trade_date)) AS listed,
                    COUNT(i.id) AS known_status,
                    COUNT(CASE WHEN i.id IS NOT NULL AND s.is_trading=1 THEN 1 END) AS expected,
                    COUNT(b.instrument_id) AS received
@@ -39,6 +42,9 @@ def read_month(path: Path, year: int, month: int, exchange: str):
         result = []
         for row in days:
             day = dict(row)
+            day["unknown_status"] = (
+                max(0, day.pop("listed") - day["known_status"]) if day["is_open"] else 0
+            )
             if not day["known_status"]:
                 day.update(expected=None, received=None)
             result.append(day)

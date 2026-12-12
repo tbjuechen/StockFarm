@@ -5,17 +5,17 @@ import sys
 from sqlite3 import IntegrityError
 from time import monotonic
 
-from stockfarm.services.backfill.daily import normalize
+from stockfarm.services.backfill.daily import normalize, normalize_stock
 from stockfarm.services.metadata.snapshot import day_number
 from stockfarm.storage.backends.sqlite import data_directory
-from stockfarm.storage.repositories.bars.daily import plan, save_day, store, universe
-from stockfarm.storage.repositories.bars.staging import (
-    outstanding,
-    read_day,
-    save_stock,
-    staging,
-    stock_ranges,
+from stockfarm.storage.repositories.bars.daily import (
+    plan,
+    save_batch,
+    save_day,
+    store,
+    universe,
 )
+from stockfarm.storage.repositories.bars.stocks import stock_plan
 from stockfarm.workers.metadata.download import progress
 
 from .pool import download, iso
@@ -58,43 +58,87 @@ def verify(metrics):
         raise RuntimeError(f"{metrics['failed']} 项未完成，请查看日志后重试")
 
 
-def download_stocks(stage, days, jobs, workers, metrics):
+BATCH_SIZE = 10
+
+
+def by_stock(db, full, days, stocks, workers):
+    db.execute("PRAGMA main.cache_size=-65536")
+    db.execute("PRAGMA meta.cache_size=-65536")
+    planned, specs, coverage = stock_plan(db, days, stocks, full)
+    jobs = [(key, iso(first), iso(last)) for key, first, last in planned]
+    reused = len(specs) - len(jobs)
+    metrics = stats(len(specs))
+    metrics.update(
+        unit="stock",
+        reused=reused,
+        rows=reused,
+        pages=reused,
+        batch_size=BATCH_SIZE,
+        committed=0,
+        write_ms=0,
+        range=f"{iso(days[-1])} 至 {iso(days[0])}",
+    )
     dates = set(days)
-    metrics["range"] = f"{iso(days[-1])} 至 {iso(days[0])}"
-    progress(1, f"{metrics['range']} · 待下载 {len(jobs)} 只股票", transfer=metrics)
+    invalidate = set(days) if full else set()
+    batch = []
+
+    def flush():
+        if not batch:
+            return
+        began = monotonic()
+        affected = (
+            invalidate.intersection(
+                d for _, statuses in batch for _, d, _, _ in statuses
+            )
+            if invalidate
+            else set()
+        )
+        save_batch(db, batch, authorize, affected)
+        invalidate.difference_update(affected)
+        elapsed = round((monotonic() - began) * 1000)
+        metrics["write_ms"] += elapsed
+        for bars, statuses in batch:
+            metrics["bars"] += len(bars)
+            metrics["suspended"] += len(statuses) - len(bars)
+            coverage.record((day, trading) for _, day, trading, _ in statuses)
+        metrics["committed"] += len(batch)
+        progress(
+            1,
+            f"已入库 {len(batch)} 只 · {elapsed} ms · 累计 {metrics['committed']} 只",
+            transfer=metrics,
+        )
+        batch.clear()
+
+    progress(1, f"待下载 {len(jobs)} 只 · 每 {BATCH_SIZE} 只提交", transfer=metrics)
     for key, rows in download(jobs, workers, metrics):
         metrics["pages"] += 1
+        pk, first, last, n = specs[key]
         try:
-            save_stock(stage, key, rows, dates)
-        except ValueError as exc:
+            data = normalize_stock(key, pk, rows, dates, first, last, n)
+        except (ValueError, ArithmeticError) as exc:
             metrics["failed"] += 1
-            metrics["message"] = str(exc)
+            metrics["message"] = f"{key} 未入库 · {exc}"
         else:
+            batch.append(data)
             metrics["rows"] += 1
             metrics["records"] = metrics.get("records", 0) + len(rows)
-            metrics["message"] = f"{key} 已暂存 · {len(rows):,} 条"
-
-
-def by_stock(db, root, start, end, full, days, stocks, workers):
-    with staging(root, start, end, full) as stage:
-        jobs = outstanding(stage, days, stocks)
-        total = sum(1 for _ in stock_ranges(days, stocks))
-        reused = total - len(jobs)
-        downloads = stats(total)
-        downloads.update(unit="stock", reused=reused, rows=reused, pages=reused)
-        download_stocks(stage, days, jobs, workers, downloads)
-        commits = stats(len(days))
-        progress(2, "逐日校验并写入 " + downloads["range"], transfer=commits)
-        began = monotonic()
-        for day in days:
-            message = publish(db, day, read_day(stage, day), stocks, commits)
-            commits["write_ms"] = round((monotonic() - began) * 1000)
-            progress(2, message, transfer={**commits, "cursor": iso(day)})
-        if commits["failed"]:
-            with stage:
-                stage.execute("DELETE FROM ready")
-        verify(commits)
-        verify(downloads)
+            metrics["message"] = f"{key} 已下载 · {len(rows):,} 条"
+            if len(batch) == BATCH_SIZE:
+                flush()
+    flush()
+    progress(2, "核对交易日覆盖")
+    complete = coverage.finish(db, os.environ["STOCKFARM_RUN_ID"], authorize)
+    summary = stats(len(days))
+    summary.update(
+        rows=complete,
+        pages=len(days),
+        failed=len(days) - complete,
+        bars=metrics["bars"],
+        suspended=metrics["suspended"],
+    )
+    progress(2, f"已核对 {complete} / {len(days)} 个交易日", transfer=summary)
+    verify(metrics)
+    verify(summary)
 
 
 def main(start, end, mode, strategy, workers):
@@ -104,7 +148,7 @@ def main(start, end, mode, strategy, workers):
         days, _ = plan(db, day_number(start), day_number(end), mode == "full")
         stocks = universe(db)
         if strategy == "stock":
-            by_stock(db, root, start, end, mode == "full", days, stocks, workers)
+            by_stock(db, mode == "full", days, stocks, workers)
             progress(3, "已完成全部交易日")
         else:
             metrics = stats(len(days))

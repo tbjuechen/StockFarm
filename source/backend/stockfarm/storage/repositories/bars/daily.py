@@ -52,28 +52,66 @@ def save_day(db, day, run_id, bars, statuses, authorize):
         db.execute(
             "DELETE FROM bars_1d WHERE trade_date=? AND source='baostock'", (day,)
         )
-        db.executemany(
-            """INSERT INTO bars_1d
-          (instrument_id,trade_date,open,high,low,close,prev_close,volume,amount,turnover_rate,is_final,source,available_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,1,'baostock',?,?)
-          ON CONFLICT(instrument_id,trade_date) DO UPDATE SET
-          open=excluded.open, high=excluded.high, low=excluded.low, close=excluded.close,
-          prev_close=excluded.prev_close,volume=excluded.volume,amount=excluded.amount,
-          turnover_rate=excluded.turnover_rate,is_final=1,source=excluded.source,
-          available_at=excluded.available_at,updated_at=excluded.updated_at""",
-            ((*bar, stamp, stamp) for bar in bars),
-        )
-        db.executemany(
-            """INSERT INTO meta.instrument_status(instrument_id,trade_date,is_trading,is_st)
-          VALUES(?,?,?,?) ON CONFLICT(instrument_id,trade_date) DO UPDATE SET
-          is_trading=excluded.is_trading,is_st=excluded.is_st""",
-            statuses,
-        )
+        write_quotes(db, bars, statuses, stamp)
         db.execute(
             "INSERT OR REPLACE INTO daily_imports VALUES(?,?,?,?,?)",
             (day, run_id, len(bars), len(statuses) - len(bars), stamp),
         )
         db.execute(
             "INSERT OR REPLACE INTO meta.status_imports VALUES(?,?)", (day, run_id)
+        )
+        authorize()
+
+
+def write_quotes(db, bars, statuses, stamp):
+    db.executemany(
+        """INSERT INTO bars_1d
+      (instrument_id,trade_date,open,high,low,close,prev_close,volume,amount,turnover_rate,is_final,source,available_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,1,'baostock',?,?)
+      ON CONFLICT(instrument_id,trade_date) DO UPDATE SET
+      open=excluded.open, high=excluded.high, low=excluded.low, close=excluded.close,
+      prev_close=excluded.prev_close,volume=excluded.volume,amount=excluded.amount,
+      turnover_rate=excluded.turnover_rate,is_final=1,source=excluded.source,
+      available_at=excluded.available_at,updated_at=excluded.updated_at""",
+        ((*bar, stamp, stamp) for bar in bars),
+    )
+    db.executemany(
+        """INSERT INTO meta.instrument_status(instrument_id,trade_date,is_trading,is_st)
+      VALUES(?,?,?,?) ON CONFLICT(instrument_id,trade_date) DO UPDATE SET
+      is_trading=excluded.is_trading,is_st=excluded.is_st""",
+        statuses,
+    )
+
+
+def save_batch(db, batch, authorize, invalidate=()):
+    """Publish a bounded group of validated stocks, including suspension corrections."""
+    from itertools import chain
+
+    stamp = time_ns() // 1_000_000
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if invalidate:
+            db.executemany(
+                "DELETE FROM daily_imports WHERE trade_date=?",
+                ((d,) for d in invalidate),
+            )
+            db.executemany(
+                "DELETE FROM meta.status_imports WHERE trade_date=?",
+                ((d,) for d in invalidate),
+            )
+        db.executemany(
+            "DELETE FROM bars_1d WHERE instrument_id=? AND trade_date=? AND source='baostock'",
+            (
+                (pk, day)
+                for _, statuses in batch
+                for pk, day, trading, _ in statuses
+                if not trading
+            ),
+        )
+        write_quotes(
+            db,
+            chain.from_iterable(bars for bars, _ in batch),
+            chain.from_iterable(statuses for _, statuses in batch),
+            stamp,
         )
         authorize()
