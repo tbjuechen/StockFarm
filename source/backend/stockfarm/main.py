@@ -6,9 +6,11 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 
 from .api.daily import router as daily_router
+from .api.intraday import router as intraday_router
 from .api.metadata import router
 from .api.processes import router as process_router
 from .services.processes.manager import ProcessManager
+from .services.realtime.intraday import IntradayFeed
 from .storage.backends.sqlite import data_directory, initialize_databases
 from .storage.repositories.bars.daily import ensure_index
 from .storage.repositories.processes import History
@@ -24,11 +26,13 @@ async def lifespan(app: FastAPI):
     await to_thread(history.recover)
     app.state.processes = ProcessManager(history)
     app.state.metadata = MetadataScheduler(app.state.processes)
+    app.state.feed = IntradayFeed()
     worker = create_task(app.state.metadata.run())
     try:
         yield
     finally:
         worker.cancel()
+        await app.state.feed.close()
         with suppress(CancelledError):
             await worker
 
@@ -36,6 +40,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="StockFarm", version="0.1.0", lifespan=lifespan)
 app.include_router(router)
 app.include_router(daily_router)
+app.include_router(intraday_router)
 app.include_router(process_router)
 
 
