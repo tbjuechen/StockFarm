@@ -4,7 +4,7 @@
 
 ## 从哪里开始
 
-- [README](README.md) 说明启动流程和当前功能。[需求](docs/requirements.md)区分已交付能力和后续规划。个股看板目前展示本地收盘数据。
+- [README](README.md) 说明启动流程和当前功能。[需求](docs/requirements.md)区分已交付能力和后续规划。个股看板的腾讯分时快照仅驻留内存，本地日 K 由 BaoStock 同步。
 - [后端](source/backend/README.md)使用 uv 管理。入口在 `source/backend/stockfarm/main.py`。HTTP 接口在 `api/`，数据源适配在 `providers/`，业务规则在 `services/`，后台执行在 `workers/`，数据库访问在 `storage/`。
 - [前端](source/frontend/README.md)使用 Vue 3、TypeScript 和 Vite。路由和侧栏在 `source/frontend/src/App.vue`，页面在 `views/`，图表与进度组件在 `components/`，请求和数据转换在 `api/`。
 - 改动数据结构、调度或事务前，先核对[架构设计](docs/architecture.md)与相关测试。

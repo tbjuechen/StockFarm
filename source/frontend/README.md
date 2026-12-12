@@ -22,6 +22,8 @@ npm run dev
 
 [StockChart.vue](src/components/StockChart.vue) 封装 KLineChart。图表读取后端已确认的日线，[周期聚合](src/api/stocks.ts)按上海交易日计算。图表展示红涨绿跌的蜡烛和成交量，MA5、MA10、MA20、MA60 按可用数据长度显示。缺失的估值、市值等字段显示为 `—`。
 
+[分时图](src/components/Intraday.vue)通过[看板心跳](src/api/intraday.ts)获取最新报价和分钟序列。页面可见时每秒向后端发送心跳，隐藏或离开时停止。有本地日线时默认显示日 K，在市标的没有日线时默认显示分时。
+
 ## 验证
 
 ```sh
