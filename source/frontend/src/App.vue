@@ -2,6 +2,7 @@
 import { computed, ref, onUnmounted } from "vue";
 import Processes from "./views/Processes.vue";
 import Instruments from "./views/Instruments.vue";
+import TradingCalendar from "./views/TradingCalendar.vue";
 
 const pages = [
   {
@@ -15,6 +16,12 @@ const pages = [
     label: "证券列表",
     icon: "M4 5h16M4 12h16M4 19h16M9 5v14",
     view: Instruments,
+  },
+  {
+    path: "#/calendar",
+    label: "交易日历",
+    icon: "M3 5h18v16H3zM3 10h18M8 3v4M16 3v4M7 14h3M14 14h3M7 17h3",
+    view: TradingCalendar,
   },
 ];
 const sidebarKey = "stockfarm.sidebar.collapsed";
@@ -198,6 +205,7 @@ a svg {
   }
   aside nav {
     display: flex;
+    flex-wrap: wrap;
     margin-top: 12px;
   }
   a {
