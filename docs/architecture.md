@@ -1,6 +1,6 @@
 # StockFarm 架构设计
 
-首版面向本机部署。SQLite 初始化已实现，以下运行流程为后续规划。
+首版面向本机部署。FastAPI 启动、SQLite 初始化和健康检查已实现，以下行情与同步流程为后续规划。
 
 ```mermaid
 flowchart LR
@@ -56,7 +56,7 @@ flowchart LR
 
 ## SQLite 初始化与升级
 
-在启动采集和 API 进程前调用 `stockfarm.storage.backends.sqlite.initialize_databases()`。初始化仅处理上表中的四个文件，不下载数据或导入其他数据库。所有连接通过 `connection(path)` 开启外键检查、5 秒锁等待和 NORMAL 同步模式。初始化时启用 WAL。跨库证券 ID 的一致性由写入服务检查。
+FastAPI 在 lifespan 启动阶段通过工作线程调用 `stockfarm.storage.backends.sqlite.initialize_databases()`，完成后开始接收请求。初始化仅处理上表中的四个文件，不下载数据或导入其他数据库。所有连接通过 `connection(path)` 开启外键检查、5 秒锁等待和 NORMAL 同步模式。初始化时启用 WAL。跨库证券 ID 的一致性由写入服务检查。
 
 每个文件独立使用 `PRAGMA user_version` 记录版本。首次建表执行 [001 迁移](../source/backend/stockfarm/storage/migrations/001)。新增版本时保留旧脚本，按序增加迁移目录，每个库各提供一份同名 SQL 文件，无变更时可留空。更新版本常量和预期表集合。SQL 每条语句以分号结束并换行，事务由初始化模块管理。
 

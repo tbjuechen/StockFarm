@@ -2,7 +2,7 @@
 
 面向个人研究者的本地 A 股行情与量化模拟平台。
 
-**开发进度** · 已支持本地 SQLite 初始化。行情采集、历史回补和看板仍在开发中。
+**开发进度** · 后端启动时自动初始化 SQLite，已提供健康检查。行情采集、历史回补和看板仍在开发中。
 
 ## 首期计划
 
@@ -16,7 +16,7 @@
 
 | 路径 | 职责 | 技术选型 |
 | --- | --- | --- |
-| [source/backend](source/backend) | 数据采集、存储、后台任务与 API | Python 3.12、uv、FastAPI、SQLite |
+| [source/backend](source/backend/README.md) | 数据采集、存储、后台任务与 API | Python 3.12、uv、FastAPI、SQLite |
 | [source/frontend](source/frontend) | 自选行情、个股详情与 K 线 | Vue 3、TypeScript、Vite、KLineChart |
 | [docs](docs) | 产品需求与架构决策 | Markdown、Mermaid |
 
@@ -31,21 +31,15 @@ npm ci --prefix source/frontend
 
 后端虚拟环境位于 `source/backend/.venv`。前后端分别维护锁文件。变更依赖和提交代码前请阅读[贡献指南](CONTRIBUTING.md)。
 
-## 初始化本地数据库
+## 启动后端
 
-在仓库根目录执行以下命令。初始化无需联网获取行情，可重复运行，已有业务数据会保留。
-
-```sh
-uv run --locked --directory source/backend python -m stockfarm.storage
-```
-
-默认在 `data/` 创建 `metadata.db`、`daily.db`、`system.db` 和 `user.db`。可在命令末尾添加 `--data-dir data/dev`，或设置环境变量 `STOCKFARM_DATA_DIR`。命令行参数优先，相对路径从仓库根目录解析。请使用 SQLite 3.37 或更高版本以支持 STRICT 表。
-
-运行后端测试：
+在仓库根目录运行以下命令。首次启动会自动在 `data/` 创建数据库，后续启动会检查版本并保留已有数据。
 
 ```sh
-uv run --locked --directory source/backend pytest -q
+uv run --locked --directory source/backend uvicorn stockfarm.main:app --reload
 ```
+
+访问[健康检查](http://127.0.0.1:8000/api/health)确认服务已启动。数据目录配置、测试命令和一期验收条件见[后端 README](source/backend/README.md)。
 
 ## 项目边界
 
