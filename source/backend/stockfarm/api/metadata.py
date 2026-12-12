@@ -1,5 +1,8 @@
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from stockfarm.storage.repositories.calendars.month import read_month
 from stockfarm.storage.repositories.instruments.metadata import list_instruments
 
 router = APIRouter(prefix="/api/metadata", tags=["metadata"])
@@ -27,3 +30,13 @@ def instruments(
     return list_instruments(
         request.app.state.metadata.path, limit, offset, include_delisted
     )
+
+
+@router.get("/calendar")
+def calendar_month(
+    request: Request,
+    year: int = Query(ge=1990, le=9999),
+    month: int = Query(ge=1, le=12),
+    exchange: Literal["SH", "SZ"] = "SH",
+):
+    return read_month(request.app.state.metadata.path, year, month, exchange)

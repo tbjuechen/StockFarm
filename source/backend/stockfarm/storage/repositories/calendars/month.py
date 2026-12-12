@@ -1,0 +1,45 @@
+"""Read a month from the local calendar and measure confirmed daily bars."""
+
+import sqlite3
+from calendar import monthrange
+from pathlib import Path
+
+from stockfarm.storage.backends.sqlite import connection
+
+
+def read_month(path: Path, year: int, month: int, exchange: str):
+    base = year * 10000 + month * 100
+    with connection(path) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("ATTACH DATABASE ? AS daily", (str(path.with_name("daily.db")),))
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        bounds = db.execute(
+            """SELECT MIN(trade_date) AS first, MAX(trade_date) AS last
+               FROM trading_calendar WHERE exchange = ?""",
+            (exchange,),
+        ).fetchone()
+        days = db.execute(
+            """
+            SELECT c.trade_date, c.is_open, c.prev_trade_date, c.next_trade_date,
+                   COUNT(i.id) AS known_status,
+                   COUNT(CASE WHEN i.id IS NOT NULL AND s.is_trading=1 THEN 1 END) AS expected,
+                   COUNT(b.instrument_id) AS received
+            FROM trading_calendar c
+            LEFT JOIN instrument_status s ON c.is_open=1 AND s.trade_date=c.trade_date
+            LEFT JOIN instruments i ON i.id=s.instrument_id
+                 AND i.exchange=c.exchange AND i.asset_type='STOCK'
+            LEFT JOIN daily.bars_1d b ON b.instrument_id=i.id
+                 AND b.trade_date=c.trade_date AND b.is_final=1 AND s.is_trading=1
+            WHERE c.exchange=? AND c.trade_date BETWEEN ? AND ?
+            GROUP BY c.trade_date ORDER BY c.trade_date
+            """,
+            (exchange, base + 1, base + monthrange(year, month)[1]),
+        )
+        result = []
+        for row in days:
+            day = dict(row)
+            if not day["known_status"]:
+                day.update(expected=None, received=None)
+            result.append(day)
+        return {"exchange": exchange, **dict(bounds), "days": result}
