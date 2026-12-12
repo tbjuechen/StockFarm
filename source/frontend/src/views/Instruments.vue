@@ -76,6 +76,13 @@ onMounted(() => load(0));
       </nav>
       <div class="scroll">
         <table>
+          <colgroup>
+            <col class="symbol" />
+            <col class="name" />
+            <col />
+            <col class="date" span="2" />
+            <col class="status" />
+          </colgroup>
           <thead>
             <tr>
               <th>证券代码</th>
@@ -126,20 +133,35 @@ nav button {
 nav button:first-child {
   margin: 0 auto 0 0;
 }
+.wrap {
+  width: 92%;
+}
+.scroll {
+  container-type: inline-size;
+}
+table {
+  table-layout: fixed;
+  min-width: 640px;
+}
+.symbol {
+  width: clamp(104px, 14cqw, 180px);
+}
+.name {
+  width: clamp(100px, 15cqw, 210px);
+}
+.date {
+  width: clamp(106px, 15cqw, 180px);
+}
+.status {
+  width: clamp(74px, 10cqw, 140px);
+}
+th,
+td {
+  padding-inline: clamp(10px, 2cqw, 22px);
+}
 td {
   padding-block: 10px;
-}
-@media (max-width: 1100px) {
-  table {
-    min-width: 0;
-  }
-  th,
-  td {
-    padding-inline: 12px;
-  }
-  td:nth-child(3) {
-    white-space: normal;
-    min-width: 140px;
-  }
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 </style>
