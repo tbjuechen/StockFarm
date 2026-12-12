@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import DailyBackfill from "../components/DailyBackfill.vue";
 import SyncMetadata from "../components/SyncMetadata.vue";
 import ProcessLogs from "../components/ProcessLogs.vue";
 import DownloadProgress from "../components/DownloadProgress.vue";
@@ -16,7 +17,7 @@ const clock = ref(Date.now()),
   busy = ref(false),
   error = ref(""),
   filter = ref("全部");
-const modal = ref(false),
+const modal = ref<"metadata" | "daily">(),
   total = ref(0),
   active = ref(0),
   offset = ref(0);
@@ -34,7 +35,7 @@ function show(f: string, start = 0) {
   refresh();
 }
 function started() {
-  modal.value = false;
+  modal.value = undefined;
   show("全部");
 }
 const time = (ms: number) =>
@@ -102,7 +103,13 @@ async function cancel(id: string) {
     await refresh();
   }
 }
-onMounted(refresh);
+onMounted(() => {
+  if (location.hash === "#/daily") {
+    history.replaceState(null, "", "#/processes");
+    modal.value = "daily";
+  }
+  refresh();
+});
 onUnmounted(() => {
   stopped = true;
   clearTimeout(timer);
@@ -120,13 +127,22 @@ onUnmounted(() => {
           · {{ active }} 个进行中　·　{{ total - active }} 个已结束</span
         >
       </div>
-      <button
-        class="primary"
-        :disabled="!online || busy || active > 0"
-        @click="modal = true"
-      >
-        ↻　同步元数据
-      </button>
+      <div class="actions">
+        <button
+          class="primary backfill"
+          :disabled="!online || busy || active > 0"
+          @click="modal = 'daily'"
+        >
+          ↓　日 K 回补
+        </button>
+        <button
+          class="primary"
+          :disabled="!online || busy || active > 0"
+          @click="modal = 'metadata'"
+        >
+          ↻　同步元数据
+        </button>
+      </div>
     </div>
     <p v-if="error" role="alert">{{ error }}</p>
     <section>
@@ -273,7 +289,7 @@ onUnmounted(() => {
                     {{ count(r.transfers[1].suspended ?? 0) }} 条　·　失败
                     {{ r.transfers[1].failed }} 天
                   </p>
-                  {{ r.last }}　<a href="#/daily">返回回补页面</a>
+                  {{ r.last }}　<a href="#/coverage">查看覆盖日历</a>
                 </section>
                 <DownloadProgress v-else :run="r" :clock="clock" />
               </td>
@@ -316,12 +332,34 @@ onUnmounted(() => {
         </button>
       </footer>
     </section>
-    <SyncMetadata v-if="modal" @close="modal = false" @started="started" />
+    <DailyBackfill
+      v-if="modal === 'daily'"
+      @close="modal = undefined"
+      @started="started"
+    />
+    <SyncMetadata
+      v-if="modal === 'metadata'"
+      @close="modal = undefined"
+      @started="started"
+    />
     <ProcessLogs v-if="logRun" :run="logRun" @close="logRun = undefined" />
   </main>
 </template>
 
 <style scoped>
+.heading,
+.actions {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.actions {
+  display: flex;
+}
+.backfill {
+  background: white;
+  color: #08775f;
+  border: 1px solid #b4d9d1;
+}
 .daily {
   padding: 18px;
   white-space: normal;

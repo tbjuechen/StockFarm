@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, onUnmounted } from "vue";
 import MetadataCatalog from "./views/MetadataCatalog.vue";
-import DailyBackfill from "./views/DailyBackfill.vue";
 import Processes from "./views/Processes.vue";
 import Instruments from "./views/Instruments.vue";
 import TradingCalendar from "./views/TradingCalendar.vue";
@@ -45,12 +44,6 @@ const pages = [
   },
 ];
 const historyPages = [
-  {
-    path: "#/daily",
-    label: "日 K 回补",
-    icon: "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
-    view: DailyBackfill,
-  },
   {
     path: "#/coverage",
     label: "日 K 覆盖日历",

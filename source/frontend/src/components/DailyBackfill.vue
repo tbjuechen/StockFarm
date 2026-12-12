@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted, watch } from "vue";
 import { request, count } from "../api/processes";
+const emit = defineEmits<{ close: []; started: [] }>();
+const dialog = ref<HTMLDialogElement>();
 interface Plan {
   trading_days: number;
   completed: number;
@@ -39,6 +41,7 @@ function range(days: number) {
   form.end = last.value;
 }
 onMounted(async () => {
+  dialog.value?.showModal();
   try {
     const bounds = await request<{ first: number | null; last: number | null }>(
       "daily/bounds",
@@ -69,7 +72,7 @@ async function submit() {
   try {
     await request("daily/backfill", "POST", form);
     localStorage.setItem(key, [form.start, form.end, form.qps].join(","));
-    location.hash = "#/processes";
+    emit("started");
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -78,19 +81,33 @@ async function submit() {
 }
 </script>
 <template>
-  <main class="wrap">
-    <div class="heading">
-      <div>
-        <h1>日 K 回补</h1>
-        沪深 A 股 · BaoStock · 不复权
-      </div>
-      <a href="#/coverage">查看覆盖日历 →</a>
-    </div>
-    <section>
+  <dialog
+    ref="dialog"
+    aria-labelledby="daily-title"
+    @close="emit('close')"
+    @click.self="!busy && dialog?.close()"
+    @cancel="busy && $event.preventDefault()"
+  >
+    <div>
+      <header>
+        <div>
+          <h2 id="daily-title">日 K 回补</h2>
+          沪深 A 股 · BaoStock · 不复权
+        </div>
+        <button
+          type="button"
+          aria-label="关闭"
+          :disabled="busy"
+          @click="dialog?.close()"
+        >
+          ×
+        </button>
+      </header>
       <nav>
         <button
           v-for="(name, mode) in { incremental: '增量回补', full: '全量回补' }"
           :key="mode"
+          :disabled="busy"
           :class="{ chosen: form.mode === mode }"
           @click="form.mode = mode"
         >
@@ -107,7 +124,7 @@ async function submit() {
               0: '全部历史',
             }"
             :key="n"
-            :disabled="!last"
+            :disabled="busy || !last"
             type="button"
             @click="range(Number(n))"
           >
@@ -119,6 +136,7 @@ async function submit() {
             >开始日期<input
               v-model="form.start"
               type="date"
+              :disabled="busy"
               required
               :min="first"
               :max="last"
@@ -127,6 +145,7 @@ async function submit() {
             >结束日期<input
               v-model="form.end"
               type="date"
+              :disabled="busy"
               required
               :min="form.start"
               :max="last"
@@ -136,6 +155,8 @@ async function submit() {
               v-model.number="form.qps"
               type="number"
               step="any"
+              min="0"
+              :disabled="busy"
               required
           /></label>
         </div>
@@ -156,6 +177,7 @@ async function submit() {
             {{ k }}<strong>{{ count(v) }}</strong>
           </div>
         </div>
+        <p v-if="!(form.qps > 0)" role="alert">QPS 必须大于 0</p>
         <p v-if="error" role="alert">{{ error }}</p>
         <footer>
           <div>
@@ -172,19 +194,41 @@ async function submit() {
           </button>
         </footer>
       </form>
-    </section>
-    <p>
-      保存开盘价、最高价、最低价、收盘价、昨收、成交量、成交额和换手率。停牌日仅记录交易状态。<a
-        href="#/processes"
-        >进程管理</a
-      >可查看日志或取消任务。
-    </p>
-  </main>
+    </div>
+  </dialog>
 </template>
 <style scoped>
-a {
-  color: #08775f;
-  text-decoration: none;
+dialog {
+  width: min(740px, 94vw);
+  padding: 0;
+  border: 0;
+  border-radius: 15px;
+  color: #152d35;
+  box-shadow: 0 20px 80px #0e263447;
+}
+dialog::backdrop {
+  background: #0d202b73;
+  backdrop-filter: blur(2px);
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 24px 0;
+  color: #637583;
+  font-size: 13px;
+}
+h2 {
+  font-size: 19px;
+  margin: 0;
+  color: #152d35;
+}
+header button {
+  font-size: 24px;
+  color: inherit;
+}
+.stats > div {
+  flex-basis: 95px;
 }
 form {
   padding: 24px;
