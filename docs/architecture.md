@@ -72,14 +72,16 @@ sequenceDiagram
 
 ## 回补与持久化
 
-回补子进程按证券和周期规划区间。增量模式检查首段、内部缺口和尾段，全量模式重新获取指定范围。结合上市区间、交易日历、停牌记录和数据源已发布范围判断缺口。源未发布的数据保留待补状态。历史 K 线无法还原丢失的秒级快照。
+日 K 回补按交易日倒序调用 BaoStock 全市场接口，与元数据任务共用一个调度入口。使用证券代码映射和上市、退市日期校验应有证券集合。非交易证券写入交易状态，停牌时不生成占位行情。行情为不复权价格，换手率由百分数转成小数，成交额四舍五入至分。available_at 暂记实际采集时间，不能用于推断历史盘后发布时间。
+
+每个交易日单独申请提交许可。daily.db 的 daily_imports 和 metadata.db 的 status_imports 分别与行情和状态同库提交。SQLite WAL 无法保证掉电时跨文件原子提交，因此增量规划只跳过两边运行 ID 相同的交易日。进程日志用于观察，恢复依据为业务库检查点。手工修改了已完成日期的行时，应全量刷新对应日期。
 
 存储后端按数据集配置，首版用内存与 SQLite。运行数据放在根目录 `data/`，不入库。每个 SQLite 文件由单一写入任务批量提交。先提交行情再推进检查点，跨文件中断时允许幂等重放。
 
 | 文件 | 已初始化的表 | 关键约束 |
 | --- | --- | --- |
-| metadata.db | instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
-| daily.db | bars_1d | 不复权日线按证券和交易日唯一 |
+| metadata.db | status_imports、instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
+| daily.db | bars_1d、daily_imports | 不复权日线按证券和交易日唯一 |
 | system.db | process_runs、process_logs、sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
 | user.db | watchlist_groups、watchlist_items | 同一组内证券唯一 |
 
