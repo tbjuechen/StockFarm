@@ -3,8 +3,12 @@
 import atexit
 import multiprocessing
 import os
+import random
 import socket
+import time
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import suppress
 from datetime import date
 from time import monotonic
 
@@ -12,9 +16,26 @@ from stockfarm.providers.baostock.metadata import check, read_rows
 from stockfarm.services.backfill.daily import FIELDS, INDEX_CODE, INDEX_FIELDS
 from stockfarm.workers.metadata.download import progress
 
+FETCH_ATTEMPTS = 3
+RETRY_BASE_SECONDS = float(os.getenv("STOCKFARM_BACKFILL_RETRY_SECONDS", "1.5"))
+RETRYABLE_ERRORS = (
+    RuntimeError,
+    OSError,
+    TimeoutError,
+    ValueError,
+    KeyError,
+    IndexError,
+    AttributeError,
+)
+
 
 def iso(day):
     return date.fromisoformat(str(day)).isoformat()
+
+
+def _safe_logout(bs):
+    with suppress(Exception):
+        bs.logout()
 
 
 def connect(counter):
@@ -26,7 +47,7 @@ def connect(counter):
     if key := os.getenv("STOCKFARM_BAOSTOCK_API_KEY"):
         bs.set_API_key(key)
     check(bs.login())
-    atexit.register(bs.logout)
+    atexit.register(_safe_logout, bs)
 
 
 def count_request():
@@ -34,9 +55,7 @@ def count_request():
         requests.value += 1
 
 
-def fetch(job):
-    import baostock as bs
-
+def _fetch_once(bs, job):
     key, start, end = job
     count_request()
     if not start:
@@ -53,6 +72,25 @@ def fetch(job):
     return read_rows(result, fields, page)
 
 
+def fetch(job, attempts=FETCH_ATTEMPTS, retry_base=RETRY_BASE_SECONDS):
+    import baostock as bs
+
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return _fetch_once(bs, job)
+        except RETRYABLE_ERRORS as exc:
+            last_error = exc
+            if attempt >= attempts:
+                break
+            _safe_logout(bs)
+            if retry_base > 0:
+                time.sleep(retry_base * attempt * random.uniform(0.8, 1.2))
+            with suppress(Exception):
+                check(bs.login())
+    raise last_error
+
+
 def download(jobs, workers, metrics):
     """Bound outstanding results to one batch per worker, consume in completion order."""
     if not jobs:
@@ -63,6 +101,8 @@ def download(jobs, workers, metrics):
     pending = {}
     todo = iter(jobs)
     started = monotonic() - metrics.get("download_ms", 0) / 1000
+    consecutive_failures = 0
+    abort_limit = max(size * 2, 8)
 
     def report(message, key):
         metrics.update(
@@ -92,7 +132,18 @@ def download(jobs, workers, metrics):
                 key = pending.pop(future)
                 try:
                     rows = future.result()
-                except Exception as exc:
+                except BrokenProcessPool as exc:
                     raise RuntimeError(f"{key} 下载失败 · {exc}") from exc
+                except Exception as exc:
+                    metrics["pages"] += 1
+                    metrics["failed"] += 1
+                    consecutive_failures += 1
+                    report(f"{key} 下载失败 · {exc}", key)
+                    if consecutive_failures >= abort_limit:
+                        raise RuntimeError(
+                            f"连续 {consecutive_failures} 项下载失败，已中止回补 · {exc}"
+                        ) from exc
+                    continue
+                consecutive_failures = 0
                 yield key, rows
                 report(metrics.pop("message"), key)

@@ -195,6 +195,7 @@ def sync_index(db, start, end):
             write_ms=round((monotonic() - began) * 1000),
             message=f"上证指数已入库 · {len(bars):,} 条",
         )
+    verify(metrics)
 
 
 def main(start, end, mode, strategy, workers, symbol=None):
