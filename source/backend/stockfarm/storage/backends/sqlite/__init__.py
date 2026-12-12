@@ -8,17 +8,18 @@ from pathlib import Path
 STORAGE = Path(__file__).resolve().parents[2]
 ROOT = STORAGE.parents[3]
 MIGRATIONS = STORAGE / "migrations"
-VERSION = 2
+VERSION = 3
 TABLES = {
     "metadata": {
         "instruments",
         "trading_calendar",
         "instrument_status",
+        "status_imports",
         "data_sources",
         "instrument_mappings",
         "metadata_versions",
     },
-    "daily": {"bars_1d"},
+    "daily": {"bars_1d", "daily_imports"},
     "system": {
         "process_runs",
         "process_logs",
