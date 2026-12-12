@@ -87,3 +87,47 @@ def test_metadata_catalog(tmp_path, monkeypatch):
         data = client.get(base + "sources?limit=2").json()
         assert data["total"] == 4 and len(data["versions"]) == 2
         assert [s["mappings"] for s in data["sources"]] == [3, 3]
+
+
+def test_selective_refresh(tmp_path, monkeypatch):
+    from stockfarm.storage.backends.sqlite import connection
+    from stockfarm.storage.repositories.instruments.metadata import current, references
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    path = tmp_path / "metadata.db"
+
+    async def download(path, manager, run):
+        assert run.datasets == ("industries",)
+        calendar, basics = references(path, run.datasets)
+        snapshot = normalize(
+            calendar,
+            basics,
+            "2026-12-13",
+            [],
+            [("sh.600000", "金融")],
+            selected=run.datasets,
+        )
+        publish(path, snapshot, selected=run.datasets, run_id=run.id)
+        run.finish("succeeded", "ok")
+
+    monkeypatch.setattr(scheduler, "run_download", download)
+    with TestClient(app) as client:
+        url = "/api/metadata/refresh"
+        for keys in ([], ["bad"], ["industries"], ["instrument_status"]):
+            assert client.post(url, json={"datasets": keys}).status_code == 422
+        publish(path, normalize(*sample()))
+        old = current(path)
+        response = client.post(url, json={"datasets": ["industries"]})
+        assert response.status_code == 202
+        result = wait_for_idle(client)["snapshot"]
+        assert result["version"] == 2
+        assert result["full_sync_at"] == old["full_sync_at"]
+        assert result["trade_date"] == old["trade_date"]
+        assert result["counts"] == old["counts"]
+        with connection(path) as db:
+            assert db.execute(
+                "SELECT dataset,run_id FROM metadata_versions WHERE version=2"
+            ).fetchall() == [("industries", response.json()["id"])]
+            assert db.execute(
+                "SELECT industry FROM instruments WHERE symbol='600000.SH'"
+            ).fetchone() == ("金融",)

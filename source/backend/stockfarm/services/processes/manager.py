@@ -14,12 +14,13 @@ def now():
 
 
 class Run:
-    def __init__(self, name, trigger, stages, history=None):
+    def __init__(self, name, trigger, stages, history=None, datasets=()):
         self.history = history
         self.id = uuid4().hex
         self.name = name
         self.trigger = trigger
         self.stages = stages
+        self.datasets = datasets
         self.started_at = now()
         self.finished_at = None
         self.pid = None
@@ -46,6 +47,7 @@ class Run:
             "finished_at": self.finished_at,
             "step": self.step,
             "stages": self.stages,
+            "datasets": self.datasets,
             "transfers": self.transfers,
             "last": self.logs[-1]["message"],
         }
@@ -88,11 +90,11 @@ class ProcessManager:
         self.history = history
         self.runs = {}
 
-    def register(self, name, trigger, stages):
+    def register(self, name, trigger, stages, datasets=()):
         finished = [key for key, run in self.runs.items() if run.state in TERMINAL]
         for key in finished[:-99]:
             del self.runs[key]
-        run = Run(name, trigger, stages, self.history)
+        run = Run(name, trigger, stages, self.history, datasets)
         self.runs[run.id] = run
         return run
 

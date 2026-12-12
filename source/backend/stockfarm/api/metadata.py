@@ -1,10 +1,15 @@
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
+from stockfarm.services.metadata.selection import ALL, Dataset
 from stockfarm.storage.repositories.calendars.month import read_month
 from stockfarm.storage.repositories.instruments import catalog
-from stockfarm.storage.repositories.instruments.metadata import list_instruments
+from stockfarm.storage.repositories.instruments.metadata import (
+    list_instruments,
+    missing_dependencies,
+)
 
 router = APIRouter(prefix="/api/metadata", tags=["metadata"])
 
@@ -14,11 +19,21 @@ async def status(request: Request):
     return await request.app.state.metadata.status()
 
 
+class Refresh(BaseModel, extra="forbid"):
+    datasets: list[Dataset] = Field(min_length=1, max_length=4)
+
+
 @router.post("/refresh", status_code=202)
-async def refresh(request: Request):
-    if not request.app.state.metadata.request():
-        raise HTTPException(409, "Metadata refresh already scheduled or running")
-    return {"status": "queued"}
+async def refresh(request: Request, body: Refresh | None = None):
+    selected = tuple(key for key in ALL if not body or key in body.datasets)
+    scheduler = request.app.state.metadata
+    missing = missing_dependencies(scheduler.path, selected)
+    if missing:
+        raise HTTPException(422, "请同时选择" + "、".join(missing))
+    run_id = scheduler.request(selected)
+    if not run_id:
+        raise HTTPException(409, "已有元数据同步任务正在执行")
+    return {"status": "queued", "id": run_id, "datasets": selected}
 
 
 @router.get("/instruments")

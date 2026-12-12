@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from .selection import ALL
+
 A_SHARE = re.compile(r"(?:sh\.6|sz\.[03])\d{5}")
 
 
@@ -56,8 +58,8 @@ class Snapshot:
         }
 
 
-def normalize(calendar, basics, day, stocks, industries):
-    if (day, "1") not in calendar:
+def normalize(calendar, basics, day, stocks, industries, selected=ALL):
+    if "instrument_status" in selected and (day, "1") not in calendar:
         raise ValueError("Trading status date is not an open day")
     sectors = dict(industries)
     instruments = {}
@@ -84,13 +86,25 @@ def normalize(calendar, basics, day, stocks, industries):
                 raise ValueError(f"Duplicate trading status: {key}")
             trading[key] = flag(value)
     listed = {k for k, v in instruments.items() if v[-1] == "LISTED"}
-    if not listed or not trading or len(listed & trading.keys()) < 0.95 * len(listed):
-        raise ValueError("Insufficient trading status coverage")
-    if any(not any(k.startswith(prefix) for k in trading) for prefix in ("sh.", "sz.")):
-        raise ValueError("Missing exchange")
+    if "instruments" in selected and not listed:
+        raise ValueError("Empty instrument list")
+    if "instrument_status" in selected:
+        if (
+            not listed
+            or not trading
+            or len(listed & trading.keys()) < 0.95 * len(listed)
+        ):
+            raise ValueError("Insufficient trading status coverage")
+        if any(
+            not any(k.startswith(prefix) for k in trading) for prefix in ("sh.", "sz.")
+        ):
+            raise ValueError("Missing exchange")
     result = Snapshot(
-        list(calendar_rows(calendar)), instruments, trading, day_number(day)
+        list(calendar_rows(calendar)) if "trading_calendar" in selected else [],
+        instruments,
+        trading,
+        day_number(day),
     )
-    if not result.counts()["industries"]:
+    if "industries" in selected and not result.counts()["industries"]:
         raise ValueError("Empty industry data")
     return result

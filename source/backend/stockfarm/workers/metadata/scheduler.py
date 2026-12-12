@@ -7,6 +7,7 @@ import sys
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from stockfarm.services.metadata.selection import ALL, stages
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.instruments.metadata import current
 
@@ -14,22 +15,16 @@ SHANGHAI = ZoneInfo("Asia/Shanghai")
 logger = logging.getLogger("uvicorn.error")
 
 
-STAGES = [
-    "登录",
-    "交易日历",
-    "证券资料",
-    "交易状态",
-    "行业分类",
-    "校验",
-    "写入",
-    "提交",
-]
-
-
 async def run_download(path, manager, run):
     await manager.execute(
         run,
-        [sys.executable, "-u", "-m", "stockfarm.workers.metadata.download"],
+        [
+            sys.executable,
+            "-u",
+            "-m",
+            "stockfarm.workers.metadata.download",
+            *run.datasets,
+        ],
         {
             **os.environ,
             "STOCKFARM_DATA_DIR": str(path.parent),
@@ -62,12 +57,14 @@ class MetadataScheduler:
         self.error = None
         self.requested = asyncio.Event()
 
-    def request(self):
+    def request(self, datasets=ALL):
         if self.running or self.requested.is_set():
             return False
-        self.pending = self.manager.register("沪深 A 股元数据", "手动", STAGES)
+        self.pending = self.manager.register(
+            "沪深 A 股元数据", "手动", stages(datasets), datasets
+        )
         self.requested.set()
-        return True
+        return self.pending.id
 
     async def status(self):
         return {
@@ -83,6 +80,13 @@ class MetadataScheduler:
             delay = None
             if auto:
                 snapshot = await asyncio.to_thread(current, self.path)
+                if snapshot:
+                    # A manual subset must not advance the full refresh schedule.
+                    snapshot = (
+                        {"synced_at": snapshot["full_sync_at"]}
+                        if snapshot["full_sync_at"]
+                        else None
+                    )
                 if cancelled_at:
                     snapshot = {"synced_at": cancelled_at}
                 delay = (
@@ -94,7 +98,7 @@ class MetadataScheduler:
                 except TimeoutError:
                     pass
             run = self.pending or self.manager.register(
-                "沪深 A 股元数据", "自动", STAGES
+                "沪深 A 股元数据", "自动", stages(ALL), ALL
             )
             self.pending = None
             self.requested.clear()

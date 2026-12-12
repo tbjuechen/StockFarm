@@ -45,7 +45,7 @@ def fetch_pages(query, fields, progress, step, label, total=None):
     return rows
 
 
-def download(today: date, progress):
+def download(today: date, progress, selected, calendar, basics):
     import socket
 
     import baostock as bs
@@ -56,44 +56,49 @@ def download(today: date, progress):
     progress(0, "正在连接 BaoStock")
     check(bs.login())
     try:
-        start = date(1990, 12, 19)
-        calendar = fetch_pages(
-            lambda: bs.query_trade_dates(
-                start_date=start.isoformat(), end_date=today.isoformat()
-            ),
-            "calendar_date is_trading_day",
-            progress,
-            1,
-            "交易日历",
-            (today - start).days + 1,
-        )
-        if not calendar or calendar[-1][0] != today.isoformat():
-            raise ValueError("Trading calendar does not cover today")
-        basics = fetch_pages(
-            bs.query_stock_basic,
-            "code code_name ipoDate outDate type status",
-            progress,
-            2,
-            "证券资料",
-        )
-        days = [day for day, flag in calendar if flag == "1"]
-        for day in reversed(days[-2:]):
-            if today - date.fromisoformat(day) > timedelta(days=20):
-                raise ValueError("Trading calendar is stale")
-            stocks = fetch_pages(
-                lambda day=day: bs.query_all_stock(day=day),
-                "code tradeStatus",
+        stocks, industries, day = [], [], today.isoformat()
+        if "trading_calendar" in selected:
+            start = date(1990, 12, 19)
+            calendar = fetch_pages(
+                lambda: bs.query_trade_dates(
+                    start_date=start.isoformat(), end_date=today.isoformat()
+                ),
+                "calendar_date is_trading_day",
                 progress,
-                3,
-                f"交易状态 {day}",
+                1,
+                "交易日历",
+                (today - start).days + 1,
             )
-            if stocks:
-                break
-        else:
-            raise ValueError("No published trading status")
-        industries = fetch_pages(
-            bs.query_stock_industry, "code industry", progress, 4, "行业分类"
-        )
+            if not calendar or calendar[-1][0] != today.isoformat():
+                raise ValueError("Trading calendar does not cover today")
+        if "instruments" in selected:
+            basics = fetch_pages(
+                bs.query_stock_basic,
+                "code code_name ipoDate outDate type status",
+                progress,
+                2,
+                "证券资料",
+            )
+        if "instrument_status" in selected:
+            days = [day for day, flag in calendar if flag == "1"]
+            for day in reversed(days[-2:]):
+                if today - date.fromisoformat(day) > timedelta(days=20):
+                    raise ValueError("Trading calendar is stale")
+                stocks = fetch_pages(
+                    lambda day=day: bs.query_all_stock(day=day),
+                    "code tradeStatus",
+                    progress,
+                    3,
+                    f"交易状态 {day}",
+                )
+                if stocks:
+                    break
+            else:
+                raise ValueError("No published trading status")
+        if "industries" in selected:
+            industries = fetch_pages(
+                bs.query_stock_industry, "code industry", progress, 4, "行业分类"
+            )
         return calendar, basics, day, stocks, industries
     finally:
         bs.logout()
