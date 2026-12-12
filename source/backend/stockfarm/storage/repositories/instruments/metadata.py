@@ -29,7 +29,7 @@ def current(path):
         return latest(db)
 
 
-def publish(path, snapshot: Snapshot, *, before_commit=None):
+def publish(path, snapshot: Snapshot, *, before_commit=None, run_id=None):
     counts = snapshot.counts()
     now = time_ns() // 1_000_000
     with connection(path) as db, db:
@@ -100,10 +100,10 @@ def publish(path, snapshot: Snapshot, *, before_commit=None):
         )
         db.executemany(
             """INSERT INTO metadata_versions
-            (dataset,source,version,record_count,effective_date,last_sync_at)
-            VALUES (?,'baostock',?,?,?,?)""",
+            (dataset,source,version,record_count,effective_date,last_sync_at,run_id)
+            VALUES (?,'baostock',?,?,?,?,?)""",
             (
-                (key, version, count, snapshot.effective_date, now)
+                (key, version, count, snapshot.effective_date, now, run_id)
                 for key, count in counts.items()
             ),
         )

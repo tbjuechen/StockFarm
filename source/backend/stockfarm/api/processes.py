@@ -1,31 +1,41 @@
-from fastapi import APIRouter, HTTPException, Request
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request
 
 router = APIRouter(prefix="/api/processes", tags=["processes"])
 
 
-def find(request, run_id):
-    run = request.app.state.processes.runs.get(run_id)
-    if run is None:
-        raise HTTPException(404, "任务不存在或历史记录已过期")
-    return run
-
-
 @router.get("")
-async def processes(request: Request):
-    return [
-        run.summary() for run in reversed(request.app.state.processes.runs.values())
-    ]
+def processes(request: Request):
+    return request.app.state.processes.history.page()["items"]
+
+
+@router.get("/history")
+def history(
+    request: Request,
+    scope: Literal["all", "active", "finished"] = "all",
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    return request.app.state.processes.history.page(scope, limit, offset)
 
 
 @router.get("/{run_id}")
-async def detail(request: Request, run_id: str):
-    run = find(request, run_id)
-    return {**run.summary(), "logs": list(run.logs)}
+def detail(request: Request, run_id: str):
+    result = request.app.state.processes.history.detail(run_id)
+    if result is None:
+        raise HTTPException(404, "任务不存在")
+    return result
 
 
 @router.post("/{run_id}/cancel", status_code=202)
 async def cancel(request: Request, run_id: str):
-    run = find(request, run_id)
+    manager = request.app.state.processes
+    run = manager.runs.get(run_id)
+    if run is None:
+        if manager.history.detail(run_id):
+            raise HTTPException(409, "历史任务已结束")
+        raise HTTPException(404, "任务不存在")
     if not run.cancel():
         raise HTTPException(409, "任务已结束或已获准提交，无法取消")
     return run.summary()

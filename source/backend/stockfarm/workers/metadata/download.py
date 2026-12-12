@@ -1,6 +1,7 @@
 """Single-use process for the blocking BaoStock SDK."""
 
 import json
+import os
 import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -32,7 +33,12 @@ def sync():
     progress(5, "下载完成，校验交易日历与证券覆盖率")
     snapshot = normalize(*raw)
     progress(6, f"正在写入 {len(snapshot.instruments)} 条证券资料")
-    publish(data_directory() / "metadata.db", snapshot, before_commit=authorize)
+    publish(
+        data_directory() / "metadata.db",
+        snapshot,
+        before_commit=authorize,
+        run_id=os.environ["STOCKFARM_RUN_ID"],
+    )
 
 
 if __name__ == "__main__":

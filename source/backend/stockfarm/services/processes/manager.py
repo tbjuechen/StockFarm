@@ -14,7 +14,8 @@ def now():
 
 
 class Run:
-    def __init__(self, name, trigger, stages):
+    def __init__(self, name, trigger, stages, history=None):
+        self.history = history
         self.id = uuid4().hex
         self.name = name
         self.trigger = trigger
@@ -29,8 +30,10 @@ class Run:
         self.stop = asyncio.Event()
         self.log("任务已创建")
 
-    def log(self, message, level="info"):
-        self.logs.append({"time": now(), "level": level, "message": message[:1000]})
+    def log(self, message, level="info", stamp=None):
+        self.logs.append({"time": stamp or now(), "level": level, "message": message})
+        if self.history:
+            self.history.record(self.summary(), self.logs[-1])
 
     def summary(self):
         return {
@@ -49,8 +52,7 @@ class Run:
 
     def progress(self, event):
         self.step = event["step"]
-        self.log(event["message"])
-        stamp = self.logs[-1]["time"]
+        stamp = now()
         if "transfer" in event:
             metric = event["transfer"]
             if not metric["pages"]:
@@ -61,6 +63,8 @@ class Run:
         if event.get("complete"):
             current = self.transfers[self.step]
             current.update(finished_at=stamp, total=current["rows"])
+
+        self.log(event["message"], stamp=stamp)
 
     def cancel(self):
         if self.state in TERMINAL or self.state == "committing":
@@ -80,14 +84,15 @@ class Run:
 
 
 class ProcessManager:
-    def __init__(self):
+    def __init__(self, history):
+        self.history = history
         self.runs = {}
 
     def register(self, name, trigger, stages):
         finished = [key for key, run in self.runs.items() if run.state in TERMINAL]
         for key in finished[:-99]:
             del self.runs[key]
-        run = Run(name, trigger, stages)
+        run = Run(name, trigger, stages, self.history)
         self.runs[run.id] = run
         return run
 

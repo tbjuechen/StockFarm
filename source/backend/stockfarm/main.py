@@ -8,7 +8,8 @@ from fastapi import FastAPI
 from .api.metadata import router
 from .api.processes import router as process_router
 from .services.processes.manager import ProcessManager
-from .storage.backends.sqlite import initialize_databases
+from .storage.backends.sqlite import data_directory, initialize_databases
+from .storage.repositories.processes import History
 from .workers.metadata.scheduler import MetadataScheduler
 
 
@@ -16,7 +17,9 @@ from .workers.metadata.scheduler import MetadataScheduler
 async def lifespan(app: FastAPI):
     # Wait for every database before accepting requests or starting collectors.
     await to_thread(initialize_databases)
-    app.state.processes = ProcessManager()
+    history = History(data_directory() / "system.db")
+    await to_thread(history.recover)
+    app.state.processes = ProcessManager(history)
     app.state.metadata = MetadataScheduler(app.state.processes)
     worker = create_task(app.state.metadata.run())
     try:

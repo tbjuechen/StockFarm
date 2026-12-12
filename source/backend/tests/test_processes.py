@@ -90,3 +90,26 @@ def test_cancel_download_preserves_last_page(tmp_path, monkeypatch):
         assert client.post(url + "/cancel").status_code == 202
         wait_state(client, "cancelled")
         assert client.get(url).json()["transfers"]["2"] == stats
+
+
+def test_restart_history_and_recovery(tmp_path, monkeypatch):
+    launch(monkeypatch, tmp_path, "block")
+    with TestClient(app) as client:
+        client.post("/api/metadata/refresh")
+        run = wait_state(client, "inside transaction")
+        url = "/api/processes/" + run["id"]
+        client.post(url + "/cancel")
+        wait_state(client, "cancelled")
+        prior = client.get(url).json()
+        orphan = app.state.processes.register("test", "自动", ["test"])
+    with TestClient(app) as client:
+        assert client.get(url).json() == prior
+        assert client.post(url + "/cancel").status_code == 409
+        page = client.get("/api/processes/history?scope=finished&limit=1").json()
+        assert page["active"] == 0 and page["total"] == 2
+        assert page["items"][0]["id"] == orphan.id
+        assert page["items"][0]["state"] == "failed"
+        assert (
+            client.get("/api/processes/history?offset=1").json()["items"][0]["id"]
+            == run["id"]
+        )

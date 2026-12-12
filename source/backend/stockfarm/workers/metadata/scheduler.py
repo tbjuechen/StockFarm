@@ -30,7 +30,11 @@ async def run_download(path, manager, run):
     await manager.execute(
         run,
         [sys.executable, "-u", "-m", "stockfarm.workers.metadata.download"],
-        {**os.environ, "STOCKFARM_DATA_DIR": str(path.parent)},
+        {
+            **os.environ,
+            "STOCKFARM_DATA_DIR": str(path.parent),
+            "STOCKFARM_RUN_ID": run.id,
+        },
     )
 
 
