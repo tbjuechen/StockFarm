@@ -1,57 +1,59 @@
 # StockFarm
 
-面向个人研究者的本地 A 股行情与量化模拟平台。
+StockFarm 是一个本地运行的沪深 A 股研究工具。通过 BaoStock 同步证券资料和不复权日 K，在浏览器中查看个股图表、检查数据覆盖、管理下载任务。
 
-**开发进度** · 已支持 SQLite 自动初始化、BaoStock 沪深 A 股元数据同步、日 K 回补、进程管理和个股看板。实时行情仍在开发中。
+**当前看板显示本地最后一个有行情的交易日。** 腾讯实时报价、量化因子、策略回测、模拟盘与 AI 策略仍在规划中。详见[需求与验收条件](docs/requirements.md)。
 
-## 首期计划
+## 快速开始
 
-- **元数据** · 首次启动同步证券列表和交易日历，之后定时更新，可手动刷新。
-- **[个股看板](http://localhost:5173/#/stock)** · 按名称或代码搜索，也可从证券列表点击代码进入。查看本地收盘行情、蜡烛图、均线及成交量。周、月、年 K 基于已回补的日线聚合，缺失日期不会自动补齐。
-- **实时看板** · 腾讯财经提供秒级关注池及全市场轮询报价。批量大小和请求频率均可配置。
-- **历史回补** · 支持增量补缺与全量刷新，独立进程处理长任务。[进程管理 → 日 K 回补](http://localhost:5173/#/daily)通过 BaoStock 按交易日下载沪深 A 股，已提交的日期支持跨重启续传。
+准备 Python 3.12、[uv](https://docs.astral.sh/uv/) 和 Node.js 22.12+（含 npm）。以下命令都从仓库根目录执行。
 
-后续计划覆盖统计分析、量化因子、策略回测、模拟交易和 AI 策略评估。详见[产品需求与验收条件](docs/requirements.md)和[架构设计](docs/architecture.md)。
-
-## 仓库结构
-
-| 路径 | 职责 | 技术选型 |
-| --- | --- | --- |
-| [source/backend](source/backend/README.md) | 数据采集、存储、后台任务与 API | Python 3.12、uv、FastAPI、SQLite |
-| [source/frontend](source/frontend) | 自选行情、个股详情与 K 线 | Vue 3、TypeScript、Vite、KLineChart |
-| [docs](docs) | 产品需求与架构决策 | Markdown、Mermaid |
-
-## 准备开发环境
-
-安装 uv 和 Node.js 22.12+（含 npm），在仓库根目录执行以下命令。两条命令只安装依赖。
+**终端一 · 启动后端**
 
 ```sh
 uv sync --locked --project source/backend
+uv run --locked --directory source/backend uvicorn stockfarm.main:app
+```
+
+首次启动会在仓库根目录的 `data/` 初始化 SQLite，并在后台同步元数据。[健康检查](http://127.0.0.1:8000/api/health)成功后即可访问 API。元数据下载进度单独显示在进程管理中。
+
+**终端二 · 启动前端**
+
+```sh
 npm ci --prefix source/frontend
-```
-
-后端虚拟环境位于 `source/backend/.venv`。前后端分别维护锁文件。变更依赖和提交代码前请阅读[贡献指南](CONTRIBUTING.md)。
-
-## 启动后端
-
-在仓库根目录运行以下命令。首次启动会在 `data/` 建库并后台下载元数据。设置 `STOCKFARM_METADATA_AUTO=0` 可关闭自动下载。
-
-```sh
-uv run --locked --directory source/backend uvicorn stockfarm.main:app --reload
-```
-
-访问[健康检查](http://127.0.0.1:8000/api/health)确认服务已启动。数据目录配置、测试命令和一期验收条件见[后端 README](source/backend/README.md)。
-
-## 打开进程管理页面
-
-保持后端运行，在另一个终端从仓库根目录启动 Vue 开发服务。
-
-```sh
 npm run dev --prefix source/frontend
 ```
 
-打开 [进程管理](http://localhost:5173/)，可手动同步元数据、查看阶段进度、展开日志或终止下载。开发服务将 `/api` 转发至本机 8000 端口。取消边界与记录保留规则见[后端说明](source/backend/README.md#进程管理)。
+浏览器打开 Vite 输出的地址。默认端口为 5173，开发服务将 `/api` 转发到本机 8000 端口。
 
-## 项目边界
+## 查看第一张 K 线图
+
+1. 在[进程管理](http://localhost:5173/#/processes)等待元数据同步完成。若关闭了自动同步，点击“同步元数据”，至少选择交易日历与证券资料。
+2. 打开[个股看板](http://localhost:5173/#/stock)，通过名称或代码搜索股票，也可以在[证券列表](http://localhost:5173/#/instruments)点击证券代码。
+3. 点击**同步该股**。完成后页面自动加载这只股票上市以来的本地日 K。只想重新读取已保存的数据时，点击“刷新”。
+4. 切换日、周、月、年 K，查看均线和成交量。周、月、年 K 由已有日线聚合，缺失的日线会影响结果。表头始终显示最近一根日 K 的日期与价格。
+
+## 回补全市场数据
+
+在[进程管理 → 日 K 回补](http://localhost:5173/#/daily)中选择日期范围、下载方式和更新模式。首次打开默认选择全部历史，试用时建议先选较短区间。
+
+| 需求 | 选项 | 提交方式 |
+| --- | --- | --- |
+| 补齐几个交易日 | 按交易日 | 每次下载一个交易日的全市场数据，校验后逐日提交 |
+| 下载较长区间 | 按股票 | 每只股票一次区间查询，每 10 只提交一次，正常结束时提交尾批 |
+| 仅查看一只股票 | 个股看板 → 同步该股 | 只更新所选股票，不标记全市场完成 |
+
+- **增量**跳过已完成的数据。取消或重启后，用原区间重新发起增量任务即可续传。**全量**会重新请求选定范围，适合修订已有数据。
+- 在[交易日历](http://localhost:5173/#/calendar)查看日 K 覆盖和停牌数量。在进程管理展开任务行，可查看下载、入库进度、预计剩余时间和平均 QPS，点击“日志”查看明细。
+- 下载 Worker 默认 1。使用 [BaoStock 公共服务](https://www.baostock.com/blacklist)时保持单连接，注意每日请求额度。自动同步时间、配置和取消行为见[后端指南](source/backend/README.md)。
+
+## 开发与贡献
+
+| 入口 | 内容 |
+| --- | --- |
+| [后端指南](source/backend/README.md) | Python、uv、FastAPI、SQLite、API 与离线测试 |
+| [前端指南](source/frontend/README.md) | Vue 3、TypeScript、Vite、KLineChart 与页面验证 |
+| [架构设计](docs/architecture.md) | 进程边界、提交与恢复、数据单位和迁移 |
+| [贡献指南](CONTRIBUTING.md) | 依赖、验证与 Git 提交约定 |
 
 StockFarm 用于研究和模拟。行情可能延迟或缺失，使用数据前请核对供应商的使用与再分发条款。请勿提交密钥、个人交易记录或未获授权的行情数据。

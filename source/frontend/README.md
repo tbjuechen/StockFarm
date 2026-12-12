@@ -1,0 +1,36 @@
+# StockFarm 前端
+
+使用 Vue 3、TypeScript 和 Vite。以下命令在 `source/frontend/` 执行。先按[后端指南](../backend/README.md)启动本机 8000 端口的 API。
+
+```sh
+npm ci
+npm run dev
+```
+
+[开发代理](vite.config.ts)将 `/api` 请求转发至 `http://127.0.0.1:8000`。部署构建产物时需由 Web 服务提供同源 API 路由。
+
+## 页面与数据来源
+
+| 路由 | 入口 | 行为 |
+| --- | --- | --- |
+| `#/processes` | [进程管理](src/views/Processes.vue) | 每秒刷新任务和性能摘要，支持筛选、展开明细、日志与取消 |
+| `#/daily` | [回补弹窗](src/components/DailyBackfill.vue) | 打开进程管理中的日 K 回补表单，预览区间后手动提交 |
+| `#/stock/600006.SH` | [个股看板](src/views/Stock.vue) | 搜索、读取行情、发起单股同步。省略代码时默认显示东风股份 |
+| `#/instruments` | [证券列表](src/views/Instruments.vue) | 分页、包含退市股票、点击代码进入个股看板 |
+| `#/calendar` | [交易日历](src/views/TradingCalendar.vue) | 按交易所查看开休市、相邻交易日和可隐藏的日 K 覆盖 |
+| `#/trading-status`、`#/industries`、`#/sources` | [元数据查询](src/views/MetadataCatalog.vue) | 查看交易状态、行业、数据源与同步版本 |
+
+[StockChart.vue](src/components/StockChart.vue) 封装 KLineChart。图表读取后端已确认的日线，[周期聚合](src/api/stocks.ts)按上海交易日计算。图表展示红涨绿跌的蜡烛和成交量，MA5、MA10、MA20、MA60 按可用数据长度显示。缺失的估值、市值等字段显示为 `—`。
+
+## 验证
+
+```sh
+npm run build
+```
+
+构建会先运行 `vue-tsc --noEmit`。修改页面后，按影响范围在浏览器中验证以下场景。
+
+- 有数据、无数据和接口失败时，切换股票不会残留上一只股票的价格或图表。
+- 切换周期、十字光标、缩放、复位、折叠侧栏与调整窗口后，价格和成交量仍按同一时间轴对齐。
+- 任务列表刷新时展开行与日志保持可用。窄屏下表格可以在自身区域横向滚动。
+- 验证下载和取消请使用独立数据目录。单击“同步该股”或提交回补表单会实际写库。
