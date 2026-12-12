@@ -82,30 +82,15 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <header>
-    <div class="wrap">
-      <strong
-        ><svg viewBox="0 0 32 32" width="32">
-          <rect width="32" height="32" rx="9" fill="#08775f" />
-          <path
-            d="M8 22V13M16 24V7M24 19v-9"
-            stroke="white"
-            stroke-width="3.5"
-            stroke-linecap="round"
-          /></svg
-        >StockFarm</strong
-      ><span class="sep">/</span> 数据中心
-      <small :class="{ off: !online }"
-        >{{ online ? "● 已连接" : "○ 正在连接" }}　{{ time(clock) }}</small
-      >
-    </div>
-  </header>
   <main class="wrap">
     <div class="heading">
       <div>
         <h1>进程管理</h1>
         <span
-          >当前服务会话　·　{{ active.length }} 个进行中　·　{{
+          ><span :class="{ off: !online }">{{
+            online ? "已连接" : "连接中"
+          }}</span>
+          · {{ active.length }} 个进行中　·　{{
             runs.length - active.length
           }}
           个已结束</span

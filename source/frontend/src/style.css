@@ -13,41 +13,29 @@ body {
 }
 .wrap {
   width: min(1140px, 92%);
-  margin: auto;
+  margin: 0 auto 32px;
 }
-header {
-  background: white;
-  border-bottom: 1px solid #e4e9eb;
-}
-header .wrap,
+
 strong,
 .heading,
 nav {
   display: flex;
   align-items: center;
 }
-header .wrap {
-  height: 68px;
-  color: #546974;
-}
+
 strong {
   font-size: 20px;
   letter-spacing: -0.6px;
   gap: 10px;
   color: #133831;
 }
-.sep {
-  margin: 0 18px;
-  color: #b6c3cb;
-}
+
 small {
   margin-left: auto;
   color: #788892;
   font-size: 12px;
 }
-header small {
-  color: #08775f;
-}
+
 .off,
 .stop,
 [role="alert"] {
@@ -55,7 +43,7 @@ header small {
 }
 .heading {
   justify-content: space-between;
-  margin: 44px 0 26px;
+  margin: 24px 0 20px;
   color: #637583;
   font-size: 13px;
 }
@@ -241,9 +229,7 @@ code {
   header small {
     font-size: 10px;
   }
-  .sep {
-    margin: 0 8px;
-  }
+
   .console {
     padding: 12px;
   }

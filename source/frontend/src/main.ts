@@ -1,5 +1,5 @@
 import { createApp } from "vue";
-import Processes from "./views/Processes.vue";
+import App from "./App.vue";
 import "./style.css";
 
-createApp(Processes).mount("#app");
+createApp(App).mount("#app");
