@@ -121,7 +121,8 @@ function percent(t: Transfer) {
 </template>
 <style scoped>
 .downloads {
-  margin-top: 18px;
+  border-radius: 10px;
+  box-shadow: none;
 }
 .source {
   margin-left: 12px;

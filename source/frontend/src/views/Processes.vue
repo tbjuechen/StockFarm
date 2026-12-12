@@ -1,16 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import ProcessLogs from "../components/ProcessLogs.vue";
 import DownloadProgress from "../components/DownloadProgress.vue";
-import {
-  states,
-  count,
-  request,
-  type Run,
-  type Detail,
-} from "../api/processes";
-const runs = ref<Run[]>([]),
-  selected = ref(""),
-  detail = ref<Detail>();
+import { states, count, request, type Run } from "../api/processes";
+const runs = ref<Run[]>([]);
+const expanded = ref(new Set<string>());
+const logRun = ref<Run>();
+function toggle(id: string) {
+  if (expanded.value.has(id)) expanded.value.delete(id);
+  else expanded.value.add(id);
+}
 const clock = ref(Date.now()),
   online = ref(false),
   busy = ref(false),
@@ -23,9 +22,6 @@ const visible = computed(() =>
     : runs.value.filter((r) =>
         filter.value === "进行中" ? !r.finished_at : !!r.finished_at,
       ),
-);
-const focus = computed(
-  () => visible.value.find((r) => r.id === selected.value) ?? visible.value[0],
 );
 const time = (ms: number) =>
   new Date(ms).toLocaleTimeString("zh-CN", {
@@ -51,24 +47,14 @@ async function refresh() {
     runs.value = data;
     clock.value = Date.now();
     online.value = true;
-    if (!data.some((r) => r.id === selected.value)) {
-      selected.value = "";
-      detail.value = undefined;
-    }
-    if (selected.value) {
-      const d = await request<Detail>("processes/" + selected.value);
-      if (seq === sequence) detail.value = d;
+    for (const id of expanded.value) {
+      if (!data.some((r) => r.id === id)) expanded.value.delete(id);
     }
   } catch {
     if (seq === sequence) online.value = false;
   } finally {
     if (!stopped && seq === sequence) timer = window.setTimeout(refresh, 1000);
   }
-}
-function select(id: string) {
-  selected.value = selected.value === id ? "" : id;
-  detail.value = undefined;
-  refresh();
 }
 async function action(id?: string) {
   if (id && !confirm("立即停止下载并丢弃本次未提交的数据？")) return;
@@ -81,8 +67,6 @@ async function action(id?: string) {
     );
     if (!id) {
       filter.value = "全部";
-      selected.value = "";
-      detail.value = undefined;
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : "请求失败";
@@ -160,16 +144,41 @@ onUnmounted(() => {
               <th>操作</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody v-for="r in visible" :key="r.id">
             <tr
-              v-for="r in visible"
-              :key="r.id"
-              @click="select(r.id)"
-              :class="{ selected: r.id === selected }"
+              class="process-row"
+              @click="toggle(r.id)"
+              :class="{ selected: expanded.has(r.id) }"
             >
               <td>
-                <b>{{ r.name }}</b>
-                <div class="muted">{{ r.trigger }}　PID {{ r.pid ?? "—" }}</div>
+                <button
+                  class="disclosure"
+                  :aria-expanded="expanded.has(r.id)"
+                  :aria-controls="'details-' + r.id"
+                  @click.stop="toggle(r.id)"
+                >
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 16 16"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="m6 3 5 5-5 5"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      stroke-linejoin="round"
+                      stroke-linecap="round"
+                    />
+                  </svg>
+                  <span
+                    ><b>{{ r.name }}</b
+                    ><span class="muted"
+                      >{{ r.trigger }}　PID {{ r.pid ?? "—" }}</span
+                    ></span
+                  >
+                </button>
               </td>
               <td>
                 <span class="badge" :class="r.state">{{
@@ -200,8 +209,24 @@ onUnmounted(() => {
               </td>
               <td>{{ elapsed(r) }}</td>
               <td>
-                <button @click.stop="select(r.id)">
-                  {{ r.id === selected ? "收起" : "日志" }}</button><button
+                <button
+                  class="log-button"
+                  aria-haspopup="dialog"
+                  @click.stop="logRun = r"
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    aria-hidden="true"
+                  >
+                    <rect x="2" y="1.5" width="12" height="13" rx="2" />
+                    <path d="M5 5h6M5 8h6M5 11h4" /></svg
+                  >日志</button
+                ><button
                   class="stop"
                   v-if="['running', 'starting'].includes(r.state)"
                   :disabled="busy || !online"
@@ -210,6 +235,13 @@ onUnmounted(() => {
                   取消
                 </button>
               </td>
+            </tr>
+            <tr
+              v-if="expanded.has(r.id)"
+              :id="'details-' + r.id"
+              class="detail-row"
+            >
+              <td colspan="6"><DownloadProgress :run="r" :clock="clock" /></td>
             </tr>
           </tbody>
         </table>
@@ -234,27 +266,6 @@ onUnmounted(() => {
         </p>
       </div>
     </section>
-    <DownloadProgress
-      v-if="focus?.transfers && focus.step > 0"
-      :run="focus"
-      :clock="clock"
-    />
-    <section v-if="detail && focus?.id === detail.id" class="logs">
-      <nav>
-        <b>进程日志</b>　{{ detail.name }} · {{ detail.id.slice(0, 8)
-        }}<small>{{ detail.logs.length }} 条记录</small>
-      </nav>
-      <div class="console">
-        <div
-          v-for="(log, i) in [...detail.logs].reverse()"
-          :key="detail.logs.length - i"
-        >
-          <time>{{ time(log.time) }}</time><span :class="log.level">{{
-            log.level.toUpperCase()
-          }}</span
-          ><code>{{ log.message }}</code>
-        </div>
-      </div>
-    </section>
+    <ProcessLogs v-if="logRun" :run="logRun" @close="logRun = undefined" />
   </main>
 </template>

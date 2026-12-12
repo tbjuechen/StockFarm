@@ -135,10 +135,10 @@ td {
   border-top: 1px solid #eef2f4;
   font-size: 13px;
 }
-tbody tr {
+.process-row {
   cursor: pointer;
 }
-tbody tr:hover,
+.process-row:hover,
 .selected {
   background: #f0faf7;
 }
@@ -204,18 +204,10 @@ progress::-webkit-progress-value {
   border-radius: 14px;
   margin: 0 auto 14px;
 }
-.logs {
-  margin: 20px 0;
-  color: #778795;
-  font-size: 13px;
-}
-.logs b {
-  color: #172e34;
-}
 .console {
   background: #12252e;
   padding: 16px 24px;
-  max-height: 370px;
+  max-height: 64vh;
   color: #e1eef3;
   font: 13px/2.1 monospace;
 }
@@ -259,4 +251,46 @@ code {
     grid-template-columns: 74px 64px 1fr;
     font-size: 11px;
   }
+}
+.disclosure,
+.log-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+}
+.disclosure {
+  text-align: left;
+  color: inherit;
+}
+.disclosure .muted {
+  display: block;
+  font-weight: 400;
+}
+.disclosure svg {
+  color: #62817a;
+  transition: transform 0.15s;
+}
+.disclosure[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+  color: #08775f;
+}
+.log-button {
+  border: 1px solid #c8dfd9;
+  border-radius: 6px;
+  padding: 4px 10px;
+  gap: 5px;
+  background: white;
+}
+.stop {
+  margin-left: 8px;
+}
+.detail-row td {
+  padding: 0 20px 18px;
+  background: #f0faf7;
+  white-space: normal;
+  border-top: none;
+}
+.meter {
+  gap: 12px;
 }
