@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { request, count } from "../api/processes";
+const props = defineProps<{ coverage?: boolean }>();
 interface Day {
   trade_date: number;
   is_open: number;
@@ -61,7 +62,8 @@ function move(delta: number) {
 function label(day?: Day) {
   if (!day) return "未覆盖";
   if (!day.is_open) return "休市";
-  if (day.expected === null) return "待核对";
+  if (!props.coverage) return "开市";
+  if (day.expected === null) return "待补";
   if (!day.expected) return "无需补";
   if (day.received === day.expected) return "齐全";
   return day.received
@@ -92,7 +94,7 @@ watch([start, exchange], load, { immediate: true });
   <main class="wrap">
     <div class="heading">
       <div>
-        <h1>交易日历</h1>
+        <h1>{{ coverage ? "日 K 覆盖日历" : "交易日历" }}</h1>
         <span v-if="data?.first"
           >本地覆盖　{{ format(data.first) }} 至 {{ format(data.last) }}</span
         >
@@ -193,7 +195,10 @@ watch([start, exchange], load, { immediate: true });
               <b>{{ c.n }}</b><em v-if="c.date === today">今</em>
               <span
                 :class="{
-                  missing: c.day?.expected && c.day.received !== c.day.expected,
+                  missing:
+                    coverage &&
+                    c.day?.expected &&
+                    c.day.received !== c.day.expected,
                 }"
                 >{{ label(c.day) }}</span
               >
@@ -221,7 +226,7 @@ watch([start, exchange], load, { immediate: true });
               </button>
             </div>
           </div>
-          <div v-if="active?.is_open">
+          <div v-if="coverage && active?.is_open">
             <b>日线覆盖</b>
             <div v-if="active.expected === null">
               缺少当日证券交易状态，暂无法核对。
@@ -236,7 +241,8 @@ watch([start, exchange], load, { immediate: true });
         </div>
       </template>
     </section>
-    <p class="note">
+    <p v-if="coverage" class="note">
+      <a href="#/daily">日 K 回补</a> ·
       日线覆盖仅统计本地有当日交易状态且正常交易的股票，未收盘的日线不计入。
     </p>
   </main>

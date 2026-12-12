@@ -17,6 +17,7 @@ export interface Run {
   step: number;
   transfers: Record<number, Transfer>;
   stages: string[];
+  options?: { start?: string; end?: string; mode?: string; qps?: number };
   last: string;
   started_at: number;
   finished_at: number | null;
@@ -44,6 +45,9 @@ export async function request<T>(
 export interface Transfer {
   rows: number;
   pages: number;
+  bars?: number;
+  suspended?: number;
+  failed?: number;
   total: number | null;
   cursor?: string;
   started_at: number;

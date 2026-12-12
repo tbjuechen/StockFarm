@@ -182,7 +182,13 @@ onUnmounted(() => {
                   <span
                     ><b>{{ r.name }}</b
                     ><span class="scope">{{
-                      r.stages.slice(1, -3).join("、")
+                      r.options?.start
+                        ? (r.options.mode === "full" ? "全量" : "增量") +
+                          " · " +
+                          r.options.start +
+                          " 至 " +
+                          r.options.end
+                        : r.stages.slice(1, -3).join("、")
                     }}</span
                     ><span class="muted"
                       >{{ r.trigger }}　PID {{ r.pid ?? "—" }}</span
@@ -198,7 +204,10 @@ onUnmounted(() => {
               <td>
                 <div class="meter">
                   {{ r.stages[r.step] ?? "完成" }}
-                  <span v-if="r.transfers[r.step]"
+                  <span v-if="r.options?.start && r.transfers[1]"
+                    >{{ r.transfers[1].rows }} /
+                    {{ r.transfers[1].total }} 天</span
+                  ><span v-else-if="r.transfers[r.step]"
                     >{{ count(r.transfers[r.step].rows) }} 条 ·
                     {{ r.transfers[r.step].pages }} 页</span
                   >
@@ -252,7 +261,22 @@ onUnmounted(() => {
               :id="'details-' + r.id"
               class="detail-row"
             >
-              <td colspan="6"><DownloadProgress :run="r" :clock="clock" /></td>
+              <td colspan="6">
+                <section v-if="r.options?.start" class="daily">
+                  <b>日 K 回补 · {{ r.options.qps }} QPS</b>　{{
+                    r.transfers[1]?.cursor
+                  }}
+                  <p v-if="r.transfers[1]">
+                    已提交 {{ r.transfers[1].rows }} /
+                    {{ r.transfers[1].total }} 天　·　日 K
+                    {{ count(r.transfers[1].bars ?? 0) }} 条　·　停牌
+                    {{ count(r.transfers[1].suspended ?? 0) }} 条　·　失败
+                    {{ r.transfers[1].failed }} 天
+                  </p>
+                  {{ r.last }}　<a href="#/daily">返回回补页面</a>
+                </section>
+                <DownloadProgress v-else :run="r" :clock="clock" />
+              </td>
             </tr>
           </tbody>
         </table>
@@ -298,6 +322,13 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.daily {
+  padding: 18px;
+  white-space: normal;
+}
+.daily a {
+  color: #08775f;
+}
 .scope {
   display: block;
   max-width: 220px;

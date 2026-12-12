@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onUnmounted } from "vue";
 import MetadataCatalog from "./views/MetadataCatalog.vue";
+import DailyBackfill from "./views/DailyBackfill.vue";
 import Processes from "./views/Processes.vue";
 import Instruments from "./views/Instruments.vue";
 import TradingCalendar from "./views/TradingCalendar.vue";
@@ -43,6 +44,21 @@ const pages = [
     view: MetadataCatalog,
   },
 ];
+const historyPages = [
+  {
+    path: "#/daily",
+    label: "日 K 回补",
+    icon: "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
+    view: DailyBackfill,
+  },
+  {
+    path: "#/coverage",
+    label: "日 K 覆盖日历",
+    icon: pages[2].icon,
+    view: TradingCalendar,
+  },
+];
+const historyOpen = ref(true);
 const groupOpen = ref(true);
 const sidebarKey = "stockfarm.sidebar.collapsed";
 const collapsed = ref(localStorage.getItem(sidebarKey) === "true");
@@ -54,11 +70,13 @@ function toggleSidebar() {
 
 const hash = ref(location.hash);
 const current = computed(
-  () => pages.find((p) => p.path === hash.value) ?? pages[0],
+  () =>
+    [...pages, ...historyPages].find((p) => p.path === hash.value) ?? pages[0],
 );
 function navigate() {
   hash.value = location.hash;
-  if (current.value !== pages[0]) groupOpen.value = true;
+  if (historyPages.some((p) => p.path === hash.value)) historyOpen.value = true;
+  else if (current.value !== pages[0]) groupOpen.value = true;
 }
 window.addEventListener("hashchange", navigate);
 onUnmounted(() => window.removeEventListener("hashchange", navigate));
@@ -132,15 +150,48 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
             <span>{{ page.label }}</span></a
           >
         </div>
+        <button
+          class="group"
+          aria-label="历史数据管理"
+          title="历史数据管理"
+          aria-controls="history-links"
+          :aria-expanded="historyOpen"
+          @click="historyOpen = !historyOpen"
+        >
+          <svg width="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 6h7l2 2h9v12H3z" />
+          </svg>
+          <span>历史数据管理</span>
+          <svg class="arrow" width="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="m5 3 5 5-5 5" />
+          </svg>
+        </button>
+        <div id="history-links" v-show="historyOpen">
+          <a
+            v-for="page in historyPages"
+            :key="page.path"
+            :href="page.path"
+            :aria-label="page.label"
+            :title="collapsed ? page.label : undefined"
+            :aria-current="page === current ? 'page' : undefined"
+          >
+            <svg width="18" viewBox="0 0 24 24" aria-hidden="true">
+              <path :d="page.icon" />
+            </svg>
+            <span>{{ page.label }}</span></a
+          >
+        </div>
       </nav>
     </aside>
     <component
       :is="current.view"
       :key="current.path"
       v-bind="
-        current.view === MetadataCatalog
-          ? { page: current.path.slice(2), title: current.label }
-          : {}
+        current.path === '#/coverage'
+          ? { coverage: true }
+          : current.view === MetadataCatalog
+            ? { page: current.path.slice(2), title: current.label }
+            : {}
       "
     />
   </div>
@@ -236,14 +287,14 @@ a svg {
 .group[aria-expanded="true"] .arrow {
   transform: rotate(90deg);
 }
-#metadata-links {
+:is(#metadata-links, #history-links) {
   display: grid;
   gap: 3px;
   margin-left: 24px;
   border-left: 1px solid #dfe6e9;
   padding-left: 8px;
 }
-#metadata-links a {
+:is(#metadata-links, #history-links) a {
   font-size: 13px;
   padding: 10px 8px;
   gap: 7px;
@@ -261,7 +312,7 @@ a svg {
   .collapsed .arrow {
     display: none;
   }
-  .collapsed #metadata-links {
+  .collapsed :is(#metadata-links, #history-links) {
     margin: 0;
     padding: 0;
     border: 0;
@@ -305,7 +356,7 @@ a svg {
     flex-wrap: wrap;
     margin-top: 12px;
   }
-  #metadata-links {
+  :is(#metadata-links, #history-links) {
     display: flex;
     flex-wrap: wrap;
     margin: 0;
