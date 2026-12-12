@@ -1,10 +1,11 @@
 import pytest
 from test_metadata import sample
-from stockfarm.storage.backends.sqlite import initialize_databases
-from stockfarm.storage.repositories.instruments.metadata import publish
-from stockfarm.services.metadata.snapshot import normalize as snapshot
-from stockfarm.storage.repositories.bars.daily import store, plan, save_day, universe
+
 from stockfarm.services.backfill.daily import normalize
+from stockfarm.services.metadata.snapshot import normalize as snapshot
+from stockfarm.storage.backends.sqlite import initialize_databases
+from stockfarm.storage.repositories.bars.daily import plan, save_day, store, universe
+from stockfarm.storage.repositories.instruments.metadata import publish
 
 ROWS = [
     (
@@ -61,3 +62,50 @@ def test_resume(tmp_path):
         assert plan(db, day, day, True)[0] == [day]
         db.execute("DELETE FROM meta.status_imports")
         assert plan(db, day, day)[0] == [day]
+
+
+def test_daily_process_resume(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from test_processes import wait_state
+
+    from stockfarm.main import app
+    from stockfarm.services.backfill.daily import FIELDS
+
+    seed(tmp_path)
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    (tmp_path / "baostock.py").write_text(f"""
+import time
+class Result:
+    error_code="0"
+    fields={FIELDS.split()!r}
+    per_page_count="20000"
+    data={ROWS!r}
+    cur_row_num=0
+    def next(self):
+        return self.cur_row_num<len(self.data)
+    def get_row_data(self):
+        self.cur_row_num+=1
+        return self.data[self.cur_row_num-1]
+def login():return Result()
+def logout():pass
+def query_daily_history_k_AStock(date):
+    if date=="2026-12-10":time.sleep(60)
+    return Result()
+""")
+    payload = {"start": "2026-12-10", "end": "2026-12-11", "qps": 50}
+    url = "/api/daily/backfill"
+    with TestClient(app) as client:
+        assert client.post(url, json={**payload, "qps": 0}).status_code == 422
+        assert client.post(url, json=payload).json()["pending"] == 2
+        run = wait_state(client, "正在下载 2026-12-10")
+        assert client.post(url, json=payload).status_code == 409
+        assert client.post("/api/metadata/refresh").status_code == 409
+        assert client.post("/api/processes/" + run["id"] + "/cancel").status_code == 202
+        wait_state(client, "cancelled")
+    with TestClient(app) as client:
+        assert client.post("/api/daily/plan", json=payload).json()["pending"] == 1
+        payload["start"] = payload["end"]
+        assert client.post(url, json=payload).status_code == 409
+        assert client.post(url, json={**payload, "mode": "full"}).status_code == 202
+        assert wait_state(client, "succeeded")["transfers"]["1"]["bars"] == 1

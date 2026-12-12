@@ -1,4 +1,4 @@
-"""One API process owns one metadata download at a time."""
+"""One API process owns one BaoStock download at a time."""
 
 import asyncio
 import logging
@@ -66,6 +66,20 @@ class MetadataScheduler:
         self.requested.set()
         return self.pending.id
 
+    def request_daily(self, options):
+        if self.running or self.requested.is_set():
+            return False
+        run = self.manager.register(
+            "沪深 A 股日 K", "手动", ["连接", "按日回补", "完成"], ("bars_1d",)
+        )
+        run.options = options.model_dump(mode="json")
+        run.log(
+            f"{options.start} 至 {options.end} · {options.mode} · {options.qps} QPS"
+        )
+        self.pending = run
+        self.requested.set()
+        return run.id
+
     async def status(self):
         return {
             "running": self.running or self.requested.is_set(),
@@ -103,15 +117,43 @@ class MetadataScheduler:
             self.pending = None
             self.requested.clear()
             self.running = True
-            self.error = None
+            daily = run.datasets == ("bars_1d",)
+            if not daily:
+                self.error = None
             try:
                 if run.stop.is_set():
                     run.finish("cancelled", "已取消，未启动下载")
+                elif daily:
+                    opts = run.options
+                    await self.manager.execute(
+                        run,
+                        [
+                            sys.executable,
+                            "-u",
+                            "-m",
+                            "stockfarm.workers.backfill.daily",
+                            opts["start"],
+                            opts["end"],
+                            opts["mode"],
+                            str(opts["qps"]),
+                        ],
+                        {
+                            **os.environ,
+                            "STOCKFARM_DATA_DIR": str(self.path.parent),
+                            "STOCKFARM_RUN_ID": run.id,
+                        },
+                        timeout=None,
+                    )
                 else:
                     await run_download(self.path, self.manager, run)
+                if daily:
+                    continue
                 cancelled_at = run.finished_at if run.state == "cancelled" else None
                 logger.info("Metadata refresh: %s", run.state)
             except Exception as exc:
+                if daily:
+                    logger.exception("Daily backfill interrupted")
+                    continue
                 self.error = str(exc)
                 logger.exception("Metadata refresh failed, retaining cached data")
             finally:

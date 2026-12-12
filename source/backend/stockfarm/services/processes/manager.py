@@ -21,6 +21,7 @@ class Run:
         self.trigger = trigger
         self.stages = stages
         self.datasets = datasets
+        self.options = {}
         self.started_at = now()
         self.finished_at = None
         self.pid = None
@@ -48,6 +49,7 @@ class Run:
             "step": self.step,
             "stages": self.stages,
             "datasets": self.datasets,
+            "options": self.options,
             "transfers": self.transfers,
             "last": self.logs[-1]["message"],
         }
@@ -57,7 +59,7 @@ class Run:
         stamp = now()
         if "transfer" in event:
             metric = event["transfer"]
-            if not metric["pages"]:
+            if self.step not in self.transfers:
                 self.transfers[self.step] = {"started_at": stamp, **metric}
             else:
                 current = self.transfers[self.step]
@@ -113,8 +115,23 @@ class ProcessManager:
                 run.state = "running"
             run.log(f"进程已启动 · PID {run.pid}")
             await asyncio.wait_for(_watch(process, run), timeout)
+            daily = run.datasets == ("bars_1d",)
             if run.stop.is_set():
-                run.finish("cancelled", "进程已停止，未提交本次数据")
+                run.finish(
+                    "cancelled",
+                    "进程已停止，已提交的交易日保留"
+                    if daily
+                    else "进程已停止，未提交本次数据",
+                )
+            elif daily:
+                metric = run.transfers.get(1, {})
+                if (
+                    process.returncode
+                    or run.step != 2
+                    or metric.get("rows") != metric.get("total")
+                ):
+                    raise RuntimeError("回补未完成，已提交的交易日保留，请查看日志")
+                run.finish("succeeded", "已按交易日提交")
             elif process.returncode or run.state != "committing":
                 raise RuntimeError(f"进程退出码 {process.returncode}，未确认提交结果")
             else:
@@ -170,12 +187,13 @@ async def _read(process, run):
         event = json.loads(text.removeprefix("SF_EVENT "))
         if run.stop.is_set():
             continue
-        if event["kind"] == "commit":
+        if event["kind"] in ("commit", "day_commit"):
             if run.state != "running":
                 raise RuntimeError("Invalid commit request")
             # No await between checking cancellation and granting the commit.
-            run.state = "committing"
-            run.log("已授权提交，等待数据库确认")
+            if event["kind"] == "commit":
+                run.state = "committing"
+                run.log("已授权提交，等待数据库确认")
             process.stdin.write(b"COMMIT\n")
             await process.stdin.drain()
         else:

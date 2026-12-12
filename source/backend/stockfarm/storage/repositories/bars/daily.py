@@ -30,13 +30,13 @@ def plan(db, start, end, full=False):
     if not rows or rows[0][0] != end or rows[-1][0] != start:
         raise ValueError("日期超出本地交易日历，请先同步元数据")
     days = [day for day, opened, _, _, done in rows if opened and (full or not done)]
-    return days, dict(
-        trading_days=sum(r[1] for r in rows),
-        pending=len(days),
-        completed=sum(bool(r[4]) for r in rows),
-        bars=sum(r[2] for r in rows if r[4]),
-        suspended=sum(r[3] for r in rows if r[4]),
-    )
+    return days, {
+        "trading_days": sum(r[1] for r in rows),
+        "pending": len(days),
+        "completed": sum(bool(r[4]) for r in rows),
+        "bars": sum(r[2] for r in rows if r[4]),
+        "suspended": sum(r[3] for r in rows if r[4]),
+    }
 
 
 def universe(db):

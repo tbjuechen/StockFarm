@@ -1,7 +1,8 @@
 """Check the full market response before replacing any existing bars."""
 
-from decimal import Decimal, ROUND_HALF_UP
-from stockfarm.services.metadata.snapshot import A_SHARE, flag, day_number
+from decimal import ROUND_HALF_UP, Decimal
+
+from stockfarm.services.metadata.snapshot import A_SHARE, day_number, flag
 
 FIELDS = "date code open high low close preclose volume amount adjustflag turn tradestatus isST"
 

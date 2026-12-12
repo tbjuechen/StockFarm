@@ -1,0 +1,60 @@
+from datetime import date, datetime, timedelta
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from stockfarm.storage.repositories.bars.daily import plan, store
+from stockfarm.workers.metadata.scheduler import SHANGHAI
+
+router = APIRouter(prefix="/api/daily", tags=["daily"])
+
+
+class Backfill(BaseModel, extra="forbid"):
+    start: date
+    end: date
+    mode: Literal["incremental", "full"] = "incremental"
+    qps: float = Field(default=2, gt=0, allow_inf_nan=False)
+
+
+def cutoff():
+    now = datetime.now(SHANGHAI)
+    return now.date() - timedelta(days=int(now.hour < 18))
+
+
+@router.get("/bounds")
+def bounds(request: Request):
+    with store(request.app.state.metadata.path.parent) as db:
+        first, last = db.execute(
+            """SELECT min(trade_date),max(trade_date) FROM meta.trading_calendar
+          WHERE exchange='SH' AND is_open=1 AND trade_date<=?""",
+            (cutoff().strftime("%Y%m%d"),),
+        ).fetchone()
+        return {"first": first, "last": last}
+
+
+@router.post("/plan")
+def preview(request: Request, body: Backfill):
+    if body.start > body.end or body.end > cutoff():
+        raise HTTPException(422, "请检查日期顺序，当日日 K 于上海时间 18 点后开放回补")
+    with store(request.app.state.metadata.path.parent) as db:
+        try:
+            return plan(
+                db,
+                int(body.start.strftime("%Y%m%d")),
+                int(body.end.strftime("%Y%m%d")),
+                body.mode == "full",
+            )[1]
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/backfill", status_code=202)
+async def backfill(request: Request, body: Backfill):
+    info = preview(request, body)
+    if not info["pending"]:
+        raise HTTPException(409, "所选区间没有需要回补的交易日")
+    run_id = request.app.state.metadata.request_daily(body)
+    if not run_id:
+        raise HTTPException(409, "已有 BaoStock 任务正在执行")
+    return {"id": run_id, **info}

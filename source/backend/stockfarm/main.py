@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
+from .api.daily import router as daily_router
 from .api.metadata import router
 from .api.processes import router as process_router
 from .services.processes.manager import ProcessManager
@@ -32,6 +33,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="StockFarm", version="0.1.0", lifespan=lifespan)
 app.include_router(router)
+app.include_router(daily_router)
 app.include_router(process_router)
 
 
