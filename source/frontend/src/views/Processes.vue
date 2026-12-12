@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import SyncMetadata from "../components/SyncMetadata.vue";
 import ProcessLogs from "../components/ProcessLogs.vue";
 import DownloadProgress from "../components/DownloadProgress.vue";
 import { states, count, request, type Run } from "../api/processes";
@@ -15,16 +16,29 @@ const clock = ref(Date.now()),
   busy = ref(false),
   error = ref(""),
   filter = ref("全部");
-const active = computed(() => runs.value.filter((r) => !r.finished_at));
-const visible = computed(() =>
+const modal = ref(false),
+  total = ref(0),
+  active = ref(0),
+  offset = ref(0);
+const limit = 20;
+const filtered = computed(() =>
   filter.value === "全部"
-    ? runs.value
-    : runs.value.filter((r) =>
-        filter.value === "进行中" ? !r.finished_at : !!r.finished_at,
-      ),
+    ? total.value
+    : filter.value === "进行中"
+      ? active.value
+      : total.value - active.value,
 );
+function show(f: string, start = 0) {
+  filter.value = f;
+  offset.value = start;
+  refresh();
+}
+function started() {
+  modal.value = false;
+  show("全部");
+}
 const time = (ms: number) =>
-  new Date(ms).toLocaleTimeString("zh-CN", {
+  new Date(ms).toLocaleString("sv-SE", {
     hour12: false,
     timeZone: "Asia/Shanghai",
   });
@@ -42,8 +56,27 @@ async function refresh() {
   clearTimeout(timer);
   const seq = ++sequence;
   try {
-    const data = await request<Run[]>("processes");
+    const scope =
+      filter.value === "全部"
+        ? "all"
+        : filter.value === "进行中"
+          ? "active"
+          : "finished";
+    const result = await request<{
+      total: number;
+      active: number;
+      items: Run[];
+    }>(
+      `processes/history?scope=${scope}&limit=${limit}&offset=${offset.value}`,
+    );
+    const data = result.items;
     if (seq !== sequence) return;
+    total.value = result.total;
+    active.value = result.active;
+    if (!data.length && offset.value) {
+      show(filter.value);
+      return;
+    }
     runs.value = data;
     clock.value = Date.now();
     online.value = true;
@@ -56,18 +89,12 @@ async function refresh() {
     if (!stopped && seq === sequence) timer = window.setTimeout(refresh, 1000);
   }
 }
-async function action(id?: string) {
-  if (id && !confirm("立即停止下载并丢弃本次未提交的数据？")) return;
+async function cancel(id: string) {
+  if (!confirm("立即停止下载并丢弃本次未提交的数据？")) return;
   busy.value = true;
   error.value = "";
   try {
-    await request(
-      id ? "processes/" + id + "/cancel" : "metadata/refresh",
-      "POST",
-    );
-    if (!id) {
-      filter.value = "全部";
-    }
+    await request("processes/" + id + "/cancel", "POST");
   } catch (e) {
     error.value = e instanceof Error ? e.message : "请求失败";
   } finally {
@@ -90,18 +117,13 @@ onUnmounted(() => {
           ><span :class="{ off: !online }">{{
             online ? "已连接" : "连接中"
           }}</span>
-          · {{ active.length }} 个进行中　·　{{
-            runs.length - active.length
-          }}
-          个已结束</span
+          · {{ active }} 个进行中　·　{{ total - active }} 个已结束</span
         >
       </div>
       <button
         class="primary"
-        :disabled="
-          !online || busy || active.some((r) => r.name === '沪深 A 股元数据')
-        "
-        @click="action()"
+        :disabled="!online || busy || active > 0"
+        @click="modal = true"
       >
         ↻　同步元数据
       </button>
@@ -113,7 +135,7 @@ onUnmounted(() => {
           v-for="f in ['全部', '进行中', '已结束']"
           :key="f"
           :class="{ chosen: filter === f }"
-          @click="filter = f"
+          @click="show(f)"
         >
           {{ f }}</button><small>每秒刷新</small>
       </nav>
@@ -129,7 +151,7 @@ onUnmounted(() => {
               <th>操作</th>
             </tr>
           </thead>
-          <tbody v-for="r in visible" :key="r.id">
+          <tbody v-for="r in runs" :key="r.id">
             <tr
               class="process-row"
               @click="toggle(r.id)"
@@ -159,6 +181,9 @@ onUnmounted(() => {
                   </svg>
                   <span
                     ><b>{{ r.name }}</b
+                    ><span class="scope">{{
+                      r.stages.slice(1, -3).join("、")
+                    }}</span
                     ><span class="muted"
                       >{{ r.trigger }}　PID {{ r.pid ?? "—" }}</span
                     ></span
@@ -190,7 +215,8 @@ onUnmounted(() => {
                 <progress v-else :value="r.step" :max="r.stages.length" />
               </td>
               <td :title="new Date(r.started_at).toLocaleString()">
-                {{ time(r.started_at) }}
+                {{ time(r.started_at).split(" ")[0] }}
+                <div class="muted">{{ time(r.started_at).split(" ")[1] }}</div>
               </td>
               <td>{{ elapsed(r) }}</td>
               <td>
@@ -215,7 +241,7 @@ onUnmounted(() => {
                   class="stop"
                   v-if="['running', 'starting'].includes(r.state)"
                   :disabled="busy || !online"
-                  @click.stop="action(r.id)"
+                  @click.stop="cancel(r.id)"
                 >
                   取消
                 </button>
@@ -231,26 +257,61 @@ onUnmounted(() => {
           </tbody>
         </table>
       </div>
-      <div v-if="!visible.length" class="empty">
+      <div v-if="!runs.length" class="empty">
         <div class="icon">≋</div>
         <b>{{
           !online
             ? "等待后端连接"
-            : runs.length
+            : total
               ? "当前筛选下没有进程"
-              : "本次会话暂无进程"
+              : "暂无同步记录"
         }}</b>
         <p>
           {{
             !online
               ? "正在尝试重新连接"
-              : runs.length
+              : total
                 ? "切换筛选查看其他记录"
                 : "点击「同步元数据」下载证券资料、交易日历与行业分类。"
           }}
         </p>
       </div>
+      <footer v-if="filtered > limit">
+        <span
+          >{{ offset + 1 }} – {{ offset + runs.length }} /
+          {{ count(filtered) }}</span
+        >
+        <button :disabled="offset === 0" @click="show(filter, offset - limit)">
+          上一页
+        </button>
+        <button
+          :disabled="offset + limit >= filtered"
+          @click="show(filter, offset + limit)"
+        >
+          下一页
+        </button>
+      </footer>
     </section>
+    <SyncMetadata v-if="modal" @close="modal = false" @started="started" />
     <ProcessLogs v-if="logRun" :run="logRun" @close="logRun = undefined" />
   </main>
 </template>
+
+<style scoped>
+.scope {
+  display: block;
+  max-width: 220px;
+  white-space: normal;
+  font-size: 12px;
+  color: #5e767d;
+  font-weight: 400;
+}
+footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  align-items: center;
+  padding: 15px;
+  border-top: 1px solid #edf0f2;
+}
+</style>

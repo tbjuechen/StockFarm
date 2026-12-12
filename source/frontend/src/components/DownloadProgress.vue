@@ -8,9 +8,9 @@ const total = computed(() =>
   Object.values(props.run.transfers).reduce((acc, t) => acc + t.rows, 0),
 );
 const tasks = computed(() =>
-  [1, 2, 3, 4].map((key) => ({
-    name: props.run.stages[key],
-    stats: props.run.transfers[key],
+  props.run.stages.slice(1, -3).map((name, i) => ({
+    name,
+    stats: props.run.transfers[i + 1],
   })),
 );
 function duration(t: Transfer) {
@@ -100,7 +100,7 @@ function percent(t: Transfer) {
     </div>
     <div v-if="current && !current.finished_at" class="feedback">
       <span
-        >最新{{ run.step === 1 ? "日期" : "代码" }}
+        >最新{{ run.stages[run.step] === "交易日历" ? "日期" : "代码" }}
         <b>{{ current.cursor ?? "—" }}</b></span
       >
       <span
@@ -137,7 +137,7 @@ small strong {
 }
 .datasets {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
   gap: 14px;
   padding: 18px 22px;
 }

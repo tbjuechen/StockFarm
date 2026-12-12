@@ -24,13 +24,20 @@ export interface Run {
 export interface Detail extends Run {
   logs: { time: number; level: string; message: string }[];
 }
-export async function request<T>(url: string, method = "GET"): Promise<T> {
+export async function request<T>(
+  url: string,
+  method = "GET",
+  body?: unknown,
+): Promise<T> {
   const response = await fetch("/api/" + url, {
     method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(5000),
   });
   const data = await response.json();
-  if (!response.ok) throw Error(data.detail || "请求失败");
+  if (!response.ok)
+    throw Error(typeof data.detail === "string" ? data.detail : "请求参数无效");
   return data;
 }
 
