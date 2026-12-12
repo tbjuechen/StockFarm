@@ -3,6 +3,7 @@
 import os
 import sys
 from sqlite3 import IntegrityError
+from time import monotonic
 
 from stockfarm.services.backfill.daily import normalize
 from stockfarm.services.metadata.snapshot import day_number
@@ -94,8 +95,11 @@ def by_stock(db, root, start, end, full, days, stocks, workers):
             downloads["pages"] += reused
             download_block(stage, chunk, jobs, workers, downloads)
             progress(2, "逐日校验并写入 " + downloads["range"], transfer=commits)
+            began = monotonic()
+            prior_ms = commits.get("write_ms", 0)
             for day in chunk:
                 message = publish(db, day, read_day(stage, day), stocks, commits)
+                commits["write_ms"] = prior_ms + round((monotonic() - began) * 1000)
                 progress(2, message, transfer={**commits, "cursor": iso(day)})
             if commits["failed"]:
                 with stage:

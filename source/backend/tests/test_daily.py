@@ -93,12 +93,12 @@ def query_daily_history_k_AStock(date):
     if date=="2026-12-10":time.sleep(60)
     return Result()
 """)
-    payload = {"start": "2026-12-10", "end": "2026-12-11", "workers": 1}
+    payload = {"start": "2026-12-10", "end": "2026-12-11", "workers": 2}
     url = "/api/daily/backfill"
     with TestClient(app) as client:
         assert client.post(url, json={**payload, "workers": 0}).status_code == 422
         assert client.post(url, json=payload).json()["pending"] == 2
-        run = wait_state(client, "正在下载 2026-12-10")
+        run = wait_state(client, "2026-12-11 已提交 · 日 K 1 条 · 停牌 1 只")
         assert client.post(url, json=payload).status_code == 409
         assert client.post("/api/metadata/refresh").status_code == 409
         assert client.post("/api/processes/" + run["id"] + "/cancel").status_code == 202
