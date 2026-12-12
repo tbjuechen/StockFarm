@@ -1,18 +1,23 @@
-"""One BaoStock session, descending dates, one transaction per session day."""
+"""Parallel downloads, single writer and per-day publication."""
 
 import os
-import socket
 import sys
-import time
-from datetime import date
 from sqlite3 import IntegrityError
 
-from stockfarm.providers.baostock.metadata import check, read_rows
-from stockfarm.services.backfill.daily import FIELDS, normalize
+from stockfarm.services.backfill.daily import normalize
 from stockfarm.services.metadata.snapshot import day_number
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.bars.daily import plan, save_day, store, universe
+from stockfarm.storage.repositories.bars.staging import (
+    outstanding,
+    read_day,
+    save_stock,
+    staging,
+    stock_ranges,
+)
 from stockfarm.workers.metadata.download import progress
+
+from .pool import download, iso
 
 
 def authorize():
@@ -21,59 +26,102 @@ def authorize():
         raise RuntimeError("未获当日提交许可")
 
 
-def collect(db, days, run_id, query, qps):
-    stocks = universe(db)
-    metrics = {
+def stats(total):
+    return {
         "rows": 0,
         "pages": 0,
-        "total": len(days),
+        "total": total,
         "bars": 0,
         "suspended": 0,
         "failed": 0,
     }
-    progress(1, f"计划回补 {len(days)} 个交易日", transfer=metrics)
-    next_request = 0
-    for day in days:
-        dt = date.fromisoformat(str(day)).isoformat()
-        progress(1, f"正在下载 {dt}", transfer={**metrics, "cursor": dt})
-        time.sleep(max(0, next_request - time.monotonic()))
-        next_request = time.monotonic() + 1 / qps
-        try:
-            bars, statuses = normalize(day, query(dt), stocks)
-            save_day(db, day, run_id, bars, statuses, authorize)
-        except (ValueError, IntegrityError, ArithmeticError) as exc:
-            metrics["failed"] += 1
-            message = f"{dt} 未提交 · {exc}"
-        else:
-            suspended = len(statuses) - len(bars)
-            metrics["bars"] += len(bars)
-            metrics["suspended"] += suspended
-            metrics["rows"] += 1
-            message = f"{dt} 已提交 · 日 K {len(bars):,} 条 · 停牌 {suspended:,} 只"
-        metrics["pages"] += 1
-        progress(1, message, transfer={**metrics, "cursor": dt})
+
+
+def publish(db, day, rows, stocks, metrics):
+    metrics["pages"] += 1
+    try:
+        bars, statuses = normalize(day, rows, stocks)
+        save_day(db, day, os.environ["STOCKFARM_RUN_ID"], bars, statuses, authorize)
+    except (ValueError, IntegrityError, ArithmeticError) as exc:
+        metrics["failed"] += 1
+        return f"{iso(day)} 未提交 · {exc}"
+    suspended = len(statuses) - len(bars)
+    metrics["bars"] += len(bars)
+    metrics["suspended"] += suspended
+    metrics["rows"] += 1
+    return f"{iso(day)} 已提交 · 日 K {len(bars):,} 条 · 停牌 {suspended:,} 只"
+
+
+def verify(metrics):
     if metrics["failed"]:
-        raise RuntimeError(f"{metrics['failed']} 个交易日未提交，请查看日志后重试")
+        raise RuntimeError(f"{metrics['failed']} 项未完成，请查看日志后重试")
 
 
-def main(start, end, mode, qps):
-    import baostock as bs
-
-    socket.setdefaulttimeout(90)
-    with store(data_directory()) as db:
-        days, _ = plan(db, day_number(start), day_number(end), mode == "full")
-        check(bs.login())
+def download_block(stage, days, jobs, workers, metrics):
+    dates = set(days)
+    metrics["range"] = f"{iso(days[-1])} 至 {iso(days[0])}"
+    progress(1, f"{metrics['range']} · 待下载 {len(jobs)} 只股票", transfer=metrics)
+    for key, rows in download(jobs, workers, metrics):
+        metrics["pages"] += 1
         try:
-            collect(
-                db,
-                days,
-                os.environ["STOCKFARM_RUN_ID"],
-                lambda dt: read_rows(bs.query_daily_history_k_AStock(date=dt), FIELDS),
-                float(qps),
-            )
-        finally:
-            bs.logout()
-    progress(2, "已完成全部交易日")
+            save_stock(stage, key, rows, dates)
+        except ValueError as exc:
+            metrics["failed"] += 1
+            metrics["message"] = str(exc)
+        else:
+            metrics["rows"] += 1
+            metrics["records"] = metrics.get("records", 0) + len(rows)
+            metrics["message"] = f"{key} 已暂存 · {len(rows):,} 条"
+
+
+def by_stock(db, root, start, end, full, days, stocks, workers):
+    # Anchor four-year windows to the requested end, not to remaining dates.
+    blocks = {}
+    for day in days:
+        block = (int(end[:4]) - day // 10000) // 4
+        blocks.setdefault(block, []).append(day)
+    total = sum(
+        sum(1 for _ in stock_ranges(chunk, stocks)) for chunk in blocks.values()
+    )
+    downloads = stats(total)
+    commits = stats(len(days))
+    for index, chunk in blocks.items():
+        with staging(root, start, f"{end}-{index}", full) as stage:
+            jobs = outstanding(stage, chunk, stocks)
+            reused = sum(1 for _ in stock_ranges(chunk, stocks)) - len(jobs)
+            downloads["reused"] = downloads.get("reused", 0) + reused
+            downloads["rows"] += reused
+            downloads["pages"] += reused
+            download_block(stage, chunk, jobs, workers, downloads)
+            progress(2, "逐日校验并写入 " + downloads["range"], transfer=commits)
+            for day in chunk:
+                message = publish(db, day, read_day(stage, day), stocks, commits)
+                progress(2, message, transfer={**commits, "cursor": iso(day)})
+            if commits["failed"]:
+                with stage:
+                    stage.execute("DELETE FROM ready")
+            verify(commits)
+            verify(downloads)
+
+
+def main(start, end, mode, strategy, workers):
+    root = data_directory()
+    workers = int(workers)
+    with store(root) as db:
+        days, _ = plan(db, day_number(start), day_number(end), mode == "full")
+        stocks = universe(db)
+        if strategy == "stock":
+            by_stock(db, root, start, end, mode == "full", days, stocks, workers)
+            progress(3, "已完成全部交易日")
+        else:
+            metrics = stats(len(days))
+            progress(1, f"计划回补 {len(days)} 个交易日", transfer=metrics)
+            for dt, rows in download(
+                [(iso(day), None, None) for day in days], workers, metrics
+            ):
+                metrics["message"] = publish(db, day_number(dt), rows, stocks, metrics)
+            verify(metrics)
+            progress(2, "已完成全部交易日")
 
 
 if __name__ == "__main__":

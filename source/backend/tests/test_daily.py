@@ -93,10 +93,10 @@ def query_daily_history_k_AStock(date):
     if date=="2026-12-10":time.sleep(60)
     return Result()
 """)
-    payload = {"start": "2026-12-10", "end": "2026-12-11", "qps": 50}
+    payload = {"start": "2026-12-10", "end": "2026-12-11", "workers": 1}
     url = "/api/daily/backfill"
     with TestClient(app) as client:
-        assert client.post(url, json={**payload, "qps": 0}).status_code == 422
+        assert client.post(url, json={**payload, "workers": 0}).status_code == 422
         assert client.post(url, json=payload).json()["pending"] == 2
         run = wait_state(client, "正在下载 2026-12-10")
         assert client.post(url, json=payload).status_code == 409
@@ -109,3 +109,77 @@ def query_daily_history_k_AStock(date):
         assert client.post(url, json=payload).status_code == 409
         assert client.post(url, json={**payload, "mode": "full"}).status_code == 202
         assert wait_state(client, "succeeded")["transfers"]["1"]["bars"] == 1
+
+
+@pytest.mark.parametrize("strategy", ["day", "stock"])
+def test_two_download_workers(tmp_path, monkeypatch, strategy):
+    from fastapi.testclient import TestClient
+    from test_processes import wait_state
+
+    from stockfarm.main import app
+    from stockfarm.services.backfill.daily import FIELDS
+
+    seed(tmp_path)
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    (tmp_path / "baostock.py").write_text(f"""
+import os,time,pathlib
+root=pathlib.Path(__file__).parent
+class Result:
+    error_code="0"
+    fields={FIELDS.split()!r}
+    per_page_count="2000"
+    cur_row_num=0
+    def __init__(self,rows):
+        self.data=rows
+        (root/str(os.getpid())).touch()
+        for i in range(100):
+            if len(list(root.glob("[0-9]*")))==2:break
+            time.sleep(.01)
+        else: raise RuntimeError("workers did not overlap")
+    def next(self):return self.cur_row_num<len(self.data)
+    def get_row_data(self):
+        self.cur_row_num+=1
+        return self.data[self.cur_row_num-1]
+def login():return type("Login",(),dict(error_code="0"))
+def logout():pass
+def query_daily_history_k_AStock(date):
+    return Result([(date,*r[1:]) for r in {ROWS!r}])
+def query_history_k_data_plus(code,fields,start,end,freq,adjust):
+    assert freq=="d" and adjust=="3"
+    return Result([(date,*r[1:]) for r in {ROWS!r} if r[1]==code for date in [start,end]])
+""")
+    with TestClient(app) as client:
+        payload = {
+            "strategy": strategy,
+            "workers": 2,
+            "start": "2026-12-10",
+            "end": "2026-12-11",
+        }
+        assert client.post("/api/daily/backfill", json=payload).status_code == 202
+        result = wait_state(client, "succeeded")
+        assert result["transfers"]["1"]["requests"] == 2
+        saved = result["transfers"]["2" if strategy == "stock" else "1"]
+        assert (saved["rows"], saved["bars"], saved["suspended"]) == (2, 2, 2)
+        assert client.post("/api/daily/plan", json=payload).json()["pending"] == 0
+        assert not list(tmp_path.glob("backfill-*.db"))
+
+
+def test_spool_survives_interruption(tmp_path):
+    from stockfarm.storage.repositories.bars.staging import (
+        outstanding,
+        read_day,
+        save_stock,
+        staging,
+    )
+
+    seed(tmp_path)
+    day = 20261211
+    with store(tmp_path) as db:
+        stocks = universe(db)
+    with pytest.raises(RuntimeError), staging(tmp_path, "a", "b", True) as stage:
+        save_stock(stage, ROWS[0][1], ROWS[:1], {day})
+        raise RuntimeError("interrupted")
+    with staging(tmp_path, "a", "b", False) as stage:
+        assert [x[0] for x in outstanding(stage, [day], stocks)] == ["sz.000001"]
+        assert list(read_day(stage, day)) == [list(ROWS[0])]

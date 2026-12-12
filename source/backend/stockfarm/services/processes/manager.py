@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import signal
 import time
 from collections import deque
 from uuid import uuid4
@@ -106,6 +108,7 @@ class ProcessManager:
             process = await asyncio.create_subprocess_exec(
                 *command,
                 env=env,
+                start_new_session=os.name == "posix",
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
@@ -124,10 +127,10 @@ class ProcessManager:
                     else "进程已停止，未提交本次数据",
                 )
             elif daily:
-                metric = run.transfers.get(1, {})
+                metric = run.transfers.get(len(run.stages) - 2, {})
                 if (
                     process.returncode
-                    or run.step != 2
+                    or run.step != len(run.stages) - 1
                     or metric.get("rows") != metric.get("total")
                 ):
                     raise RuntimeError("回补未完成，已提交的交易日保留，请查看日志")
@@ -154,7 +157,10 @@ class ProcessManager:
 async def _terminate(process):
     if process.returncode is None:
         try:
-            process.kill()
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
         except ProcessLookupError:
             pass
     await process.communicate()

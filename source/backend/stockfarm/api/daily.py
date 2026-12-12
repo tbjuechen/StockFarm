@@ -14,7 +14,8 @@ class Backfill(BaseModel, extra="forbid"):
     start: date
     end: date
     mode: Literal["incremental", "full"] = "incremental"
-    qps: float = Field(default=2, gt=0, allow_inf_nan=False)
+    strategy: Literal["day", "stock"] = "day"
+    workers: int = Field(default=1, ge=1, strict=True)
 
 
 def cutoff():

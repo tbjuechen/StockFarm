@@ -70,11 +70,16 @@ class MetadataScheduler:
         if self.running or self.requested.is_set():
             return False
         run = self.manager.register(
-            "沪深 A 股日 K", "手动", ["连接", "按日回补", "完成"], ("bars_1d",)
+            "沪深 A 股日 K",
+            "手动",
+            ["连接", "按股票下载", "逐日入库", "完成"]
+            if options.strategy == "stock"
+            else ["连接", "按日回补", "完成"],
+            ("bars_1d",),
         )
         run.options = options.model_dump(mode="json")
         run.log(
-            f"{options.start} 至 {options.end} · {options.mode} · {options.qps} QPS"
+            f"{options.start} 至 {options.end} · {options.mode} · {options.strategy} · {options.workers} 个下载进程"
         )
         self.pending = run
         self.requested.set()
@@ -135,7 +140,8 @@ class MetadataScheduler:
                             opts["start"],
                             opts["end"],
                             opts["mode"],
-                            str(opts["qps"]),
+                            opts["strategy"],
+                            str(opts["workers"]),
                         ],
                         {
                             **os.environ,
