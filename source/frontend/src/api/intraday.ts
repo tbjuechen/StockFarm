@@ -13,15 +13,42 @@ export interface Snapshot {
   }[];
 }
 
+export interface NodeStatus {
+  name: string;
+  state: "ok" | "cooldown";
+  cooldown: number;
+  error: string;
+}
+
+export interface FeedStatus {
+  state: "connecting" | "ok" | "retrying" | "backoff";
+  node: string;
+  healthy_nodes: number;
+  total_nodes: number;
+  failures: number;
+  retry_in: number;
+  last_error: string;
+  updated_at: number | null;
+  nodes: NodeStatus[];
+}
+
 export function useIntraday(quote: Ref<Quote | undefined>) {
   const snapshot = shallowRef<Snapshot>();
   const failed = ref(false);
+  const feed = shallowRef<FeedStatus>();
   let timer: number,
-    generation = 0;
+    generation = 0,
+    activeSymbol = "";
   function resume() {
     const id = ++generation;
     clearTimeout(timer);
     const stock = quote.value;
+    if ((stock?.symbol ?? "") !== activeSymbol) {
+      activeSymbol = stock?.symbol ?? "";
+      snapshot.value = undefined;
+      failed.value = false;
+      feed.value = undefined;
+    }
     if (!stock || stock.status !== "LISTED" || document.hidden) return;
     const path = "intraday/" + encodeURIComponent(stock.symbol) + "/heartbeat";
     let version = "";
@@ -32,13 +59,18 @@ export function useIntraday(quote: Ref<Quote | undefined>) {
           snapshot: Snapshot | null;
           error: boolean;
           version: string;
+          status?: FeedStatus;
         }>(path + "?version=" + version, "POST");
         if (id !== generation) return;
         version = data.version;
         if (data.snapshot) snapshot.value = data.snapshot;
         failed.value = data.error;
+        feed.value = data.status;
       } catch {
-        if (id === generation) failed.value = true;
+        if (id === generation) {
+          failed.value = true;
+          feed.value = undefined;
+        }
       }
       if (id === generation)
         timer = window.setTimeout(
@@ -55,5 +87,5 @@ export function useIntraday(quote: Ref<Quote | undefined>) {
     clearTimeout(timer);
     document.removeEventListener("visibilitychange", resume);
   });
-  return { snapshot, failed };
+  return { snapshot, failed, feed };
 }

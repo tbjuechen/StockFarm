@@ -1,11 +1,20 @@
 import asyncio
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from stockfarm.main import app
 from stockfarm.providers.tencent.intraday import parse
 from stockfarm.services.realtime import intraday
+
+
+def http_error(status_code, url):
+    request = httpx.Request("GET", url)
+    response = httpx.Response(status_code, request=request)
+    return httpx.HTTPStatusError(
+        f"HTTP {status_code}", request=request, response=response
+    )
 
 
 def test_minutes():
@@ -40,18 +49,24 @@ def test_heartbeat(tmp_path, monkeypatch):
     monkeypatch.setattr(intraday, "fetch", offline)
     with TestClient(app) as client:
         assert client.post("/api/intraday/000001.SZ/heartbeat").status_code == 404
-        assert (
-            client.post("/api/intraday/000001.SH/heartbeat").json()["snapshot"] is None
-        )
+        body = client.post("/api/intraday/000001.SH/heartbeat").json()
+        assert body["snapshot"] is None
+        assert body["status"]["total_nodes"] == 3
 
 
 def test_shared_polling_and_expiry(monkeypatch):
     async def run():
-        feed = intraday.IntradayFeed(interval=0.01, ttl=0.06)
+        feed = intraday.IntradayFeed(
+            interval=0.01,
+            ttl=0.06,
+            endpoints=(("n1", "https://n1.example"),),
+            jitter=0.0,
+            node_cooldown=0.0,
+        )
         calls = []
 
-        async def fake(client, symbol):
-            calls.append(symbol)
+        async def fake(client, symbol, url):
+            calls.append((symbol, url))
             return {
                 "bar": {"trade_date": 20260105},
                 "time": "10:00:00" if len(calls) == 1 else "09:30:00",
@@ -65,6 +80,7 @@ def test_shared_polling_and_expiry(monkeypatch):
             await asyncio.sleep(0.025)
             state = feed.heartbeat("000001.SZ")
             assert state["error"] and state["snapshot"]["time"] == "10:00:00"
+            assert state["status"]["last_error"] == "行情时间倒退"
             assert feed.heartbeat("000001.SZ", state["version"])["snapshot"] is None
             await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=1)
             assert not feed.active
@@ -72,3 +88,112 @@ def test_shared_polling_and_expiry(monkeypatch):
             await feed.close()
 
     asyncio.run(run())
+
+
+def test_node_failover_and_waf_cooldown(monkeypatch):
+    async def run():
+        endpoints = (
+            ("node-a", "https://a.example"),
+            ("node-b", "https://b.example"),
+            ("node-c", "https://c.example"),
+        )
+        feed = intraday.IntradayFeed(
+            interval=0.01,
+            ttl=0.12,
+            endpoints=endpoints,
+            jitter=0.0,
+            rate_limit_cooldown=10.0,
+        )
+        seen = []
+        # Deterministic shuffle that puts the 501 node first on round 1.
+        monkeypatch.setattr(intraday.random, "shuffle", lambda items: None)
+
+        async def fake(client, symbol, url):
+            seen.append(url)
+            if url == "https://a.example":
+                raise http_error(501, url)
+            return {"bar": {"trade_date": 20260105}, "time": "10:00:00"}
+
+        monkeypatch.setattr(intraday, "fetch", fake)
+        try:
+            feed.heartbeat("600129.SH")
+            await asyncio.sleep(0.035)
+            state = feed.heartbeat("600129.SH")
+            assert not state["error"]
+            assert state["snapshot"]["time"] == "10:00:00"
+            assert state["status"]["state"] == "ok"
+            assert state["status"]["node"] == "node-b"
+            assert state["status"]["healthy_nodes"] == 2
+            assert state["status"]["total_nodes"] == 3
+            nodes = {n["name"]: n for n in state["status"]["nodes"]}
+            assert nodes["node-a"]["state"] == "cooldown"
+            assert nodes["node-a"]["cooldown"] > 0
+            assert "501" in nodes["node-a"]["error"]
+            assert nodes["node-b"]["state"] == "ok"
+            # Blocked node-a was only attempted once and stayed in cooldown afterwards.
+            assert seen.count("https://a.example") == 1
+            assert seen.count("https://b.example") >= 2
+        finally:
+            await feed.close()
+
+    asyncio.run(run())
+
+
+def test_backoff_jitter_and_expiry_during_backoff(monkeypatch):
+    async def run():
+        endpoints = (
+            ("node-a", "https://a.example"),
+            ("node-b", "https://b.example"),
+        )
+        feed = intraday.IntradayFeed(
+            interval=0.05,
+            ttl=0.08,
+            endpoints=endpoints,
+            jitter=0.25,
+            max_backoff=5.0,
+            rate_limit_cooldown=2.0,
+        )
+        calls = 0
+
+        async def fake(client, symbol, url):
+            nonlocal calls
+            calls += 1
+            raise http_error(501, url)
+
+        monkeypatch.setattr(intraday, "fetch", fake)
+        try:
+            feed.heartbeat("600129.SH")
+            await asyncio.sleep(0.02)
+            state = feed.heartbeat("600129.SH")
+            assert state["error"]
+            assert state["status"]["state"] == "backoff"
+            assert state["status"]["failures"] == 1
+            assert state["status"]["healthy_nodes"] == 0
+            assert state["status"]["retry_in"] > 0
+            assert "501" in state["status"]["last_error"]
+            # Even while backing off for seconds, stopping heartbeats must expire promptly.
+            await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=0.5)
+            assert not feed.active
+            assert calls == 2
+        finally:
+            await feed.close()
+
+    asyncio.run(run())
+
+
+def test_random_node_distribution(monkeypatch):
+    feed = intraday.IntradayFeed(
+        interval=1.0,
+        endpoints=(
+            ("node-a", "https://a.example"),
+            ("node-b", "https://b.example"),
+            ("node-c", "https://c.example"),
+        ),
+        jitter=0.3,
+    )
+    first_picks = {feed._candidates(0.0)[0].name for _ in range(40)}
+    assert len(first_picks) > 1
+    delays = {round(feed._jittered(1.0), 4) for _ in range(20)}
+    assert len(delays) > 1
+    assert all(0.7 <= d <= 1.3 for d in delays)
+    asyncio.run(feed.close())

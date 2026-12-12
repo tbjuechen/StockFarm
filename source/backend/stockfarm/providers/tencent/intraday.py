@@ -4,7 +4,15 @@ from datetime import datetime
 from math import isfinite
 from time import time_ns
 
-URL = "https://web.ifzq.gtimg.cn/appstock/app/minute/query"
+ENDPOINTS = (
+    ("ifzq.gtimg.cn", "https://ifzq.gtimg.cn/appstock/app/minute/query"),
+    (
+        "proxy.finance.qq.com",
+        "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/minute/query",
+    ),
+    ("web.ifzq.gtimg.cn", "https://web.ifzq.gtimg.cn/appstock/app/minute/query"),
+)
+URL = ENDPOINTS[0][1]
 
 
 def number(value):
@@ -65,9 +73,9 @@ def parse(payload, code):
     }
 
 
-async def fetch(client, symbol):
+async def fetch(client, symbol, url=URL):
     digits, exchange = symbol.split(".")
     code = exchange.lower() + digits
-    response = await client.get(URL, params={"code": code, "_": time_ns() // 1_000_000})
+    response = await client.get(url, params={"code": code, "_": time_ns() // 1_000_000})
     response.raise_for_status()
     return parse(response.json(), code)
