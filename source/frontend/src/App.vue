@@ -80,15 +80,9 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
   <div class="layout" :class="{ collapsed }">
     <aside>
       <strong
-        ><svg viewBox="0 0 32 32" width="32">
-          <rect width="32" height="32" rx="9" fill="#08775f" />
-          <path
-            d="M8 22V13M16 24V7M24 19v-9"
-            stroke="white"
-            stroke-width="3.5"
-            stroke-linecap="round"
-          /></svg
-        ><span>StockFarm</span></strong
+        ><img src="/logo.svg" alt="" width="32" height="32" /><span
+          >StockFarm</span
+        ></strong
       >
       <button
         class="toggle"
