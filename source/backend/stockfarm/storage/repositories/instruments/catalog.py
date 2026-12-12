@@ -1,0 +1,74 @@
+"""Read-only views of local metadata for the administration pages."""
+
+import sqlite3
+
+from stockfarm.storage.backends.sqlite import connection
+
+
+def trading_status(path, trade_date, trading, search, limit, offset):
+    with connection(path) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        dates = [
+            row[0]
+            for row in db.execute(
+                "SELECT DISTINCT trade_date FROM instrument_status ORDER BY trade_date DESC"
+            )
+        ]
+        day = trade_date or (dates[0] if dates else None)
+        params = {
+            "day": day,
+            "trading": trading,
+            "q": search.strip(),
+            "limit": limit,
+            "offset": offset,
+        }
+        query = """
+            FROM instrument_status s JOIN instruments i ON i.id=s.instrument_id
+            WHERE s.trade_date=:day AND (:trading IS NULL OR s.is_trading=:trading)
+            AND (instr(i.symbol,upper(:q)) OR instr(i.name,:q))
+        """
+        total = db.execute("SELECT count(*) " + query, params).fetchone()[0]
+        rows = db.execute(
+            "SELECT i.symbol, i.name, s.trade_date, s.is_trading "
+            + query
+            + " ORDER BY i.symbol LIMIT :limit OFFSET :offset",
+            params,
+        )
+        return {"dates": dates, "total": total, "items": [dict(row) for row in rows]}
+
+
+def industries(path):
+    with connection(path) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("""
+            SELECT industry, count(*) AS total, sum(exchange='SH') AS sh, sum(exchange='SZ') AS sz
+            FROM instruments WHERE asset_type='STOCK' AND status='LISTED'
+            GROUP BY industry ORDER BY industry IS NULL, industry
+        """)
+        return [dict(row) for row in rows]
+
+
+def sources(path, limit, offset):
+    with connection(path) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        providers = db.execute("""
+            SELECT d.code,d.name,d.enabled,d.last_success_at,count(m.instrument_id) AS mappings
+            FROM data_sources d LEFT JOIN instrument_mappings m ON m.source=d.code
+            GROUP BY d.code ORDER BY d.code
+        """)
+        total = db.execute("SELECT count(*) FROM metadata_versions").fetchone()[0]
+        versions = db.execute(
+            """
+            SELECT source,dataset,version,record_count,effective_date,last_sync_at
+            FROM metadata_versions ORDER BY last_sync_at DESC,source,version DESC,dataset
+            LIMIT ? OFFSET ?
+        """,
+            (limit, offset),
+        )
+        return {
+            "sources": [dict(row) for row in providers],
+            "total": total,
+            "versions": [dict(row) for row in versions],
+        }

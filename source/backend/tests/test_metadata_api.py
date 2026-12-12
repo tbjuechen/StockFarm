@@ -65,3 +65,25 @@ def test_schedule():
     assert scheduler.next_delay(None, morning) == 0
     assert scheduler.next_delay(snapshot, morning) == 1800
     assert scheduler.next_delay(snapshot, morning.replace(hour=9)) == 0
+
+
+def test_metadata_catalog(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    with TestClient(app) as client:
+        base = "/api/metadata/"
+        assert client.get(base + "trading-status").json()["items"] == []
+        assert client.get(base + "sources").json()["total"] == 0
+        publish(tmp_path / "metadata.db", normalize(*sample()))
+        result = client.get(base + "trading-status?trading=false&search=乙").json()
+        assert result["dates"] == [20261211]
+        assert result["total"] == 1
+        assert result["items"][0]["symbol"] == "000001.SZ"
+        assert (
+            client.get(base + "trading-status?trade_date=20261210").json()["total"] == 0
+        )
+        groups = client.get(base + "industries").json()
+        assert sum(g["total"] for g in groups) == 2
+        assert groups[0]["sh"] == 1 and groups[1]["industry"] is None
+        data = client.get(base + "sources?limit=2").json()
+        assert data["total"] == 4 and len(data["versions"]) == 2
+        assert [s["mappings"] for s in data["sources"]] == [3, 3]
