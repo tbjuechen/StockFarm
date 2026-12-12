@@ -74,6 +74,7 @@ def test_daily_process_resume(tmp_path, monkeypatch):
     seed(tmp_path)
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_BACKFILL_RETRY_SECONDS", "0")
     (tmp_path / "baostock.py").write_text(f"""
 import time
 class Result:
@@ -122,6 +123,7 @@ def test_two_download_workers(tmp_path, monkeypatch, strategy):
     seed(tmp_path)
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_BACKFILL_RETRY_SECONDS", "0")
     (tmp_path / "baostock.py").write_text(f"""
 import os,time,pathlib
 root=pathlib.Path(__file__).parent
@@ -284,6 +286,7 @@ def test_sync_one_stock(tmp_path, monkeypatch):
     seed(tmp_path)
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_BACKFILL_RETRY_SECONDS", "0")
     (tmp_path / "baostock.py").write_text(f"""
 class Result:
     error_code="0"
@@ -364,3 +367,180 @@ def test_index_rejects_partial_download_and_skips_invalid_ohlc():
         normalize_index(7, [valid], dates)
     with pytest.raises(ValueError):
         normalize_index(7, [valid, valid], dates)
+
+
+def test_blank_volume_and_amount_treated_as_suspended(tmp_path):
+    from stockfarm.services.backfill.daily import normalize_stock
+    from stockfarm.storage.repositories.bars.daily import save_batch
+    from stockfarm.storage.repositories.bars.stocks import stock_plan
+
+    seed(tmp_path)
+    dates = {20261210, 20261211}
+    blank_day = (
+        "2026-12-10",
+        "sh.600000",
+        "4.4900",
+        "4.4900",
+        "4.4900",
+        "4.4900",
+        "4.4900",
+        "",
+        "",
+        "3",
+        "",
+        "1",
+        "0",
+    )
+    normal_day = ROWS[0]
+    with store(tmp_path) as db:
+        pk = db.execute(
+            "SELECT id FROM meta.instruments WHERE symbol='600000.SH'"
+        ).fetchone()[0]
+        bars, statuses = normalize_stock(
+            "sh.600000", pk, [blank_day, normal_day], dates, 20261210, 20261211, 2
+        )
+        assert [b[1] for b in bars] == [20261211]
+        assert statuses == [(pk, 20261210, 0, 0), (pk, 20261211, 1, 1)]
+        save_batch(db, [(bars, statuses)], lambda: None)
+        jobs, _, _ = stock_plan(
+            db, [20261211, 20261210], [("sh.600000", pk, 20261210, None)], False
+        )
+        assert jobs == []
+
+    half_blank = (
+        "2026-12-10",
+        "sh.600000",
+        "4.4900",
+        "4.4900",
+        "4.4900",
+        "4.4900",
+        "4.4900",
+        "100",
+        "",
+        "3",
+        "",
+        "1",
+        "0",
+    )
+    with pytest.raises((ValueError, ArithmeticError)):
+        normalize_stock("sh.600000", 1, [half_blank], {20261210}, 20261210, 20261210, 1)
+
+
+def test_pool_fetch_reconnects_and_retries(monkeypatch):
+    import sys
+    import types
+
+    from stockfarm.services.backfill.daily import FIELDS
+    from stockfarm.workers.backfill import pool
+
+    class Lock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class Counter:
+        value = 0
+
+        def get_lock(self):
+            return Lock()
+
+    events = []
+    calls = 0
+
+    class Result:
+        error_code = "0"
+        fields = FIELDS.split()
+        per_page_count = "1"
+        cur_row_num = 0
+
+        def __init__(self, rows, incomplete=False):
+            self.data = rows
+            self.per_page_count = "1" if incomplete else "2000"
+
+        def next(self):
+            return self.cur_row_num < len(self.data)
+
+        def get_row_data(self):
+            self.cur_row_num += 1
+            return self.data[self.cur_row_num - 1]
+
+    fake_bs = types.ModuleType("baostock")
+    fake_bs.login = lambda: (events.append("login"), Result([]))[1]
+    fake_bs.logout = lambda: events.append("logout")
+
+    def query(code, fields, start, end, freq, adjust):
+        nonlocal calls
+        calls += 1
+        return Result([ROWS[0]], incomplete=(calls == 1))
+
+    fake_bs.query_history_k_data_plus = query
+    monkeypatch.setitem(sys.modules, "baostock", fake_bs)
+    monkeypatch.setattr(pool, "requests", Counter(), raising=False)
+
+    rows = pool.fetch(
+        ("sh.600000", "2026-12-11", "2026-12-11"), attempts=3, retry_base=0
+    )
+    assert len(rows) == 1
+    assert calls == 2
+    assert events == ["logout", "login"]
+
+
+def test_download_isolates_single_stock_failure_and_allows_resume(
+    tmp_path, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from test_processes import wait_state
+
+    from stockfarm.main import app
+    from stockfarm.services.backfill.daily import FIELDS
+
+    seed(tmp_path)
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_BACKFILL_RETRY_SECONDS", "0")
+    (tmp_path / "baostock.py").write_text(f"""
+import pathlib
+root = pathlib.Path(__file__).parent
+class Result:
+    error_code="0"
+    fields={FIELDS.split()!r}
+    per_page_count="2000"
+    cur_row_num=0
+    def __init__(self, rows, incomplete=False):
+        self.data = rows
+        self.per_page_count = "1" if incomplete else "2000"
+    def next(self): return self.cur_row_num < len(self.data)
+    def get_row_data(self):
+        self.cur_row_num += 1
+        return self.data[self.cur_row_num - 1]
+def login(): return Result([])
+def logout(): pass
+def query_history_k_data_plus(code, fields, start, end, freq, adjust):
+    if code == "sz.000001" and not (root / "recover").exists():
+        return Result([("2026-12-11", code, *{ROWS[1][2:]!r})], incomplete=True)
+    row = {ROWS[0]!r} if code == "sh.600000" else {ROWS[1]!r}
+    return Result([(day, *row[1:]) for day in [start, end]])
+""")
+    payload = {
+        "strategy": "stock",
+        "workers": 1,
+        "start": "2026-12-10",
+        "end": "2026-12-11",
+    }
+    with TestClient(app) as client:
+        assert client.post("/api/daily/backfill", json=payload).status_code == 202
+        failed = wait_state(client, "failed")
+        assert failed["transfers"]["1"]["failed"] == 1
+        assert failed["transfers"]["1"]["committed"] == 1
+        # The succeeded stock is persisted, while the day checkpoint stays incomplete.
+        assert len(client.get("/api/daily/bars/600000.SH").json()["bars"]) == 2
+        assert client.post("/api/daily/plan", json=payload).json()["pending"] == 2
+
+        (tmp_path / "recover").touch()
+        assert client.post("/api/daily/backfill", json=payload).status_code == 202
+        succeeded = wait_state(client, "succeeded")
+        assert succeeded["transfers"]["1"]["reused"] == 1
+        assert succeeded["transfers"]["1"]["committed"] == 1
+        assert client.post("/api/daily/plan", json=payload).json()["pending"] == 0
