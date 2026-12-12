@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from "vue";
+import { useIntraday } from "../api/intraday";
 import StockChart from "../components/StockChart.vue";
 import { request, type Run } from "../api/processes";
 import {
@@ -113,7 +114,23 @@ async function load() {
 onMounted(load);
 const isIndex = computed(() => quote.value?.asset_type === "INDEX");
 const syncLabel = computed(() => (isIndex.value ? "同步指数" : "同步该股"));
-const bar = computed(() => quote.value?.bars.at(-1));
+const { snapshot, failed } = useIntraday(quote);
+const latest = computed(() => quote.value?.bars.at(-1));
+const live = computed(() =>
+  snapshot.value &&
+  snapshot.value.bar.trade_date >= (latest.value?.trade_date ?? 0)
+    ? snapshot.value
+    : undefined,
+);
+const bar = computed(() => live.value?.bar ?? latest.value);
+const status = computed(() => {
+  if (quote.value?.status === "DELISTED") return "已退市";
+  if (failed.value && live.value) return "更新中断，保留上次行情";
+  if (failed.value || (snapshot.value && !live.value))
+    return "行情暂不可用，正在重试";
+  if (!live.value) return "正在连接腾讯行情…";
+  return "";
+});
 const delta = computed(() =>
   bar.value?.prev_close ? bar.value.close - bar.value.prev_close : null,
 );
@@ -271,9 +288,20 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
               : ['PE (TTM)', 'PE (MRQ)', 'PB (MRQ)', 'PS (TTM)', 'PCF (TTM)']"
             :key="v"
             >{{ v }}　—</span
-          ><b>{{
-            bar ? "本地收盘 · " + dateLabel(bar.trade_date) : "暂无日线"
-          }}</b>
+          ><b
+            ><span v-if="status && quote.status !== 'DELISTED'"
+              >{{ status }}　</span
+            >{{
+              live
+                ? "腾讯行情 · " +
+                  dateLabel(live.bar.trade_date) +
+                  " " +
+                  live.time
+                : latest
+                  ? "本地收盘 · " + dateLabel(latest.trade_date)
+                  : "暂无日线"
+            }}</b
+          >
         </div>
         <div class="metrics" :class="{ index: isIndex }">
           <div v-for="m in metrics" :key="m.name">
@@ -281,12 +309,12 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
           </div>
         </div>
       </section>
-      <StockChart v-if="bar" :bars="quote.bars" />
-      <section v-else class="empty">
-        本地暂无{{ quote.name }}的日 K 数据。点击上方“{{
-          syncLabel
-        }}”下载历史行情。
-      </section>
+      <StockChart
+        :bars="quote.bars"
+        :snapshot="live"
+        :status="status"
+        :sync-label="syncLabel"
+      />
     </template>
     <p v-else-if="loading">读取行情中…</p>
   </main>
@@ -503,7 +531,7 @@ i {
   .valuation b {
     margin: 0;
   }
-  .valuation span {
+  .valuation > span {
     display: none;
   }
   .price {

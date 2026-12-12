@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import dataclass
 from time import monotonic
+from uuid import uuid4
 
 import httpx
 
@@ -14,6 +15,7 @@ class Subscription:
     expires: float
     snapshot: dict | None = None
     error: bool = False
+    version: str = ""
 
 
 class IntradayFeed:
@@ -24,7 +26,7 @@ class IntradayFeed:
         self.active = {}
         self.tasks = set()
 
-    def heartbeat(self, symbol):
+    def heartbeat(self, symbol, version=""):
         sub = self.active.get(symbol)
         if sub is None:
             sub = self.active[symbol] = Subscription(monotonic() + self.ttl)
@@ -32,7 +34,11 @@ class IntradayFeed:
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
         sub.expires = monotonic() + self.ttl
-        return {"snapshot": sub.snapshot, "error": sub.error}
+        return {
+            "snapshot": sub.snapshot if sub.version != version else None,
+            "error": sub.error,
+            "version": sub.version,
+        }
 
     async def poll(self, symbol, sub):
         try:
@@ -46,7 +52,9 @@ class IntradayFeed:
                         old["time"],
                     ):
                         raise ValueError("stale quote")
-                    sub.snapshot = new
+                    if old != new:
+                        sub.snapshot = new
+                        sub.version = uuid4().hex
                     sub.error = False
                 except (
                     httpx.HTTPError,

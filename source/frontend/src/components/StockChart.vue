@@ -17,7 +17,15 @@ import {
   type Bar,
   type Period,
 } from "../api/stocks";
-const props = defineProps<{ bars: Bar[] }>();
+import Intraday from "./Intraday.vue";
+import type { Snapshot } from "../api/intraday";
+const props = defineProps<{
+  bars: Bar[];
+  snapshot?: Snapshot;
+  status: string;
+  syncLabel: string;
+}>();
+const minute = ref(!props.bars.length && props.status !== "已退市");
 const host = ref<HTMLDivElement>();
 const period = ref<Period>("日K");
 const periods: Period[] = ["日K", "周K", "月K", "年K"];
@@ -55,7 +63,7 @@ function reset() {
   hover.value = undefined;
 }
 function render() {
-  if (!chart) return;
+  if (!chart || !data.value.length) return;
   hover.value = undefined;
   chart.applyNewData(
     data.value.map((b) => ({ ...b, turnover: b.turnover ?? undefined })),
@@ -160,16 +168,20 @@ onBeforeUnmount(() => {
 <template>
   <section class="plot">
     <div class="toolbar">
+      <button :aria-pressed="minute" @click="minute = true">分时</button>
       <button
         v-for="p in periods"
         :key="p"
-        :aria-pressed="period === p"
-        @click="period = p"
+        :aria-pressed="!minute && period === p"
+        @click="
+          minute = false;
+          period = p;
+        "
       >
         {{ p }}
       </button>
-      <span class="raw">不复权</span>
-      <div class="tools">
+      <span v-if="!minute" class="raw">不复权</span>
+      <div v-if="!minute && bars.length" class="tools">
         <button
           :disabled="!averages.length"
           :aria-pressed="ma && !!averages.length"
@@ -187,43 +199,57 @@ onBeforeUnmount(() => {
         <button @click="reset">复位</button>
       </div>
     </div>
-    <div v-if="selected" class="legend">
-      <b>{{ dateLabel(selected.trade_date) }}</b>
-      <span
-        v-for="(label, key) in {
-          open: '开',
-          high: '高',
-          low: '低',
-          close: '收',
-        }"
-        :key="key"
-        >{{ label }}
-        <b
-          :class="tone(selected[key] - (selected.prev_close ?? selected.open))"
-          >{{ price(selected[key]) }}</b
-        ></span
-      >
-      <span
-        >量 <b>{{ amount(selected.volume) }}股</b></span
-      >
-      <span
-        >额 <b>{{ amount(selected.turnover) }}</b></span
-      >
+    <template v-if="minute">
+      <Intraday v-if="snapshot" :snapshot="snapshot" />
+      <div v-else class="empty">{{ status || "暂无分时数据" }}</div>
+    </template>
+    <div v-else-if="!bars.length" class="empty">
+      本地暂无日 K 数据。点击上方“{{ syncLabel }}”下载历史行情。
     </div>
-    <div
-      ref="host"
-      class="chart"
-      aria-label="价格蜡烛图与成交量"
-      @mouseleave="hover = undefined"
-    ></div>
-    <footer>
-      本地日线 {{ dateLabel(bars[0].trade_date) }} 至
-      {{ dateLabel(bars[bars.length - 1].trade_date) }} · {{ bars.length }} 条
-      <span v-if="period !== '日K'"> · 按已有日线聚合，周期可能不完整</span>
-    </footer>
+    <div v-show="!minute && bars.length">
+      <div v-if="selected" class="legend">
+        <b>{{ dateLabel(selected.trade_date) }}</b>
+        <span
+          v-for="(label, key) in {
+            open: '开',
+            high: '高',
+            low: '低',
+            close: '收',
+          }"
+          :key="key"
+          >{{ label }}
+          <b
+            :class="
+              tone(selected[key] - (selected.prev_close ?? selected.open))
+            "
+            >{{ price(selected[key]) }}</b
+          ></span
+        >
+        <span
+          >量 <b>{{ amount(selected.volume) }}股</b></span
+        >
+        <span
+          >额 <b>{{ amount(selected.turnover) }}</b></span
+        >
+      </div>
+      <div
+        ref="host"
+        class="chart"
+        aria-label="价格蜡烛图与成交量"
+        @mouseleave="hover = undefined"
+      ></div>
+      <footer v-if="bars.length">
+        本地日线 {{ dateLabel(bars[0].trade_date) }} 至
+        {{ dateLabel(bars[bars.length - 1].trade_date) }} · {{ bars.length }} 条
+        <span v-if="period !== '日K'"> · 按已有日线聚合，周期可能不完整</span>
+      </footer>
+    </div>
   </section>
 </template>
 <style scoped>
+.plot {
+  container-type: inline-size;
+}
 .toolbar,
 .legend,
 .tools {

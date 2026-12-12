@@ -65,6 +65,7 @@ def test_shared_polling_and_expiry(monkeypatch):
             await asyncio.sleep(0.025)
             state = feed.heartbeat("000001.SZ")
             assert state["error"] and state["snapshot"]["time"] == "10:00:00"
+            assert feed.heartbeat("000001.SZ", state["version"])["snapshot"] is None
             await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=1)
             assert not feed.active
         finally:
