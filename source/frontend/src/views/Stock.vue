@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from "vue";
 import StockChart from "../components/StockChart.vue";
-import { request } from "../api/processes";
+import { request, type Run } from "../api/processes";
 import {
   price,
   amount,
@@ -48,7 +48,55 @@ function choose(stock?: Stock) {
   term.value = "";
   location.hash = "#/stock/" + stock.symbol;
 }
-onUnmounted(() => clearTimeout(timer));
+const syncing = ref(false),
+  syncNote = ref("");
+let poll: number,
+  disposed = false;
+onUnmounted(() => {
+  disposed = true;
+  clearTimeout(timer);
+  clearTimeout(poll);
+});
+async function checkSync(id: string) {
+  if (disposed) return;
+  try {
+    const run = await request<Run>("processes/" + id);
+    if (disposed) return;
+    if (!run.finished_at) {
+      poll = window.setTimeout(() => checkSync(id), 1000);
+      return;
+    }
+    if (run.state === "succeeded") {
+      await load();
+      syncNote.value =
+        "同步完成 · " +
+        (run.transfers[1]?.bars ?? 0).toLocaleString("zh-CN") +
+        " 条日 K";
+    } else {
+      syncNote.value =
+        run.state === "cancelled" ? "同步已取消" : "同步未完成，请查看进程日志";
+    }
+  } catch {
+    syncNote.value = "暂时无法获取同步状态，请查看进程管理";
+  }
+  syncing.value = false;
+}
+async function syncStock() {
+  if (!quote.value || syncing.value) return;
+  syncing.value = true;
+  error.value = "";
+  syncNote.value = "正在同步 " + quote.value.name + " 的历史日 K…";
+  try {
+    const { id } = await request<{ id: string }>(
+      "daily/sync/" + encodeURIComponent(quote.value.symbol),
+      "POST",
+    );
+    await checkSync(id);
+  } catch (e) {
+    syncing.value = false;
+    syncNote.value = (e as Error).message;
+  }
+}
 async function load() {
   loading.value = true;
   error.value = "";
@@ -145,8 +193,26 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
           </button>
         </section>
       </div>
-      <button class="refresh" :disabled="loading" @click="load">↻ 刷新</button>
+      <button
+        class="refresh"
+        :disabled="loading || syncing"
+        @click="load"
+        title="重新读取本地行情"
+      >
+        ↻ 刷新
+      </button>
+      <button
+        class="primary sync"
+        :disabled="loading || syncing || !quote"
+        @click="syncStock"
+        title="从 BaoStock 同步当前股票上市以来的全部日 K"
+      >
+        {{ syncing ? "同步中…" : "同步该股" }}
+      </button>
     </div>
+    <p class="notice" role="status" v-if="syncNote">
+      {{ syncNote }}　<a href="#/processes">进程管理 →</a>
+    </p>
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-if="quote">
       <section class="summary">
@@ -215,13 +281,38 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
       </section>
       <StockChart v-if="bar" :bars="quote.bars" />
       <section v-else class="empty">
-        本地暂无该股票的日 K 数据。<a href="#/daily">前往回补</a>
+        本地暂无该股票的日 K 数据。点击上方“同步该股”下载历史行情。
       </section>
     </template>
     <p v-else-if="loading">读取行情中…</p>
   </main>
 </template>
 <style scoped>
+.sync {
+  font-size: 13px;
+  padding: 9px 14px;
+  white-space: nowrap;
+}
+.notice {
+  margin: -4px 0 12px;
+  text-align: right;
+}
+.notice a {
+  color: #08775f;
+}
+@media (max-width: 520px) {
+  .top {
+    flex-wrap: wrap;
+  }
+  .top .search {
+    order: 4;
+    width: 100%;
+  }
+  .refresh {
+    margin-left: auto;
+  }
+}
+
 .stock {
   width: 94%;
   max-width: 1460px;
