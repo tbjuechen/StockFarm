@@ -8,6 +8,10 @@ import time
 from collections import deque
 from uuid import uuid4
 
+from stockfarm.storage.backends.sqlite import activity
+
+from .performance import Performance
+
 TERMINAL = {"succeeded", "cancelled", "failed", "unknown"}
 
 
@@ -93,6 +97,7 @@ class ProcessManager:
     def __init__(self, history):
         self.history = history
         self.runs = {}
+        self.performance = Performance()
 
     def register(self, name, trigger, stages, datasets=()):
         finished = [key for key, run in self.runs.items() if run.state in TERMINAL]
@@ -189,6 +194,7 @@ async def _watch(process, run):
 
 
 async def _read(process, run):
+    reads = changes = 0
     async for raw in process.stdout:
         text = raw.decode(errors="replace").strip()
         if not text.startswith("SF_EVENT "):
@@ -208,5 +214,9 @@ async def _read(process, run):
             process.stdin.write(b"COMMIT\n")
             await process.stdin.drain()
         else:
+            if "sqlite" in event:
+                r, w = event["sqlite"]
+                activity.add(r - reads, w - changes)
+                reads, changes = r, w
             run.progress(event)
     await process.wait()

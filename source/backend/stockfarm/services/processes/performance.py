@@ -1,0 +1,105 @@
+"""On-demand samples shared by all viewers of the process page."""
+
+import os
+from threading import Lock
+from time import monotonic
+
+import psutil
+
+from stockfarm.storage.backends.sqlite.activity import counts
+
+
+def process_tree(root):
+    usage = {}
+    rss = 0
+    try:
+        children = root.children(recursive=True)
+    except (psutil.Error, OSError):
+        children = []
+    for proc in [root, *children]:
+        try:
+            with proc.oneshot():
+                key = (proc.pid, proc.create_time())
+                cpu = proc.cpu_times()
+                rss += proc.memory_info().rss
+                usage[key] = cpu.user + cpu.system
+        except (psutil.Error, OSError):
+            continue  # A download process may disappear during sampling.
+    return usage, rss
+
+
+def sample():
+    cpu = psutil.cpu_times()
+    total = sum(cpu) - getattr(cpu, "guest", 0) - getattr(cpu, "guest_nice", 0)
+    idle = cpu.idle + getattr(cpu, "iowait", 0)
+    mem = psutil.virtual_memory()
+    net = psutil.net_io_counters()
+    usage, rss = process_tree(psutil.Process(os.getpid()))
+    reads, writes = counts()
+    return {
+        "time": monotonic(),
+        "ticks": total,
+        "idle": idle,
+        "memory": mem.percent,
+        "memory_total": mem.total,
+        "rss": rss,
+        "usage": usage,
+        "rx": net.bytes_recv if net else None,
+        "tx": net.bytes_sent if net else None,
+        "reads": reads,
+        "writes": writes,
+    }
+
+
+def summarize(now, prior):
+    result = {key: now[key] for key in ("memory", "memory_total", "rss")}
+    result.update(
+        processes=len(now["usage"]),
+        cpu=None,
+        service_cpu=None,
+        rx=None,
+        tx=None,
+        reads=None,
+        writes=None,
+    )
+    if prior is None:
+        return result
+    seconds = now["time"] - prior["time"]
+    ticks = now["ticks"] - prior["ticks"]
+    if ticks > 0:
+        result["cpu"] = round(
+            min(100, max(0, 100 * (1 - (now["idle"] - prior["idle"]) / ticks))), 1
+        )
+    consumed = sum(
+        max(0, value - prior["usage"].get(key, value))
+        for key, value in now["usage"].items()
+    )
+    result["service_cpu"] = round(
+        min(100, 100 * consumed / seconds / (psutil.cpu_count() or 1)), 2
+    )
+    for key in ("rx", "tx", "reads", "writes"):
+        if now[key] is not None and prior[key] is not None and now[key] >= prior[key]:
+            result[key] = round((now[key] - prior[key]) / seconds, 1)
+    return result
+
+
+class Performance:
+    def __init__(self):
+        self.lock = Lock()
+        self.previous = None
+        self.latest = None
+
+    def snapshot(self):
+        with self.lock:
+            if self.previous and monotonic() - self.previous["time"] < 0.9:
+                return self.latest
+            try:
+                current = sample()
+                previous = self.previous
+                if previous and current["time"] - previous["time"] > 5:
+                    previous = None
+                self.latest = summarize(current, previous)
+                self.previous = current
+                return self.latest
+            except (psutil.Error, OSError, NotImplementedError):
+                return None

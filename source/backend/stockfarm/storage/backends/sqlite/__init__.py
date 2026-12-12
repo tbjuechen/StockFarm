@@ -5,6 +5,8 @@ import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from .activity import MeasuredConnection
+
 STORAGE = Path(__file__).resolve().parents[2]
 ROOT = STORAGE.parents[3]
 MIGRATIONS = STORAGE / "migrations"
@@ -40,7 +42,7 @@ def data_directory(directory: str | Path | None = None) -> Path:
 
 @contextmanager
 def connection(path: Path):
-    with closing(sqlite3.connect(path, timeout=5)) as db:
+    with closing(sqlite3.connect(path, timeout=5, factory=MeasuredConnection)) as db:
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("PRAGMA synchronous = NORMAL")
         yield db

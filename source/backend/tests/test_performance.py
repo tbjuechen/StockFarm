@@ -1,0 +1,74 @@
+import subprocess
+import sys
+
+import psutil
+from fastapi.testclient import TestClient
+
+from stockfarm.main import app
+from stockfarm.services.processes.performance import process_tree, summarize
+from stockfarm.storage.backends.sqlite import activity, connection
+
+
+def test_rates_and_pid_reuse(monkeypatch):
+    monkeypatch.setattr(psutil, "cpu_count", lambda: 4)
+    before = {
+        "time": 10,
+        "ticks": 50,
+        "idle": 30,
+        "memory": 60,
+        "memory_total": 8000,
+        "rss": 30,
+        "usage": {(1, 1): 1, (2, 1): 1, (3, 1): 2},
+        "rx": 100,
+        "tx": 90,
+        "reads": 15,
+        "writes": 5,
+    }
+    after = {
+        **before,
+        "time": 12,
+        "ticks": 58,
+        "idle": 36,
+        "usage": {(1, 1): 1.2, (2, 1): 1.6, (3, 3): 20},
+        "rx": 300,
+        "tx": 10,
+        "reads": 19,
+        "writes": 105,
+    }
+    assert summarize(before, None)["cpu"] is None
+    metrics = summarize(after, before)
+    assert metrics["cpu"] == 25 and metrics["service_cpu"] == 10
+    assert metrics["rx"] == 100 and metrics["tx"] is None
+    assert metrics["reads"] == 2 and metrics["writes"] == 50
+
+
+def test_child_included():
+    with subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(10)"]
+    ) as child:
+        try:
+            usage, rss = process_tree(psutil.Process())
+            assert child.pid in {pid for pid, _ in usage}
+            assert rss > 0
+        finally:
+            child.terminate()
+
+
+def test_sqlite_activity(tmp_path):
+    with connection(tmp_path / "sample.db") as db:
+        reads, writes = activity.counts()
+        db.execute("CREATE TABLE sample(n INTEGER)")
+        db.executemany("INSERT INTO sample VALUES (?)", [(1,), (2,)])
+        db.execute("UPDATE sample SET n=3")
+        db.execute("SELECT * FROM sample").fetchall()
+        assert activity.counts() == (reads + 1, writes + 4)
+
+
+def test_metrics_opt_in_and_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    with TestClient(app) as client:
+        url = "/api/processes/history"
+        assert "performance" not in client.get(url).json()
+        first = client.get(url + "?performance=true").json()["performance"]
+        assert first["processes"] >= 1 and first["rss"] > 0
+        assert first == client.get(url + "?performance=true").json()["performance"]

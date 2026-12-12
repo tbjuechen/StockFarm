@@ -10,13 +10,22 @@ from stockfarm.providers.baostock.metadata import download
 from stockfarm.services.metadata.selection import ALL
 from stockfarm.services.metadata.snapshot import normalize
 from stockfarm.storage.backends.sqlite import data_directory
+from stockfarm.storage.backends.sqlite.activity import counts
 from stockfarm.storage.repositories.instruments.metadata import publish, references
 
 
 def progress(step, message, **metrics):
     print(
         "SF_EVENT",
-        json.dumps({"kind": "progress", "step": step, "message": message, **metrics}),
+        json.dumps(
+            {
+                "kind": "progress",
+                "sqlite": counts(),
+                "step": step,
+                "message": message,
+                **metrics,
+            }
+        ),
         flush=True,
     )
 

@@ -16,8 +16,13 @@ def history(
     scope: Literal["all", "active", "finished"] = "all",
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    performance: bool = False,
 ):
-    return request.app.state.processes.history.page(scope, limit, offset)
+    manager = request.app.state.processes
+    page = manager.history.page(scope, limit, offset)
+    if performance:
+        page["performance"] = manager.performance.snapshot()
+    return page
 
 
 @router.get("/{run_id}")
