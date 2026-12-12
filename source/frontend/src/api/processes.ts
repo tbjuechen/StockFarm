@@ -75,3 +75,16 @@ export function rate(t: Transfer, now: number) {
   const elapsed = Math.max(1, (t.finished_at ?? now) - t.started_at);
   return t.rows ? count(Math.round((t.rows * 1000) / elapsed)) + " 条/s" : "—";
 }
+
+export interface PerformanceSample {
+  cpu: number | null;
+  memory: number;
+  memory_total: number;
+  service_cpu: number | null;
+  rss: number;
+  processes: number;
+  rx: number | null;
+  tx: number | null;
+  reads: number | null;
+  writes: number | null;
+}

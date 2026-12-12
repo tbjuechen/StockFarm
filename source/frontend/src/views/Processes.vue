@@ -1,11 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import PerformanceStrip from "../components/PerformanceStrip.vue";
 import DailyProgress from "../components/DailyProgress.vue";
 import DailyBackfill from "../components/DailyBackfill.vue";
 import SyncMetadata from "../components/SyncMetadata.vue";
 import ProcessLogs from "../components/ProcessLogs.vue";
 import DownloadProgress from "../components/DownloadProgress.vue";
-import { states, count, request, type Run } from "../api/processes";
+import {
+  states,
+  count,
+  request,
+  type PerformanceSample,
+  type Run,
+} from "../api/processes";
+const sample = ref<PerformanceSample | null>();
 const runs = ref<Run[]>([]);
 const expanded = ref(new Set<string>());
 const logRun = ref<Run>();
@@ -68,11 +76,13 @@ async function refresh() {
       total: number;
       active: number;
       items: Run[];
+      performance: PerformanceSample | null;
     }>(
-      `processes/history?scope=${scope}&limit=${limit}&offset=${offset.value}`,
+      `processes/history?performance=true&scope=${scope}&limit=${limit}&offset=${offset.value}`,
     );
     const data = result.items;
     if (seq !== sequence) return;
+    sample.value = result.performance;
     total.value = result.total;
     active.value = result.active;
     if (!data.length && offset.value) {
@@ -145,6 +155,7 @@ onUnmounted(() => {
         </button>
       </div>
     </div>
+    <PerformanceStrip :sample="online ? sample : null" />
     <p v-if="error" role="alert">{{ error }}</p>
     <section>
       <nav>
