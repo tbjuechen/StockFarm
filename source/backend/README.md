@@ -33,9 +33,16 @@ curl http://127.0.0.1:8000/api/metadata/status
 # 手动提交任务，返回 202。已有任务排队或下载时返回 409
 curl -X POST http://127.0.0.1:8000/api/metadata/refresh
 
+# 仅同步日历和证券资料
+curl -X POST http://127.0.0.1:8000/api/metadata/refresh \
+  -H 'Content-Type: application/json' \
+  -d '{"datasets":["trading_calendar","instruments"]}'
+
 # 查询在市证券，可用 include_delisted=true 包含退市记录
 curl 'http://127.0.0.1:8000/api/metadata/instruments?limit=10&offset=0'
 ```
+
+手动同步弹窗默认全选。可选 `trading_calendar`（交易日历）、`instruments`（证券资料）、`instrument_status`（交易状态）和 `industries`（行业分类）。无请求体时同步全部，空选会被拒绝。行业和交易状态需要本地证券资料，交易状态还需要覆盖当天的日历。缺少依赖时接口返回 422，提示需要一并勾选的项目。自动调度仍同步全部，单项更新不会推迟下一次全量刷新。
 
 状态中的 `snapshot` 为 null 表示还没有成功版本。`running` 表示任务已排队或正在执行，`error` 保存本次进程最近的失败信息。失败后若仍有快照，请核对其 `trade_date` 和 `synced_at`（Unix 毫秒）。`counts.trading_calendar` 按沪深两地分别计数，`counts.industries` 为有行业信息的证券数。
 
@@ -47,15 +54,16 @@ curl 'http://127.0.0.1:8000/api/metadata/instruments?limit=10&offset=0'
 
 | 请求 | 行为 |
 | --- | --- |
-| `GET /api/processes` | 返回当前服务会话中的运行记录，最近启动的排在前面 |
-| `GET /api/processes/{id}` | 返回状态、阶段、耗时相关时间戳和最多 500 条日志 |
+| `GET /api/processes` | 返回最近 100 条记录，包含历史任务 |
+| `GET /api/processes/history?scope=all&limit=20&offset=0` | 分页查询，scope 支持 all、active、finished |
+| `GET /api/processes/{id}` | 返回状态、阶段、耗时相关时间戳和完整日志 |
 | `POST /api/processes/{id}/cancel` | 202 已接收，继续查询直至已取消。409 表示已结束或进入提交阶段。404 表示记录不存在 |
 
 列表和详情的 `transfers` 按阶段编号记录累计原始条数、页数、最新日期或证券代码、开始时间、最近收页时间及完成时间。每页最多 500 条。原始记录包含尚未筛选的指数、基金等，接收条数与最终入库的股票数量可能不同。
 
 交易日历根据请求起止日期计算总量，收到两页后按平均速率估计本阶段剩余时间。证券资料、交易状态和行业分类在下载完之前总量未知（`total=null`）。各阶段平均速率包含网络等待时间。连续 10 秒未收到新页时，页面高亮等待时长，停止显示预计剩余时间。取消后保留已接收的页数与条数，未提交的数据不会进入业务表。
 
-前端每秒轮询，刷新页面可恢复当前会话的记录。记录仅保存在后端内存中，保留运行中任务和约 100 条近期记录，重启后清空。请使用单个 API worker，仅绑定本机。
+前端每秒查询进程列表。每次自动或手动任务的选项、进度、结果和日志写入 system.db，重启后仍可分页查询。历史记录不自动清理。未完成任务在启动时按运行 ID 核对提交结果。请使用单个 API worker，仅绑定本机。
 
 取消会直接停止正在下载或写库的子进程，等待退出后才显示已取消。取消不会触发失败重试，仍可手动重新下载，自动模式下会在下一个调度时间重新检查。进入提交阶段后无法取消。若提交期间异常退出，界面显示待核对，请检查元数据版本。
 
@@ -76,10 +84,10 @@ curl 'http://127.0.0.1:8000/api/metadata/instruments?limit=10&offset=0'
 | --- | --- |
 | `metadata.db` | 证券资料、代码映射、交易日历、交易状态、数据源及同步版本 |
 | `daily.db` | 不复权日 K 线 |
-| `system.db` | 同步任务、检查点、缺口与错误 |
+| `system.db` | 进程历史与日志、同步任务、检查点、缺口与错误 |
 | `user.db` | 自选分组与自选股 |
 
-查看 [v1 建表脚本](stockfarm/storage/migrations/001)。如需单独初始化数据库，可运行 `uv run --locked python -m stockfarm.storage`。
+查看 [数据库迁移](stockfarm/storage/migrations)。如需单独初始化数据库，可运行 `uv run --locked python -m stockfarm.storage`。
 
 ## 一期计划 · 0.1
 
@@ -87,7 +95,7 @@ curl 'http://127.0.0.1:8000/api/metadata/instruments?limit=10&offset=0'
 
 | 阶段 | 状态 | 验收条件 |
 | --- | --- | --- |
-| 01 · 启动与存储 | 已完成 | 空目录自动创建 4 库 13 表。重启保留数据，异常版本阻止启动，健康检查可访问。 |
+| 01 · 启动与存储 | 已完成 | 空目录自动创建 4 库 15 表。重启保留数据，异常版本阻止启动，健康检查可访问。 |
 | 02 · 元数据 M1–M2 | 已完成（沪深） | 首次同步交易日历、证券和交易状态。重启可用本地有效版本，手动或定时刷新失败时保留旧数据。 |
 | 03 · 全市场行情 Q3–Q4 | 下一步 | 按动态证券列表分批请求腾讯。5,500 只按每批 500 只分为 11 批。源时间倒退、超时或缺行时保留有效值并标记异常。 |
 | 04 · 秒级池与看板 Q1–Q2 | 待开发 | 合并页面、自选、涨跌榜订阅，按证券去重、按来源撤销。API 返回快照、行情时间和采集状态。 |

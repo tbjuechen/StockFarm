@@ -23,11 +23,13 @@ flowchart LR
 
 FastAPI 在建库后启动单个调度任务。每次刷新以独立子进程运行 BaoStock SDK，隔离全局登录会话和阻塞 I/O。下载超过 10 分钟或 API 退出时终止子进程。启动、定时与手动请求在同一 API 进程内去重。具体用法见[后端 README](../source/backend/README.md)。
 
-通过 [BaoStock 接口](https://github.com/zxygithub/baostock/blob/master/docs/pythonAPI.md) 下载交易日历、证券资料、最近交易状态和行业分类。只接收股票类型的沪市 6 开头和深市 0、3 开头证券，保留退市记录。两地共用供应商交易日历。一次刷新完整下载上述数据，行业只保留最新值，不能代表历史行业归属。
+通过 [BaoStock 接口](https://github.com/zxygithub/baostock/blob/master/docs/pythonAPI.md) 下载交易日历、证券资料、最近交易状态和行业分类。只接收股票类型的沪市 6 开头和深市 0、3 开头证券，保留退市记录。两地共用供应商交易日历。自动刷新下载全部数据，手动刷新支持按数据集选择并复用已有依赖，行业只保留最新值，不能代表历史行业归属。
 
 刷新前校验分页、日历连续性、两市覆盖和状态标记。交易状态覆盖率不足在市股票的 95%、任一数据集记录数比前次下降超过 10% 或交易日期倒退时拒绝发布。校验通过后在同一事务更新基础表与版本记录，按标准代码保留证券 ID。版本记录保存同步摘要，不保存可回放的完整历史快照。
 
 ## 数据进程管理
+
+每次运行在 system.db 保存任务摘要和逐条日志。任务记录与业务写入分开提交，取消或回滚时保留运行历史。metadata_versions.run_id 与本次元数据变更一起提交，重启时可核对提交是否成功。
 
 调度器决定任务何时运行，管理器负责创建、监控和回收子进程。工作进程通过标准输出上报阶段和日志，标准输入接收提交许可。首个接入对象为元数据同步。后续接入其他数据任务时应明确每次执行的事务范围。
 
@@ -78,7 +80,7 @@ sequenceDiagram
 | --- | --- | --- |
 | metadata.db | instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
 | daily.db | bars_1d | 不复权日线按证券和交易日唯一 |
-| system.db | sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
+| system.db | process_runs、process_logs、sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
 | user.db | watchlist_groups、watchlist_items | 同一组内证券唯一 |
 
 价格按元放大 10,000 倍存整数，成交量用股，成交额用分。交易日期使用上海时区 YYYYMMDD，时间戳使用 Unix 毫秒。分钟线、复权因子和按日归档的秒级快照后续扩展。
@@ -87,7 +89,7 @@ sequenceDiagram
 
 FastAPI 在 lifespan 启动阶段通过工作线程调用 `stockfarm.storage.backends.sqlite.initialize_databases()`，完成后开始接收请求。初始化仅处理上表中的四个文件，不下载数据或导入其他数据库。所有连接通过 `connection(path)` 开启外键检查、5 秒锁等待和 NORMAL 同步模式。初始化时启用 WAL。跨库证券 ID 的一致性由写入服务检查。
 
-每个文件独立使用 `PRAGMA user_version` 记录版本。首次建表执行 [001 迁移](../source/backend/stockfarm/storage/migrations/001)。新增版本时保留旧脚本，按序增加迁移目录，每个库各提供一份同名 SQL 文件，无变更时可留空。更新版本常量和预期表集合。SQL 每条语句以分号结束并换行，事务由初始化模块管理。
+每个文件独立使用 `PRAGMA user_version` 记录版本。首次建表依次执行[所有迁移](../source/backend/stockfarm/storage/migrations)。新增版本时保留旧脚本，按序增加迁移目录，每个库各提供一份同名 SQL 文件，无变更时可留空。更新版本常量和预期表集合。SQL 每条语句以分号结束并换行，事务由初始化模块管理。
 
 单库迁移在写锁内执行，失败时回滚该库。已完成的其他库保留版本，修复后可重新执行。遇到无版本的非空库、超出支持范围的版本或缺失预期表时停止并报告错误，不自动删除数据。
 
