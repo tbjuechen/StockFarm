@@ -20,3 +20,17 @@ fix(quotes): retain the last valid price on partial responses
 Tencent may omit a symbol from a batch. Keep its previous timestamp
 and mark the quote as stale so the dashboard can show the gap.
 ```
+
+## 提交前验证
+
+按改动范围执行以下检查，命令从仓库根目录运行。首次安装依赖见[快速开始](README.md#快速开始)。
+
+```sh
+uv run --locked --directory source/backend pytest -q
+uv run --locked --directory source/backend ruff check stockfarm tests
+uv run --locked --directory source/backend ruff format --check stockfarm tests
+npm run build --prefix source/frontend
+git diff --check
+```
+
+前端构建包含类型检查。涉及图表、进程或布局的改动，请按[页面验证清单](source/frontend/README.md#验证)记录浏览器测试结果。使用编码助手时，仓库级协作约定见 [AGENTS.md](AGENTS.md)。
