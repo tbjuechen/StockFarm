@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { states, request, type Run, type Detail } from "../api/processes";
+import DownloadProgress from "../components/DownloadProgress.vue";
+import {
+  states,
+  count,
+  request,
+  type Run,
+  type Detail,
+} from "../api/processes";
 const runs = ref<Run[]>([]),
   selected = ref(""),
   detail = ref<Detail>();
@@ -16,6 +23,9 @@ const visible = computed(() =>
     : runs.value.filter((r) =>
         filter.value === "进行中" ? !r.finished_at : !!r.finished_at,
       ),
+);
+const focus = computed(
+  () => visible.value.find((r) => r.id === selected.value) ?? visible.value[0],
 );
 const time = (ms: number) =>
   new Date(ms).toLocaleTimeString("zh-CN", {
@@ -136,8 +146,7 @@ onUnmounted(() => {
           :class="{ chosen: filter === f }"
           @click="filter = f"
         >
-          {{ f }}</button
-        ><small>每秒刷新</small>
+          {{ f }}</button><small>每秒刷新</small>
       </nav>
       <div class="scroll">
         <table>
@@ -145,7 +154,7 @@ onUnmounted(() => {
             <tr>
               <th>进程 / PID</th>
               <th>状态</th>
-              <th>阶段进度</th>
+              <th>当前阶段 / 下载进度</th>
               <th>启动时间</th>
               <th>耗时</th>
               <th>操作</th>
@@ -170,9 +179,21 @@ onUnmounted(() => {
               <td>
                 <div class="meter">
                   {{ r.stages[r.step] ?? "完成" }}
-                  <span>{{ r.step }} / {{ r.stages.length }}</span>
+                  <span v-if="r.transfers[r.step]"
+                    >{{ count(r.transfers[r.step].rows) }} 条 ·
+                    {{ r.transfers[r.step].pages }} 页</span
+                  >
+                  <span v-else>{{ r.step }} / {{ r.stages.length }}</span>
                 </div>
-                <progress :value="r.step" :max="r.stages.length" />
+                <progress
+                  v-if="r.transfers[r.step]?.total"
+                  :value="r.transfers[r.step].rows"
+                  :max="r.transfers[r.step].total ?? 1"
+                />
+                <div v-else-if="r.transfers[r.step]" class="muted">
+                  {{ r.transfers[r.step].cursor ?? "等待首批数据" }}
+                </div>
+                <progress v-else :value="r.step" :max="r.stages.length" />
               </td>
               <td :title="new Date(r.started_at).toLocaleString()">
                 {{ time(r.started_at) }}
@@ -180,8 +201,7 @@ onUnmounted(() => {
               <td>{{ elapsed(r) }}</td>
               <td>
                 <button @click.stop="select(r.id)">
-                  {{ r.id === selected ? "收起" : "日志" }}</button
-                ><button
+                  {{ r.id === selected ? "收起" : "日志" }}</button><button
                   class="stop"
                   v-if="['running', 'starting'].includes(r.state)"
                   :disabled="busy || !online"
@@ -214,7 +234,12 @@ onUnmounted(() => {
         </p>
       </div>
     </section>
-    <section v-if="detail" class="logs">
+    <DownloadProgress
+      v-if="focus?.transfers && focus.step > 0"
+      :run="focus"
+      :clock="clock"
+    />
+    <section v-if="detail && focus?.id === detail.id" class="logs">
       <nav>
         <b>进程日志</b>　{{ detail.name }} · {{ detail.id.slice(0, 8)
         }}<small>{{ detail.logs.length }} 条记录</small>
@@ -224,8 +249,9 @@ onUnmounted(() => {
           v-for="(log, i) in [...detail.logs].reverse()"
           :key="detail.logs.length - i"
         >
-          <time>{{ time(log.time) }}</time
-          ><span :class="log.level">{{ log.level.toUpperCase() }}</span
+          <time>{{ time(log.time) }}</time><span :class="log.level">{{
+            log.level.toUpperCase()
+          }}</span
           ><code>{{ log.message }}</code>
         </div>
       </div>

@@ -15,6 +15,7 @@ export interface Run {
   pid: number | null;
   state: keyof typeof states;
   step: number;
+  transfers: Record<number, Transfer>;
   stages: string[];
   last: string;
   started_at: number;
@@ -31,4 +32,19 @@ export async function request<T>(url: string, method = "GET"): Promise<T> {
   const data = await response.json();
   if (!response.ok) throw Error(data.detail || "请求失败");
   return data;
+}
+
+export interface Transfer {
+  rows: number;
+  pages: number;
+  total: number | null;
+  cursor?: string;
+  started_at: number;
+  received_at?: number;
+  finished_at?: number;
+}
+export const count = (n: number) => n.toLocaleString("zh-CN");
+export function rate(t: Transfer, now: number) {
+  const elapsed = Math.max(1, (t.finished_at ?? now) - t.started_at);
+  return t.rows ? count(Math.round((t.rows * 1000) / elapsed)) + " 条/s" : "—";
 }
