@@ -1,7 +1,11 @@
+import sqlite3
+
 import pytest
 
 from stockfarm.providers.baostock.metadata import read_rows
 from stockfarm.services.metadata.snapshot import normalize
+from stockfarm.storage.backends.sqlite import connection, initialize_databases
+from stockfarm.storage.repositories.instruments.metadata import current, publish
 
 
 def sample():
@@ -51,3 +55,44 @@ def test_page_failure():
 
     with pytest.raises(RuntimeError, match="session expired"):
         read_rows(Interrupted(), "code")
+
+
+def test_repeat_and_protect_version(tmp_path):
+    path = initialize_databases(tmp_path)[0]
+    snapshot = normalize(*sample())
+    publish(path, snapshot)
+    publish(path, snapshot)
+    assert current(path)["version"] == 2
+    with connection(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM instruments").fetchone() == (3,)
+        assert db.execute("SELECT COUNT(*) FROM instrument_status").fetchone() == (2,)
+        assert db.execute("SELECT COUNT(*) FROM instrument_mappings").fetchone() == (6,)
+        assert db.execute(
+            "SELECT id FROM instruments WHERE symbol='600000.SH'"
+        ).fetchone() == (1,)
+    snapshot.trading.pop("sz.000001")
+    with pytest.raises(ValueError, match="Abnormal drop"):
+        publish(path, snapshot)
+    assert current(path)["version"] == 2
+
+
+def test_database_failure_is_atomic(tmp_path):
+    path = initialize_databases(tmp_path)[0]
+    snapshot = normalize(*sample())
+    publish(path, snapshot)
+    snapshot.trading["sh.600000"] = 3
+    snapshot.instruments["sh.600000"] = (
+        *snapshot.instruments["sh.600000"][:3],
+        "改名",
+        "银行",
+        20000101,
+        None,
+        "LISTED",
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        publish(path, snapshot)
+    with connection(path) as db:
+        assert db.execute(
+            "SELECT name FROM instruments WHERE symbol='600000.SH'"
+        ).fetchone() == ("甲",)
+    assert current(path)["version"] == 1
