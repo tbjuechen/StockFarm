@@ -1,5 +1,6 @@
 """Publish a complete metadata snapshot in one SQLite transaction."""
 
+import sqlite3
 from time import time_ns
 
 from stockfarm.services.metadata.snapshot import Snapshot
@@ -106,3 +107,22 @@ def publish(path, snapshot: Snapshot):
                 for key, count in counts.items()
             ),
         )
+
+
+def list_instruments(path, limit, offset, include_delisted):
+    with connection(path) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute(
+            """
+            SELECT i.id, i.symbol, i.name, i.industry, i.list_date, i.delist_date,
+                   i.status, s.trade_date, s.is_trading
+            FROM instruments i LEFT JOIN instrument_status s ON s.instrument_id=i.id
+                AND s.trade_date=(SELECT effective_date FROM metadata_versions
+                    WHERE source='baostock' AND dataset='instrument_status'
+                    ORDER BY version DESC LIMIT 1)
+            WHERE i.asset_type='STOCK' AND (? OR i.status='LISTED')
+            ORDER BY i.symbol LIMIT ? OFFSET ?
+        """,
+            (include_delisted, limit, offset),
+        )
+        return [dict(row) for row in rows]

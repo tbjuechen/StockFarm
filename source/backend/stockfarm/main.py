@@ -1,21 +1,31 @@
 """StockFarm API entry point."""
 
-from asyncio import to_thread
-from contextlib import asynccontextmanager
+from asyncio import CancelledError, create_task, to_thread
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
+from .api.metadata import router
 from .storage.backends.sqlite import initialize_databases
+from .workers.metadata.scheduler import MetadataScheduler
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Wait for every database before accepting requests or starting collectors.
     await to_thread(initialize_databases)
-    yield
+    app.state.metadata = MetadataScheduler()
+    worker = create_task(app.state.metadata.run())
+    try:
+        yield
+    finally:
+        worker.cancel()
+        with suppress(CancelledError):
+            await worker
 
 
 app = FastAPI(title="StockFarm", version="0.1.0", lifespan=lifespan)
+app.include_router(router)
 
 
 @app.get("/api/health")
