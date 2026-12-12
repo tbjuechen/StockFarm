@@ -8,6 +8,7 @@ interface Day {
   prev_trade_date: number | null;
   next_trade_date: number | null;
   known_status: number;
+  unknown_status: number;
   expected: number | null;
   received: number | null;
 }
@@ -64,6 +65,12 @@ function label(day?: Day) {
   if (!day.is_open) return "休市";
   if (!coverage.value) return "开市";
   if (day.expected === null) return "待补";
+  if (day.unknown_status)
+    return (
+      Math.floor(
+        (100 * (day.received ?? 0)) / (day.expected + day.unknown_status),
+      ) + "%"
+    );
   if (!day.expected) return "无需补";
   if (day.received === day.expected) return "齐全";
   return day.received
@@ -201,7 +208,8 @@ watch([start, exchange], load, { immediate: true });
                   missing:
                     coverage &&
                     c.day?.is_open &&
-                    (c.day.expected === null ||
+                    (c.day.unknown_status > 0 ||
+                      c.day.expected === null ||
                       c.day.received !== c.day.expected),
                 }"
                 >{{ label(c.day) }}</span
@@ -239,7 +247,11 @@ watch([start, exchange], load, { immediate: true });
               已确认 {{ count(active.received ?? 0) }} /
               {{ count(active.expected) }} 只 · 待补
               {{ count(active.expected - (active.received ?? 0)) }} 只 · 停牌
-              {{ count(active.known_status - active.expected) }} 只
+              {{ count(active.known_status - active.expected) }} 只<template
+                v-if="active.unknown_status"
+              >
+                · 状态待补 {{ count(active.unknown_status) }} 只</template
+              >
             </div>
           </div>
         </div>

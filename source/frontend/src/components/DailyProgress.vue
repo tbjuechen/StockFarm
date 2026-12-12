@@ -7,6 +7,16 @@ const dl = computed(() => props.run.transfers[1]);
 const stockUnit = computed(() =>
   dl.value && dl.value.unit !== "stock" ? "批" : "只",
 );
+const batched = computed(() => !!dl.value?.batch_size);
+const written = computed(() => (batched.value ? dl.value : saved.value));
+const writeRate = computed(() => {
+  const t = dl.value;
+  return t?.write_ms
+    ? count(
+        Math.round((((t.bars ?? 0) + (t.suspended ?? 0)) * 1000) / t.write_ms),
+      )
+    : "—";
+});
 const saved = computed(() => props.run.transfers[stock.value ? 2 : 1]);
 const live = computed(() => props.run.state === "running");
 const qps = computed(() => {
@@ -25,7 +35,21 @@ const tracks = computed(() => [
     t: dl.value,
     unit: stock.value ? stockUnit.value : "天",
   },
-  ...(stock.value ? [{ name: "逐日入库", t: saved.value, unit: "天" }] : []),
+  ...(batched.value && dl.value
+    ? [
+        {
+          name: "本次入库",
+          t: {
+            ...dl.value,
+            pages: dl.value.committed ?? 0,
+            total: (dl.value.total ?? 0) - (dl.value.reused ?? 0),
+          },
+          unit: "只",
+        },
+      ]
+    : stock.value
+      ? [{ name: "逐日入库", t: saved.value, unit: "天" }]
+      : []),
 ]);
 function percent(t?: Transfer) {
   if (!t) return "—";
@@ -87,13 +111,19 @@ const estimate = computed(() => {
           <span>平均 QPS</span><b>{{ qps }}</b>
         </div>
         <div>
-          <span>已提交交易日</span><b>{{ count(saved?.rows ?? 0) }}</b>
+          <template v-if="batched"
+            ><span>写入速度（条/秒）</span><b>{{ writeRate }}</b></template
+          >
+          <template v-else
+            ><span>已提交交易日</span
+            ><b>{{ count(saved?.rows ?? 0) }}</b></template
+          >
         </div>
         <div>
-          <span>日 K 条数</span><b>{{ count(saved?.bars ?? 0) }}</b>
+          <span>日 K 条数</span><b>{{ count(written?.bars ?? 0) }}</b>
         </div>
         <div>
-          <span>停牌记录</span><b>{{ count(saved?.suspended ?? 0) }}</b>
+          <span>停牌记录</span><b>{{ count(written?.suspended ?? 0) }}</b>
         </div>
         <div :class="{ error: dl?.failed || saved?.failed }">
           <span>失败{{ stock ? "（" + stockUnit + " / 天）" : "天数" }}</span
@@ -105,6 +135,10 @@ const estimate = computed(() => {
       </div>
     </div>
     <footer>
+      <span v-if="batched"
+        >每批 {{ dl?.batch_size }} 只 · 写入
+        {{ ((dl?.write_ms ?? 0) / 1000).toFixed(2) }} 秒</span
+      >
       <span v-if="dl?.range">{{ dl.range }}</span>
       <span v-if="stock && dl?.records">已接收 {{ count(dl.records) }} 条</span
       ><span v-if="dl?.reused"

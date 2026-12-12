@@ -59,6 +59,8 @@ export interface Transfer {
   reused?: number;
   range?: string;
   records?: number;
+  committed?: number;
+  batch_size?: number;
   bars?: number;
   suspended?: number;
   failed?: number;
