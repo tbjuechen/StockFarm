@@ -49,14 +49,22 @@ class History:
             db,
         ):
             pending = db.execute(
-                "SELECT summary FROM process_runs WHERE finished_at IS NULL"
+                "SELECT id, summary FROM process_runs WHERE finished_at IS NULL"
             ).fetchall()
-            for (raw,) in pending:
+            confirmed = set()
+            for start in range(0, len(pending), 256):
+                ids = [key for key, _ in pending[start : start + 256]]
+                placeholders = ", ".join("?" for _ in ids)
+                confirmed.update(
+                    key
+                    for (key,) in meta.execute(
+                        f"SELECT DISTINCT run_id FROM metadata_versions WHERE run_id IN ({placeholders})",
+                        ids,
+                    )
+                )
+            for key, raw in pending:
                 run = json.loads(raw)
-                committed = meta.execute(
-                    "SELECT last_sync_at FROM metadata_versions WHERE run_id = ? LIMIT 1",
-                    (run["id"],),
-                ).fetchone()
+                committed = key in confirmed
                 state = "failed"
                 message = "上次服务异常退出，任务中断"
                 if committed:

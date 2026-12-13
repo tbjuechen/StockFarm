@@ -113,3 +113,34 @@ def test_restart_history_and_recovery(tmp_path, monkeypatch):
             client.get("/api/processes/history?offset=1").json()["items"][0]["id"]
             == run["id"]
         )
+
+
+def test_recovery_checks_commits_in_batches(tmp_path):
+    from stockfarm.services.processes.manager import Run
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.backends.sqlite.activity import counts
+    from stockfarm.storage.repositories.processes import History, append
+
+    initialize_databases(tmp_path)
+    history = History(tmp_path / "system.db")
+    runs = [Run("test", "手动", ["提交"]) for _ in range(257)]
+    with connection(history.path) as db, db:
+        for run in runs:
+            run.state = "committing"
+            append(db, run.summary(), [])
+    with connection(tmp_path / "metadata.db") as db, db:
+        db.execute("INSERT INTO data_sources(code, name) VALUES ('test', 'test')")
+        db.execute(
+            """
+            INSERT INTO metadata_versions
+                (dataset, source, version, record_count, effective_date, last_sync_at, run_id)
+            VALUES ('instruments', 'test', 1, 1, 20261211, 1, ?)
+        """,
+            (runs[-1].id,),
+        )
+    before, _ = counts()
+    history.recover()
+    after, _ = counts()
+    assert after - before == 3
+    assert history.detail(runs[-1].id)["state"] == "succeeded"
+    assert history.detail(runs[0].id)["state"] == "unknown"
