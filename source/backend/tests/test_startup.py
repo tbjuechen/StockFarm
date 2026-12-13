@@ -40,3 +40,21 @@ def test_incompatible_database_stops_startup(tmp_path, monkeypatch):
         TestClient(app),
     ):
         pytest.fail("Startup succeeded with an incompatible schema")
+
+
+def test_repeat_index_registration_preserves_sequence(tmp_path):
+    from stockfarm.storage.backends.sqlite import connection, initialize_databases
+    from stockfarm.storage.repositories.bars.daily import ensure_index
+
+    initialize_databases(tmp_path)
+
+    def sequence():
+        with connection(tmp_path / "metadata.db") as db:
+            return db.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name='instruments'"
+            ).fetchone()
+
+    ensure_index(tmp_path)
+    first = sequence()
+    ensure_index(tmp_path)
+    assert first is not None and sequence() == first

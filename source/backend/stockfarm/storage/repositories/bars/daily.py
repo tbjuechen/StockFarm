@@ -20,9 +20,9 @@ def ensure_index(root):
         db.execute(
             """INSERT INTO instruments
             (symbol,code,exchange,name,asset_type,list_date,status,updated_at)
-            VALUES (?, '000001','SH','上证指数','INDEX',19901219,'LISTED',?)
-            ON CONFLICT(symbol) DO NOTHING""",
-            (INDEX_SYMBOL, time_ns() // 1_000_000),
+            SELECT ?, '000001', 'SH', '上证指数', 'INDEX', 19901219, 'LISTED', ?
+            WHERE NOT EXISTS (SELECT 1 FROM instruments WHERE symbol = ?)""",
+            (INDEX_SYMBOL, time_ns() // 1_000_000, INDEX_SYMBOL),
         )
 
 
