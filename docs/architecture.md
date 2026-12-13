@@ -90,6 +90,14 @@ sequenceDiagram
 
 ## 回补与持久化
 
+组合任务按元数据、量价、Qlib 顺序执行。每一步独立提交，元数据子步骤使用独立的运行标识，避免重启时将组合任务误判为完成。每日增量只请求最近一个开放交易日的 BaoStock 数据。登录、分页、重试和其他来源的请求单独计算。
+
+Qlib 使用版本目录中的配套文件。行情包只读取交易日历和因子，不将归一化价格作为人民币报价。估值包验证日历摘要和文件校验和。每个二进制序列首个 float32 表示日历偏移。增量按前后版本、日历和序列摘要核对，两个包在同一个可重建的 `qlib/cache.sqlite` 事务中发布。该缓存独立于业务库，缓存成功不代表指标入库成功。
+
+迁移 006 在 `daily.db` 增加两张表。`qlib_daily` 按证券和交易日保存因子、换手率、自由流通换手率、量比、PE、PE TTM、PB、PS、PS TTM、股息率、滚动股息率、三种股本和两种市值。百分比转小数，万股转股，万元转元，非有限值视为缺失。`qlib_imports` 记录每只股票最近扫描区间和版本，与指标每 10 只股票一起申请提交，尾批也提交。扫描区间不能证明各字段齐全，不推进日 K 双检查点。
+
+图表查询优先使用 BaoStock 的非空指标。BaoStock 复权覆盖不全时，只有所有本地 K 线都匹配同一基线的正因子才可启用 Qlib 复权。以本地首根和末根 K 线分别作为后复权、前复权基准。比值来自 float32 序列，仅用于展示，不写入 BaoStock 除权事件表。两种来源不拼接。停牌、退市和 ST 状态不从指标缺口推断。
+
 日 K 回补与元数据任务共用一个调度入口。通达信整包任务先缓存压缩文件，再按证券读取日线文件，无需解压到磁盘。导入限定在本地上市区间和未完成的交易日内，按批申请提交许可。量价行记录 `source='tdx'` 和 `factors_checked=0`，不生成停牌、状态、因子或全市场检查点。BaoStock 后续可用完整数据覆盖量价行，若确认停牌则移除对应量价行。
 
 BaoStock 回补进程按交易日或按股票分配任务，每个下载进程使用独立的 BaoStock 会话；单次拉取超时或断线时在 worker 内重连并退避重试，重试耗尽后记为失败并继续完成其余标的（连续失败达到阈值时熔断中止），受影响交易日不标记完成以便增量补齐。在途任务数量最多为下载进程数。按日期下载时每份结果对应全市场一天，按股票下载时每份结果对应单股在所选日期范围内的完整查询区间。协调进程单独负责写入。按股票模式将每 10 只通过校验的股票作为一个事务，正常结束时提交尾批。已提交行情可立即查询。按股票增量恢复时，在未核对完成的日期内逐股检查有效行情和交易状态，跳过已完整的股票。取消时在 POSIX 系统上终止整个进程组。
@@ -109,7 +117,7 @@ BaoStock 回补进程按交易日或按股票分配任务，每个下载进程�
 | 文件 | 已初始化的表 | 关键约束 |
 | --- | --- | --- |
 | metadata.db | status_imports、instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
-| daily.db | bars_1d、daily_suspensions、adjustment_factors、daily_imports | 不复权日线按证券和交易日唯一 |
+| daily.db | bars_1d、daily_suspensions、adjustment_factors、daily_imports、qlib_daily、qlib_imports | 不复权日线按证券和交易日唯一 |
 | system.db | process_runs、process_logs、sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
 | user.db | watchlist_groups、watchlist_items | 同一组内证券唯一 |
 
@@ -117,7 +125,7 @@ BaoStock 回补进程按交易日或按股票分配任务，每个下载进程�
 
 ## SQLite 初始化与升级
 
-FastAPI 在 lifespan 启动阶段通过工作线程调用 `stockfarm.storage.backends.sqlite.initialize_databases()`，完成后开始接收请求。初始化仅处理上表中的四个文件，不下载数据或导入其他数据库。所有连接通过 `connection(path)` 开启外键检查、5 秒锁等待和 NORMAL 同步模式。初始化时启用 WAL。跨库证券 ID 的一致性由写入服务检查。
+FastAPI 在 lifespan 启动阶段通过工作线程调用 `stockfarm.storage.backends.sqlite.initialize_databases()`，完成后开始接收请求。初始化仅处理上表中的四个文件，不下载数据或导入其他数据库。四个业务库通过 `connection(path)` 开启外键检查、5 秒锁等待和 NORMAL 同步模式。初始化时启用 WAL。跨库证券 ID 的一致性由写入服务检查。
 
 每个文件独立使用 `PRAGMA user_version` 记录版本。首次建表依次执行[所有迁移](../source/backend/stockfarm/storage/migrations)。新增版本时保留旧脚本，按序增加迁移目录，每个库各提供一份同名 SQL 文件，无变更时可留空。更新版本常量和预期表集合。SQL 每条语句以分号结束并换行，事务由初始化模块管理。
 

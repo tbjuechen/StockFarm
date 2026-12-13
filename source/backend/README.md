@@ -52,6 +52,16 @@ curl 'http://127.0.0.1:8000/api/metadata/instruments?limit=10&offset=0'
 
 先同步交易日历和证券资料。打开[日 K 回补](http://localhost:5173/#/daily)，首次默认选择通达信整包和全部历史，后续记住提交过的数据源与区间。上海时间 18:00 后可选当天，实际发布以供应商返回为准。
 
+### 组合任务与 Qlib
+
+- `POST /api/daily/pipeline/bootstrap` 按需同步元数据、增量导入通达信历史量价、同步 Qlib。
+- `POST /api/daily/pipeline/update` 按需同步元数据、用单个 BaoStock Worker 核对上海时间 18 点截止规则下最近一个交易日、同步 Qlib。已完成的交易日直接跳过。两个入口均为手动操作，返回 202 与任务 ID，已有数据任务时返回 409。
+- 单独回补在 `POST /api/daily/plan` 和 `POST /api/daily/backfill` 使用 `source: "qlib"`、`start`、`end` 和 `mode`。计划数表示待扫描的交易日，文件与股票匹配、复用数在执行时确定。全量模式重新校验全包并替换选定范围内匹配股票的 Qlib 记录。
+
+默认从 [investment_data Releases](https://github.com/xu-duqing/investment_data/releases) 读取最新日期版本。也可设置 `STOCKFARM_QLIB_DIR` 指向以 `YYYY-MM-DD` 命名的本地版本目录，内含同版本的 `qlib_bin.tar.gz` 和 `daily_basic_qlib_features.tar.gz`。已有匹配基线时可提供 `qlib_bin_delta.tar.gz` 和 `daily_basic_qlib_features_delta.tar.gz`。离线目录缺少所需文件时任务失败，不联网补包。元数据和通达信使用各自的来源配置。
+
+初次同步下载全包。之后相同版本复用缓存，升级时尝试应用最新版本的配套增量。增量缺失、跨版本或校验失败时回退到配套全包，可能重新下载并扫描全部历史。压缩包与二进制缓存保存在数据目录的 `qlib/` 下，不自动清理。请按数据提供方的使用条件获取和使用文件。
+
 ### 通达信整包
 
 向 `POST /api/daily/plan` 和 `POST /api/daily/backfill` 传入 `source: "tdx"`、`start`、`end` 和 `mode`。单进程从[通达信个人行情数据](https://www.tdx.com.cn/article/vipdata.html)下载整个 ZIP，按所选日期导入本地已知沪深 A 股。请遵守数据提供方的使用条件。也可以在启动后端前设置 `STOCKFARM_TDX_ZIP` 指向已有 ZIP 的绝对路径，直接离线导入。
@@ -98,7 +108,7 @@ curl -X POST http://127.0.0.1:8000/api/daily/plan \
 
 - 个股看板的“刷新”读取本地行情。“同步该股”调用 `POST /api/daily/sync/{symbol}`，按本地交易日历和上市区间下载这一只股票的全部不复权日 K 与因子。任务由进程管理托管，返回 202 和运行 ID。成功后自动更新看板，不会将单股结果标记为全市场已完成。
 - `GET /api/daily/search?q=600006` 按名称、代码或市场前缀查询，最多返回 12 个候选。
-- `GET /api/daily/bars/600006.SH` 返回证券信息、按交易日期升序排列的已确认日 K、除权事件 `factors` 和复权可用标记 `adjustment_ready`。价格和成交额单位为元，成交量单位为股，换手率为小数。证券不存在返回 404，尚未回补返回空数组。
+- `GET /api/daily/bars/600006.SH` 返回证券信息、按交易日期升序排列的已确认日 K、除权事件 `factors` 和复权可用标记 `adjustment_ready`。`factor_source` 为 `baostock`、`qlib` 或空。价格、成交额、总市值和流通市值单位为元，成交量单位为股，换手率为小数。证券不存在返回 404，尚未回补返回空数组。
 - [个股看板](http://localhost:5173/#/stock)默认打开上证指数（`000001.SH`）。表头优先显示腾讯报价与行情时间，缺少有效快照时回退到本地日 K，切换图表周期不改变表头。周线按周一至周日聚合，月线及年线按自然月和自然年聚合，横轴使用该周期最后一根可用日线的日期。均线仅在数据量足够时显示。
 
 ## 进程管理
