@@ -15,26 +15,28 @@ def read_month(path: Path, year: int, month: int, exchange: str) -> dict[str, ob
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
         bounds = db.execute(
-            """SELECT MIN(trade_date) AS first, MAX(trade_date) AS last
-               FROM trading_calendar WHERE exchange = ?""",
+            """
+            SELECT MIN(trade_date) AS first, MAX(trade_date) AS last
+            FROM trading_calendar WHERE exchange = ?
+            """,
             (exchange,),
         ).fetchone()
         days = db.execute(
             """
             SELECT c.trade_date, c.is_open, c.prev_trade_date, c.next_trade_date,
-                   (SELECT count(*) FROM instruments a WHERE a.asset_type='STOCK'
-                     AND a.exchange=c.exchange AND a.list_date<=c.trade_date
+                   (SELECT COUNT(*) FROM instruments a WHERE a.asset_type = 'STOCK'
+                     AND a.exchange = c.exchange AND a.list_date<=c.trade_date
                      AND (a.delist_date IS NULL OR a.delist_date>c.trade_date)) AS listed,
                    COUNT(i.id) AS known_status,
-                   COUNT(CASE WHEN i.id IS NOT NULL AND s.is_trading=1 THEN 1 END) AS expected,
+                   COUNT(CASE WHEN i.id IS NOT NULL AND s.is_trading = 1 THEN 1 END) AS expected,
                    COUNT(b.instrument_id) AS received
             FROM trading_calendar c
-            LEFT JOIN instrument_status s ON c.is_open=1 AND s.trade_date=c.trade_date
-            LEFT JOIN instruments i ON i.id=s.instrument_id
-                 AND i.exchange=c.exchange AND i.asset_type='STOCK'
-            LEFT JOIN daily.bars_1d b ON b.instrument_id=i.id
-                 AND b.trade_date=c.trade_date AND b.is_final=1 AND s.is_trading=1
-            WHERE c.exchange=? AND c.trade_date BETWEEN ? AND ?
+            LEFT JOIN instrument_status s ON c.is_open = 1 AND s.trade_date = c.trade_date
+            LEFT JOIN instruments i ON i.id = s.instrument_id
+                 AND i.exchange = c.exchange AND i.asset_type = 'STOCK'
+            LEFT JOIN daily.bars_1d b ON b.instrument_id = i.id
+                 AND b.trade_date = c.trade_date AND b.is_final = 1 AND s.is_trading = 1
+            WHERE c.exchange = ? AND c.trade_date BETWEEN ? AND ?
             GROUP BY c.trade_date ORDER BY c.trade_date
             """,
             (exchange, base + 1, base + monthrange(year, month)[1]),

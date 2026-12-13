@@ -32,11 +32,11 @@ def trading_status(
             "offset": offset,
         }
         query = """
-            FROM instrument_status s JOIN instruments i ON i.id=s.instrument_id
-            WHERE s.trade_date=:day AND (:trading IS NULL OR s.is_trading=:trading)
-            AND (instr(i.symbol,upper(:q)) OR instr(i.name,:q))
+            FROM instrument_status s JOIN instruments i ON i.id = s.instrument_id
+            WHERE s.trade_date = :day AND (:trading IS NULL OR s.is_trading = :trading)
+            AND (INSTR(i.symbol, UPPER(:q)) OR INSTR(i.name, :q))
         """
-        total = db.execute("SELECT count(*) " + query, params).fetchone()[0]
+        total = db.execute("SELECT COUNT(*) " + query, params).fetchone()[0]
         rows = db.execute(
             "SELECT i.symbol, i.name, s.trade_date, s.is_trading "
             + query
@@ -50,8 +50,8 @@ def industries(path: Path) -> list[dict[str, object]]:
     with connection(path) as db:
         db.row_factory = sqlite3.Row
         rows = db.execute("""
-            SELECT industry, count(*) AS total, sum(exchange='SH') AS sh, sum(exchange='SZ') AS sz
-            FROM instruments WHERE asset_type='STOCK' AND status='LISTED'
+            SELECT industry, COUNT(*) AS total, SUM(exchange = 'SH') AS sh, SUM(exchange = 'SZ') AS sz
+            FROM instruments WHERE asset_type = 'STOCK' AND status = 'LISTED'
             GROUP BY industry ORDER BY industry IS NULL, industry
         """)
         return [dict(row) for row in rows]
@@ -62,17 +62,17 @@ def sources(path: Path, limit: int, offset: int) -> dict[str, object]:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         providers = db.execute("""
-            SELECT d.code,d.name,d.enabled,d.last_success_at,count(m.instrument_id) AS mappings
-            FROM data_sources d LEFT JOIN instrument_mappings m ON m.source=d.code
+            SELECT d.code, d.name, d.enabled, d.last_success_at, COUNT(m.instrument_id) AS mappings
+            FROM data_sources d LEFT JOIN instrument_mappings m ON m.source = d.code
             GROUP BY d.code ORDER BY d.code
         """)
-        total = db.execute("SELECT count(*) FROM metadata_versions").fetchone()[0]
+        total = db.execute("SELECT COUNT(*) FROM metadata_versions").fetchone()[0]
         versions = db.execute(
             """
-            SELECT source,dataset,version,record_count,effective_date,last_sync_at
-            FROM metadata_versions ORDER BY last_sync_at DESC,source,version DESC,dataset
+            SELECT source, dataset, version, record_count, effective_date, last_sync_at
+            FROM metadata_versions ORDER BY last_sync_at DESC, source, version DESC, dataset
             LIMIT ? OFFSET ?
-        """,
+            """,
             (limit, offset),
         )
         return {
@@ -86,8 +86,10 @@ def listed(path: Path, symbol: str) -> bool:
     with connection(path) as db:
         return (
             db.execute(
-                """SELECT 1 FROM instruments WHERE symbol=?
-            AND asset_type IN ('STOCK','INDEX') AND status='LISTED'""",
+                """
+                SELECT 1 FROM instruments WHERE symbol = ?
+                AND asset_type IN ('STOCK', 'INDEX') AND status = 'LISTED'
+                """,
                 (symbol,),
             ).fetchone()
             is not None

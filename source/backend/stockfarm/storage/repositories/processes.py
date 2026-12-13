@@ -12,8 +12,12 @@ from stockfarm.storage.backends.sqlite import connection
 
 def append(db: Connection, summary: dict, entries: Iterable[dict]) -> None:
     db.execute(
-        """INSERT INTO process_runs(id,started_at,finished_at,summary) VALUES(?,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET finished_at=excluded.finished_at,summary=excluded.summary""",
+        """
+        INSERT INTO process_runs(id, started_at, finished_at, summary)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET
+            finished_at = excluded.finished_at, summary = excluded.summary
+        """,
         (
             summary["id"],
             summary["started_at"],
@@ -22,7 +26,7 @@ def append(db: Connection, summary: dict, entries: Iterable[dict]) -> None:
         ),
     )
     db.executemany(
-        "INSERT INTO process_logs(run_id,time,level,message) VALUES(?,?,?,?)",
+        "INSERT INTO process_logs(run_id, time, level, message) VALUES (?, ?, ?, ?)",
         (
             (summary["id"], entry["time"], entry["level"], entry["message"])
             for entry in entries
@@ -50,7 +54,7 @@ class History:
             for (raw,) in pending:
                 run = json.loads(raw)
                 committed = meta.execute(
-                    "SELECT last_sync_at FROM metadata_versions WHERE run_id=? LIMIT 1",
+                    "SELECT last_sync_at FROM metadata_versions WHERE run_id = ? LIMIT 1",
                     (run["id"],),
                 ).fetchone()
                 state = "failed"
@@ -93,10 +97,10 @@ class History:
         with connection(self.path) as db:
             db.execute("BEGIN")
             total, active = db.execute(
-                "SELECT count(*),count(*)-count(finished_at) FROM process_runs"
+                "SELECT COUNT(*), COUNT(*)-COUNT(finished_at) FROM process_runs"
             ).fetchone()
             rows = db.execute(
-                f"SELECT summary FROM process_runs {clause} ORDER BY started_at DESC,rowid DESC LIMIT ? OFFSET ?",
+                f"SELECT summary FROM process_runs {clause} ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?",
                 (limit, offset),
             )
             return {
@@ -109,12 +113,12 @@ class History:
         with connection(self.path) as db:
             db.execute("BEGIN")
             row = db.execute(
-                "SELECT summary FROM process_runs WHERE id=?", (run_id,)
+                "SELECT summary FROM process_runs WHERE id = ?", (run_id,)
             ).fetchone()
             if row is None:
                 return None
             logs = db.execute(
-                "SELECT time,level,message FROM process_logs WHERE run_id=? ORDER BY seq",
+                "SELECT time, level, message FROM process_logs WHERE run_id = ? ORDER BY seq",
                 (run_id,),
             )
             return {

@@ -85,7 +85,7 @@ def _reusable(
                     AND b.adjust_flag = 3 AND b.factors_checked = 1)
               )
             ORDER BY s.instrument_id, s.trade_date
-        """,
+            """,
             (*chunk, dates[0], dates[-1]),
         )
         for pk, group in groupby(result, lambda row: row[0]):

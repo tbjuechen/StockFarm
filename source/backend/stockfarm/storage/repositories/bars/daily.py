@@ -30,10 +30,12 @@ def ensure_index(root: Path) -> None:
     """Keep a stable instrument ID outside the stock-only metadata snapshot."""
     with connection(root / "metadata.db") as db, db:
         db.execute(
-            """INSERT INTO instruments
-            (symbol,code,exchange,name,asset_type,list_date,status,updated_at)
+            """
+            INSERT INTO instruments
+                (symbol, code, exchange, name, asset_type, list_date, status, updated_at)
             SELECT ?, '000001', 'SH', '上证指数', 'INDEX', 19901219, 'LISTED', ?
-            WHERE NOT EXISTS (SELECT 1 FROM instruments WHERE symbol = ?)""",
+            WHERE NOT EXISTS (SELECT 1 FROM instruments WHERE symbol = ?)
+            """,
             (INDEX_SYMBOL, time_ns() // 1_000_000, INDEX_SYMBOL),
         )
 
@@ -63,7 +65,7 @@ def trading_bounds(
         FROM meta.trading_calendar
         WHERE exchange = 'SH' AND is_open = 1 AND trade_date BETWEEN ? AND ?
           AND (? IS NULL OR trade_date < ?)
-    """,
+        """,
         (first, cutoff, delisted, delisted),
     ).fetchone()
 
@@ -73,9 +75,9 @@ def open_dates(db: sqlite3.Connection, start: int, end: int) -> set[int]:
         day
         for (day,) in db.execute(
             """
-        SELECT trade_date FROM meta.trading_calendar
-        WHERE exchange = 'SH' AND is_open = 1 AND trade_date BETWEEN ? AND ?
-    """,
+            SELECT trade_date FROM meta.trading_calendar
+            WHERE exchange = 'SH' AND is_open = 1 AND trade_date BETWEEN ? AND ?
+            """,
             (start, end),
         )
     }
@@ -85,9 +87,9 @@ def previous_status(db: sqlite3.Connection, instrument_id: int) -> dict[int, int
     return dict(
         db.execute(
             """
-        SELECT trade_date, is_trading FROM meta.instrument_status
-        WHERE instrument_id = ?
-    """,
+            SELECT trade_date, is_trading FROM meta.instrument_status
+            WHERE instrument_id = ?
+            """,
             (instrument_id,),
         )
     )
@@ -108,7 +110,7 @@ def plan(db: sqlite3.Connection, start: int, end: int, full: bool = False) -> Da
           ON s.trade_date = c.trade_date AND s.run_id = d.run_id AND d.fields_complete = 1
         WHERE c.exchange = 'SH' AND c.trade_date BETWEEN ? AND ?
         ORDER BY c.trade_date DESC
-    """,
+        """,
         (start, end),
     )
     cursor.row_factory = sqlite3.Row
@@ -148,7 +150,7 @@ def target_stock(db: sqlite3.Connection, symbol: str) -> StockSpec | None:
             """
             SELECT ? AS source_symbol, id AS instrument_id, list_date, delist_date
             FROM meta.instruments WHERE asset_type = 'INDEX' AND symbol = ?
-        """,
+            """,
             (INDEX_CODE, symbol),
         ).fetchone()
     else:
@@ -171,14 +173,14 @@ def write_checkpoints(
         INSERT OR REPLACE INTO daily_imports
             (trade_date, run_id, bar_count, suspended, updated_at, fields_complete)
         VALUES (?, ?, ?, ?, ?, 1)
-    """,
+        """,
         ((r.day, run_id, r.bars, r.suspended, stamp) for r in entries),
     )
     db.executemany(
         """
         INSERT OR REPLACE INTO meta.status_imports (trade_date, run_id)
         VALUES (?, ?)
-    """,
+        """,
         ((r.day, run_id) for r in entries),
     )
 
@@ -187,9 +189,11 @@ def write_factors(
     db: sqlite3.Connection, factors: Iterable[AdjustmentFactor], stamp: int
 ) -> None:
     db.executemany(
-        """INSERT INTO adjustment_factors
-        (instrument_id,ex_date,fore_adjust_factor,back_adjust_factor,adjust_factor,updated_at)
-        VALUES(?,?,?,?,?,?)""",
+        """
+        INSERT INTO adjustment_factors
+            (instrument_id, ex_date, fore_adjust_factor, back_adjust_factor, adjust_factor, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
         ((*row, stamp) for row in factors),
     )
 
@@ -208,13 +212,15 @@ def save_day(
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.execute(
-            """DELETE FROM bars_1d
-               WHERE trade_date = ? AND source = 'baostock'
-                 AND instrument_id NOT IN (SELECT id FROM meta.instruments WHERE asset_type = 'INDEX')""",
+            """
+            DELETE FROM bars_1d
+            WHERE trade_date = ? AND source = 'baostock'
+              AND instrument_id NOT IN (SELECT id FROM meta.instruments WHERE asset_type = 'INDEX')
+            """,
             (day,),
         )
-        db.execute("DELETE FROM daily_suspensions WHERE trade_date=?", (day,))
-        db.execute("DELETE FROM adjustment_factors WHERE ex_date=?", (day,))
+        db.execute("DELETE FROM daily_suspensions WHERE trade_date = ?", (day,))
+        db.execute("DELETE FROM adjustment_factors WHERE ex_date = ?", (day,))
         write_factors(db, factors, stamp)
         write_quotes(db, bars, statuses, stamp)
         entry = Checkpoint(day, len(bars), len(statuses) - len(bars))
@@ -229,31 +235,41 @@ def write_quotes(
     stamp: int,
 ) -> None:
     db.executemany(
-        """INSERT INTO bars_1d
-      (instrument_id,trade_date,open,high,low,close,prev_close,volume,amount,turnover_rate,
-       adjust_flag,trade_status,is_st,pct_chg,pe_ttm,pb_mrq,ps_ttm,pcf_ncf_ttm,factors_checked,is_final,source,available_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,1,'baostock',?,?)
-      ON CONFLICT(instrument_id,trade_date) DO UPDATE SET
-      open=excluded.open, high=excluded.high, low=excluded.low, close=excluded.close,
-      prev_close=excluded.prev_close,volume=excluded.volume,amount=excluded.amount,
-      factors_checked=1,adjust_flag=excluded.adjust_flag,trade_status=excluded.trade_status,is_st=excluded.is_st,
-      pct_chg=excluded.pct_chg,pe_ttm=excluded.pe_ttm,pb_mrq=excluded.pb_mrq,
-      ps_ttm=excluded.ps_ttm,pcf_ncf_ttm=excluded.pcf_ncf_ttm,
-      turnover_rate=excluded.turnover_rate,is_final=1,source=excluded.source,
-      available_at=excluded.available_at,updated_at=excluded.updated_at""",
+        """
+        INSERT INTO bars_1d
+            (instrument_id, trade_date, open, high, low, close, prev_close, volume, amount, turnover_rate,
+             adjust_flag, trade_status, is_st, pct_chg, pe_ttm, pb_mrq, ps_ttm, pcf_ncf_ttm,
+             factors_checked, is_final, source, available_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 'baostock', ?, ?)
+        ON CONFLICT (instrument_id, trade_date) DO UPDATE SET
+            open = excluded.open, high = excluded.high, low = excluded.low, close = excluded.close,
+            prev_close = excluded.prev_close, volume = excluded.volume, amount = excluded.amount,
+            factors_checked = 1, adjust_flag = excluded.adjust_flag,
+            trade_status = excluded.trade_status, is_st = excluded.is_st,
+            pct_chg = excluded.pct_chg, pe_ttm = excluded.pe_ttm, pb_mrq = excluded.pb_mrq,
+            ps_ttm = excluded.ps_ttm, pcf_ncf_ttm = excluded.pcf_ncf_ttm,
+            turnover_rate = excluded.turnover_rate, is_final = 1, source = excluded.source,
+            available_at = excluded.available_at, updated_at = excluded.updated_at
+        """,
         ((*bar, stamp, stamp) for bar in bars),
     )
     if not isinstance(statuses, list):
         statuses = list(statuses)
     db.executemany(
-        """INSERT OR REPLACE INTO daily_suspensions
-        (instrument_id,trade_date,source_row,updated_at,factors_checked) VALUES(?,?,?,?,1)""",
+        """
+        INSERT OR REPLACE INTO daily_suspensions
+            (instrument_id, trade_date, source_row, updated_at, factors_checked)
+        VALUES (?, ?, ?, ?, 1)
+        """,
         ((s.pk, s.day, s.suspension, stamp) for s in statuses if not s.trading),
     )
     db.executemany(
-        """INSERT INTO meta.instrument_status(instrument_id,trade_date,is_trading,is_st)
-      VALUES(?,?,?,?) ON CONFLICT(instrument_id,trade_date) DO UPDATE SET
-      is_trading=excluded.is_trading,is_st=excluded.is_st""",
+        """
+        INSERT INTO meta.instrument_status(instrument_id, trade_date, is_trading, is_st)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT (instrument_id, trade_date) DO UPDATE SET
+            is_trading = excluded.is_trading, is_st = excluded.is_st
+        """,
         ((s.pk, s.day, s.trading, s.st) for s in statuses),
     )
 
@@ -283,7 +299,7 @@ def save_batch(
                 SELECT f.instrument_id, f.ex_date
                 FROM ranges AS r JOIN adjustment_factors AS f
                   ON f.instrument_id = r.id AND f.ex_date BETWEEN r.first_day AND r.last_day
-            """,
+                """,
                 tuple(chain.from_iterable(ranges)),
             ).fetchall()
             db.executemany(
@@ -299,19 +315,19 @@ def save_batch(
             )
         if invalidate:
             db.executemany(
-                "DELETE FROM daily_imports WHERE trade_date=?",
+                "DELETE FROM daily_imports WHERE trade_date = ?",
                 ((d,) for d in invalidate),
             )
             db.executemany(
-                "DELETE FROM meta.status_imports WHERE trade_date=?",
+                "DELETE FROM meta.status_imports WHERE trade_date = ?",
                 ((d,) for d in invalidate),
             )
         db.executemany(
-            "DELETE FROM bars_1d WHERE instrument_id=? AND trade_date=? AND source='baostock'",
+            "DELETE FROM bars_1d WHERE instrument_id = ? AND trade_date = ? AND source = 'baostock'",
             ((s.pk, s.day) for _, statuses in batch for s in statuses if not s.trading),
         )
         db.executemany(
-            "DELETE FROM daily_suspensions WHERE instrument_id=? AND trade_date=?",
+            "DELETE FROM daily_suspensions WHERE instrument_id = ? AND trade_date = ?",
             ((s.pk, s.day) for _, statuses in batch for s in statuses if s.trading),
         )
         write_quotes(
@@ -330,23 +346,32 @@ def chart_data(root: Path, symbol: str) -> dict | None:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         stock = db.execute(
-            """SELECT id,symbol,name,exchange,status,asset_type,list_date FROM meta.instruments
-            WHERE asset_type IN ('STOCK','INDEX') AND symbol=?""",
+            """
+            SELECT id, symbol, name, exchange, status, asset_type, list_date FROM meta.instruments
+            WHERE asset_type IN ('STOCK', 'INDEX') AND symbol = ?
+            """,
             (symbol,),
         ).fetchone()
         if not stock:
             return None
         bars = db.execute(
-            """SELECT trade_date,open/10000.0 AS open,high/10000.0 AS high,
-            low/10000.0 AS low,close/10000.0 AS close,prev_close/10000.0 AS prev_close,
-            volume,amount/100.0 AS turnover,turnover_rate,
-            adjust_flag,trade_status,is_st,pct_chg,pe_ttm,pb_mrq,ps_ttm,pcf_ncf_ttm,factors_checked
-            FROM bars_1d WHERE instrument_id=? AND is_final=1 ORDER BY trade_date""",
+            """
+            SELECT trade_date, open / 10000.0 AS open, high / 10000.0 AS high,
+                   low / 10000.0 AS low, close / 10000.0 AS close,
+                   prev_close / 10000.0 AS prev_close, volume, amount / 100.0 AS turnover,
+                   turnover_rate, adjust_flag, trade_status, is_st, pct_chg,
+                   pe_ttm, pb_mrq, ps_ttm, pcf_ncf_ttm, factors_checked
+            FROM bars_1d
+            WHERE instrument_id = ? AND is_final = 1
+            ORDER BY trade_date
+            """,
             (stock["id"],),
         )
         factors = db.execute(
-            """SELECT ex_date,fore_adjust_factor,back_adjust_factor,adjust_factor,updated_at
-            FROM adjustment_factors WHERE instrument_id=? ORDER BY ex_date""",
+            """
+            SELECT ex_date, fore_adjust_factor, back_adjust_factor, adjust_factor, updated_at
+            FROM adjustment_factors WHERE instrument_id = ? ORDER BY ex_date
+            """,
             (stock["id"],),
         )
         history = [dict(row) for row in bars]
@@ -355,12 +380,14 @@ def chart_data(root: Path, symbol: str) -> dict | None:
             # A price gap may hide an ex-date. Include confirmed suspensions in coverage.
             start, end = stock["list_date"], history[-1]["trade_date"]
             first, missing = db.execute(
-                """SELECT min(c.trade_date),
-                sum(CASE WHEN b.factors_checked=1 OR s.factors_checked=1 THEN 0 ELSE 1 END)
+                """
+                SELECT MIN(c.trade_date),
+                SUM(CASE WHEN b.factors_checked = 1 OR s.factors_checked = 1 THEN 0 ELSE 1 END)
                 FROM meta.trading_calendar c
-                LEFT JOIN bars_1d b ON b.instrument_id=? AND b.trade_date=c.trade_date AND b.is_final=1
-                LEFT JOIN daily_suspensions s ON s.instrument_id=? AND s.trade_date=c.trade_date
-                WHERE c.exchange='SH' AND c.is_open=1 AND c.trade_date BETWEEN ? AND ?""",
+                LEFT JOIN bars_1d b ON b.instrument_id = ? AND b.trade_date = c.trade_date AND b.is_final = 1
+                LEFT JOIN daily_suspensions s ON s.instrument_id = ? AND s.trade_date = c.trade_date
+                WHERE c.exchange = 'SH' AND c.is_open = 1 AND c.trade_date BETWEEN ? AND ?
+                """,
                 (stock["id"], stock["id"], start, end),
             ).fetchone()
             ready = first == start and missing == 0
@@ -378,11 +405,11 @@ def search_stocks(root: Path, query: str) -> list[dict[str, str]]:
             {"symbol": symbol, "name": name}
             for symbol, name in db.execute(
                 """
-            SELECT symbol,name FROM instruments WHERE asset_type IN ('STOCK','INDEX')
-            AND (instr(symbol,:q)>0 OR instr(name,:q)>0 OR instr(exchange||code,:q)>0)
-            ORDER BY (code=:q OR name=:q OR symbol=:q) DESC, (status='LISTED') DESC,
-                     (instr(code,:q)=1) DESC, symbol LIMIT 12
-        """,
+                SELECT symbol, name FROM instruments WHERE asset_type IN ('STOCK', 'INDEX')
+                AND (INSTR(symbol, :q)>0 OR INSTR(name, :q)>0 OR INSTR(exchange||code, :q)>0)
+                ORDER BY (code = :q OR name = :q OR symbol = :q) DESC, (status = 'LISTED') DESC,
+                         (INSTR(code, :q) = 1) DESC, symbol LIMIT 12
+                """,
                 {"q": query.strip().upper()},
             )
         ]
