@@ -16,6 +16,7 @@ from stockfarm.services.backfill.daily import (
     StockSpec,
 )
 from stockfarm.services.backfill.factors import AdjustmentFactor, FactorSet
+from stockfarm.services.backfill.qlib import factor_events
 from stockfarm.storage.backends.sqlite import connection
 
 
@@ -357,14 +358,19 @@ def chart_data(root: Path, symbol: str) -> dict | None:
             return None
         bars = db.execute(
             """
-            SELECT trade_date, open / 10000.0 AS open, high / 10000.0 AS high,
-                   low / 10000.0 AS low, close / 10000.0 AS close,
-                   prev_close / 10000.0 AS prev_close, volume, amount / 100.0 AS turnover,
-                   turnover_rate, adjust_flag, trade_status, is_st, pct_chg,
-                   pe_ttm, pb_mrq, ps_ttm, pcf_ncf_ttm, factors_checked
-            FROM bars_1d
-            WHERE instrument_id = ? AND is_final = 1
-            ORDER BY trade_date
+            SELECT b.trade_date, b.open / 10000.0 AS open, b.high / 10000.0 AS high,
+                   b.low / 10000.0 AS low, b.close / 10000.0 AS close,
+                   b.prev_close / 10000.0 AS prev_close, b.volume, b.amount / 100.0 AS turnover,
+                   COALESCE(b.turnover_rate, q.turnover_rate) AS turnover_rate,
+                   b.adjust_flag, b.trade_status, b.is_st, b.pct_chg,
+                   COALESCE(b.pe_ttm, q.pe_ttm) AS pe_ttm,
+                   COALESCE(b.pb_mrq, q.pb) AS pb_mrq,
+                   COALESCE(b.ps_ttm, q.ps_ttm) AS ps_ttm, b.pcf_ncf_ttm,
+                   b.factors_checked, q.total_mv, q.circ_mv, q.factor AS qlib_factor, q.factor_base
+            FROM bars_1d AS b
+            LEFT JOIN qlib_daily AS q USING (instrument_id, trade_date)
+            WHERE b.instrument_id = ? AND b.is_final = 1
+            ORDER BY b.trade_date
             """,
             (stock["id"],),
         )
@@ -392,11 +398,20 @@ def chart_data(root: Path, symbol: str) -> dict | None:
                 (stock["id"], stock["id"], start, end),
             ).fetchone()
             ready = first == start and missing == 0
+        source = "baostock" if ready else None
+        events = [dict(row) for row in factors]
+        if not ready and stock["asset_type"] == "STOCK":
+            alternative = factor_events(history)
+            if alternative is not None:
+                events, source, ready = alternative, "qlib", True
+        for bar in history:
+            del bar["qlib_factor"], bar["factor_base"]
         return {
             **dict(stock),
+            "factor_source": source,
             "adjustment_ready": ready,
             "bars": history,
-            "factors": [dict(row) for row in factors],
+            "factors": events,
         }
 
 

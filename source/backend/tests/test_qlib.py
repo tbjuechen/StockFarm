@@ -114,3 +114,70 @@ def test_release_pair_and_delta(tmp_path, monkeypatch):
         pack("<fff", 0, 5, 8),
     )
     cache.close()
+
+
+def test_qlib_batch_chart_and_resume(tmp_path, monkeypatch):
+    from test_archive import fixture
+    from test_daily import seed
+
+    from stockfarm.storage.repositories.bars.archive import equities
+    from stockfarm.storage.repositories.bars.daily import chart_data, plan, store
+    from stockfarm.storage.repositories.bars.qlib import import_group
+    from stockfarm.workers.backfill import archive
+
+    seed(tmp_path)
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    fixture(tmp_path / "local.zip")
+    monkeypatch.setenv("STOCKFARM_TDX_ZIP", str(tmp_path / "local.zip"))
+    monkeypatch.setattr(archive, "authorize", lambda: None)
+    archive.main(DAY, NEXT, "incremental")
+    cache = sqlite3.connect(":memory:")
+    full(tmp_path / DAY)
+    delta(tmp_path / NEXT)
+    with store(tmp_path) as db:
+        stocks = equities(db, 20261210, 20261211)
+
+        def load(tag, authorize=lambda: None):
+            monkeypatch.setenv("STOCKFARM_QLIB_DIR", str(tmp_path / tag))
+            days, base = prepare(cache, tmp_path, tag, print, print)
+            return import_group(
+                db,
+                cache,
+                ["600000.SH"],
+                stocks,
+                days,
+                20261210,
+                20261211,
+                base,
+                tag,
+                False,
+                authorize,
+            )
+
+        assert load(DAY) == (1, 1, 0)
+        assert not chart_data(tmp_path, "600000.SH")["adjustment_ready"]
+
+        def cancel():
+            raise RuntimeError("cancel")
+
+        with pytest.raises(RuntimeError, match="cancel"):
+            load(NEXT, cancel)
+        assert db.execute("SELECT COUNT(*) FROM qlib_daily").fetchone() == (1,)
+        assert load(NEXT) == (1, 1, 0)
+        assert load(NEXT) == (0, 0, 1)
+        quote = chart_data(tmp_path, "600000.SH")
+        assert quote["adjustment_ready"] and quote["factor_source"] == "qlib"
+        assert quote["factors"][0]["back_adjust_factor"] == pytest.approx(1.2)
+        first, last = quote["bars"]
+        assert first["total_mv"] == 140000 and first["turnover_rate"] == 0.01
+        assert last["pe_ttm"] == 8 and last["total_mv"] is None
+        assert len(plan(db, 20261210, 20261211).days) == 2
+        with db:
+            db.execute("UPDATE bars_1d SET pe_ttm=-9")
+            db.execute(
+                "UPDATE qlib_daily SET factor_base=20261211 WHERE trade_date=20261211"
+            )
+        quote = chart_data(tmp_path, "600000.SH")
+        assert quote["bars"][0]["pe_ttm"] == -9
+        assert not quote["adjustment_ready"]
+    cache.close()

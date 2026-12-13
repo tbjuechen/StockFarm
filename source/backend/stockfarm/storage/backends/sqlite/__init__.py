@@ -11,7 +11,7 @@ from .activity import MeasuredConnection
 STORAGE = Path(__file__).resolve().parents[2]
 ROOT = STORAGE.parents[3]
 MIGRATIONS = STORAGE / "migrations"
-VERSION = 5
+VERSION = 6
 TABLES = {
     "metadata": {
         "instruments",
@@ -22,7 +22,14 @@ TABLES = {
         "instrument_mappings",
         "metadata_versions",
     },
-    "daily": {"bars_1d", "daily_imports", "daily_suspensions", "adjustment_factors"},
+    "daily": {
+        "bars_1d",
+        "daily_imports",
+        "daily_suspensions",
+        "adjustment_factors",
+        "qlib_daily",
+        "qlib_imports",
+    },
     "system": {
         "process_runs",
         "process_logs",
