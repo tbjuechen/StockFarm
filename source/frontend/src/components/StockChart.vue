@@ -121,7 +121,11 @@ function zoom(factor: number) {
     );
 }
 watch(ma, updateMA);
-watch(data, render);
+watch(data, render, { flush: "post" });
+let resetOnReveal = false;
+watch(minute, (hidden) => {
+  if (hidden) resetOnReveal = true;
+});
 onMounted(() => {
   chart = init(host.value!, {
     locale: "zh-CN",
@@ -171,10 +175,13 @@ onMounted(() => {
   chart.subscribeAction(ActionType.OnCrosshairChange, (e) => {
     hover.value = e?.dataIndex;
   });
+  resetOnReveal = minute.value;
   render();
   observer = new ResizeObserver(() => {
+    if (minute.value || !host.value?.clientWidth) return;
     chart?.resize();
-    if (data.value.length < 30) reset();
+    if (resetOnReveal || data.value.length < 30) reset();
+    resetOnReveal = false;
   });
   observer.observe(host.value!);
 });
