@@ -1,12 +1,16 @@
 """Durable run summaries and append-only logs, independent of the data transaction."""
 
 import json
+from collections.abc import Iterable
+from pathlib import Path
+from sqlite3 import Connection
 from time import time_ns
+from typing import Literal
 
 from stockfarm.storage.backends.sqlite import connection
 
 
-def append(db, summary, entries):
+def append(db: Connection, summary: dict, entries: Iterable[dict]) -> None:
     db.execute(
         """INSERT INTO process_runs(id,started_at,finished_at,summary) VALUES(?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET finished_at=excluded.finished_at,summary=excluded.summary""",
@@ -27,14 +31,14 @@ def append(db, summary, entries):
 
 
 class History:
-    def __init__(self, path):
+    def __init__(self, path: Path) -> None:
         self.path = path
 
-    def record(self, summary, entry):
+    def record(self, summary: dict, entry: dict) -> None:
         with connection(self.path) as db, db:
             append(db, summary, [entry])
 
-    def recover(self):
+    def recover(self) -> None:
         with (
             connection(self.path) as db,
             connection(self.path.with_name("metadata.db")) as meta,
@@ -75,7 +79,12 @@ class History:
                     ],
                 )
 
-    def page(self, scope="all", limit=100, offset=0):
+    def page(
+        self,
+        scope: Literal["active", "finished", "all"] = "all",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, object]:
         clause = {
             "active": "WHERE finished_at IS NULL",
             "finished": "WHERE finished_at IS NOT NULL",
@@ -93,10 +102,10 @@ class History:
             return {
                 "total": total,
                 "active": active,
-                "items": [json.loads(row[0]) for row in rows],
+                "items": [json.loads(raw) for (raw,) in rows],
             }
 
-    def detail(self, run_id):
+    def detail(self, run_id: str) -> dict | None:
         with connection(self.path) as db:
             db.execute("BEGIN")
             row = db.execute(

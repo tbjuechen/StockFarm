@@ -1,25 +1,46 @@
 """Normalize supplier records before opening a database write transaction."""
 
 import re
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import NamedTuple
 
-from .selection import ALL
+from .selection import ALL, Dataset
 
 A_SHARE = re.compile(r"(?:sh\.6|sz\.[03])\d{5}")
 
 
-def day_number(value):
-    return int(date.fromisoformat(value).strftime("%Y%m%d")) if value else None
+def day_number(value: str) -> int:
+    return int(date.fromisoformat(value).strftime("%Y%m%d"))
 
 
-def flag(value):
+def flag(value: str) -> int:
     if value not in ("0", "1"):
         raise ValueError(f"Unexpected BaoStock flag: {value!r}")
     return int(value)
 
 
-def calendar_rows(calendar):
+class CalendarDay(NamedTuple):
+    exchange: str
+    trade_date: int
+    is_open: int
+    prev_trade_date: int | None
+    next_trade_date: int | None
+
+
+class Instrument(NamedTuple):
+    symbol: str
+    code: str
+    exchange: str
+    name: str
+    industry: str | None
+    list_date: int
+    delist_date: int | None
+    status: str
+
+
+def calendar_rows(calendar: Sequence[tuple[str, str]]) -> Iterator[CalendarDay]:
     days = []
     previous = None
     for raw, value in calendar:
@@ -37,28 +58,35 @@ def calendar_rows(calendar):
     prior = None
     for day, opened in days:
         for exchange in ("SH", "SZ"):
-            yield exchange, day, opened, prior, successors[day]
+            yield CalendarDay(exchange, day, opened, prior, successors[day])
         if opened:
             prior = day
 
 
-@dataclass
+@dataclass(slots=True)
 class Snapshot:
-    calendar: list[tuple]
-    instruments: dict[str, tuple]
+    calendar: list[CalendarDay]
+    instruments: dict[str, Instrument]
     trading: dict[str, int]
     effective_date: int
 
-    def counts(self):
+    def counts(self) -> dict[str, int]:
         return {
             "instruments": len(self.instruments),
             "instrument_status": len(self.trading),
             "trading_calendar": len(self.calendar),
-            "industries": sum(bool(row[4]) for row in self.instruments.values()),
+            "industries": sum(bool(row.industry) for row in self.instruments.values()),
         }
 
 
-def normalize(calendar, basics, day, stocks, industries, selected=ALL):
+def normalize(
+    calendar: Sequence[tuple[str, str]],
+    basics: Sequence[tuple[str, str, str, str, str, str]],
+    day: str,
+    stocks: Sequence[tuple[str, str]],
+    industries: Sequence[tuple[str, str]],
+    selected: Sequence[Dataset] = ALL,
+) -> Snapshot:
     if "instrument_status" in selected and (day, "1") not in calendar:
         raise ValueError("Trading status date is not an open day")
     sectors = dict(industries)
@@ -69,14 +97,14 @@ def normalize(calendar, basics, day, stocks, industries, selected=ALL):
         if key in instruments or not name or not ipo:
             raise ValueError(f"Invalid or duplicate security: {key}")
         exchange, code = key.upper().split(".")
-        instruments[key] = (
+        instruments[key] = Instrument(
             f"{code}.{exchange}",
             code,
             exchange,
             name,
             sectors.get(key) or None,
             day_number(ipo),
-            day_number(out),
+            day_number(out) if out else None,
             "LISTED" if flag(status) else "DELISTED",
         )
     trading = {}
@@ -85,7 +113,7 @@ def normalize(calendar, basics, day, stocks, industries, selected=ALL):
             if key in trading:
                 raise ValueError(f"Duplicate trading status: {key}")
             trading[key] = flag(value)
-    listed = {k for k, v in instruments.items() if v[-1] == "LISTED"}
+    listed = {k for k, v in instruments.items() if v.status == "LISTED"}
     if "instruments" in selected and not listed:
         raise ValueError("Empty instrument list")
     if "instrument_status" in selected:

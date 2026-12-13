@@ -6,13 +6,20 @@ from pathlib import Path
 from stockfarm.storage.backends.sqlite import connection
 
 
-def trading_status(path, trade_date, trading, search, limit, offset):
+def trading_status(
+    path: Path,
+    trade_date: int | None,
+    trading: bool | None,
+    search: str,
+    limit: int,
+    offset: int,
+) -> dict[str, object]:
     with connection(path) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         dates = [
-            row[0]
-            for row in db.execute(
+            day
+            for (day,) in db.execute(
                 "SELECT DISTINCT trade_date FROM instrument_status ORDER BY trade_date DESC"
             )
         ]
@@ -39,7 +46,7 @@ def trading_status(path, trade_date, trading, search, limit, offset):
         return {"dates": dates, "total": total, "items": [dict(row) for row in rows]}
 
 
-def industries(path):
+def industries(path: Path) -> list[dict[str, object]]:
     with connection(path) as db:
         db.row_factory = sqlite3.Row
         rows = db.execute("""
@@ -50,7 +57,7 @@ def industries(path):
         return [dict(row) for row in rows]
 
 
-def sources(path, limit, offset):
+def sources(path: Path, limit: int, offset: int) -> dict[str, object]:
     with connection(path) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")

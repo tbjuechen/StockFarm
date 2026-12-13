@@ -28,7 +28,9 @@ def test_normalize():
     assert snapshot.calendar[0] == ("SH", 20261210, 1, None, 20261211)
     assert snapshot.calendar[-1] == ("SZ", 20261212, 0, 20261211, None)
     assert snapshot.trading == {"sh.600000": 1, "sz.000001": 0}
-    assert snapshot.instruments["sz.000002"][-1] == "DELISTED"
+    assert snapshot.instruments["sz.000002"].status == "DELISTED"
+    assert snapshot.instruments["sz.000002"].delist_date == 20200101
+    assert snapshot.instruments["sh.600000"].industry == "银行"
     assert len(snapshot.instruments) == 3
 
 
@@ -81,13 +83,8 @@ def test_database_failure_is_atomic(tmp_path):
     snapshot = normalize(*sample())
     publish(path, snapshot)
     snapshot.trading["sh.600000"] = 3
-    snapshot.instruments["sh.600000"] = (
-        *snapshot.instruments["sh.600000"][:3],
-        "改名",
-        "银行",
-        20000101,
-        None,
-        "LISTED",
+    snapshot.instruments["sh.600000"] = snapshot.instruments["sh.600000"]._replace(
+        name="改名"
     )
     with pytest.raises(sqlite3.IntegrityError):
         publish(path, snapshot)

@@ -1,16 +1,27 @@
 """Publish a complete metadata snapshot in one SQLite transaction."""
 
 import sqlite3
+from collections.abc import Callable, Sequence
 from datetime import date, datetime
+from pathlib import Path
 from time import time_ns
+from typing import TypedDict
 from zoneinfo import ZoneInfo
 
-from stockfarm.services.metadata.selection import ALL
+from stockfarm.services.metadata.selection import ALL, Dataset
 from stockfarm.services.metadata.snapshot import Snapshot
 from stockfarm.storage.backends.sqlite import connection
 
 
-def missing_dependencies(path, selected):
+class MetadataSummary(TypedDict):
+    version: int
+    trade_date: int | None
+    synced_at: int
+    full_sync_at: int | None
+    counts: dict[str, int]
+
+
+def missing_dependencies(path: Path, selected: Sequence[Dataset]) -> list[str]:
     missing = []
     with connection(path) as db:
         if (
@@ -35,7 +46,9 @@ def missing_dependencies(path, selected):
     return missing
 
 
-def references(path, selected):
+def references(
+    path: Path, selected: Sequence[Dataset]
+) -> tuple[list[tuple[str, str]], list[tuple[str, str, str, str, str, str]]]:
     calendar, basics = [], []
     with connection(path) as db:
         if "instrument_status" in selected and "trading_calendar" not in selected:
@@ -65,12 +78,14 @@ def references(path, selected):
     return calendar, basics
 
 
-def latest(db):
-    rows = db.execute("""
+def latest(db: sqlite3.Connection) -> MetadataSummary | None:
+    cursor = db.execute("""
         SELECT dataset,record_count,version,effective_date,last_sync_at FROM metadata_versions
         WHERE source='baostock' AND (dataset,version) IN (
             SELECT dataset,MAX(version) FROM metadata_versions WHERE source='baostock' GROUP BY dataset)
-    """).fetchall()
+    """)
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.fetchall()
     if not rows:
         return None
     full_sync = db.execute(
@@ -80,22 +95,34 @@ def latest(db):
         (len(ALL),),
     ).fetchone()[0]
     return {
-        "version": max(row[2] for row in rows),
+        "version": max(row["version"] for row in rows),
         "trade_date": next(
-            (row[3] for row in rows if row[0] == "instrument_status"), None
+            (
+                row["effective_date"]
+                for row in rows
+                if row["dataset"] == "instrument_status"
+            ),
+            None,
         ),
-        "synced_at": max(row[4] for row in rows),
+        "synced_at": max(row["last_sync_at"] for row in rows),
         "full_sync_at": full_sync,
-        "counts": {row[0]: row[1] for row in rows},
+        "counts": {row["dataset"]: row["record_count"] for row in rows},
     }
 
 
-def current(path):
+def current(path: Path) -> MetadataSummary | None:
     with connection(path) as db:
         return latest(db)
 
 
-def publish(path, snapshot: Snapshot, *, before_commit=None, run_id=None, selected=ALL):
+def publish(
+    path: Path,
+    snapshot: Snapshot,
+    *,
+    before_commit: Callable[[], None] | None = None,
+    run_id: str | None = None,
+    selected: Sequence[Dataset] = ALL,
+) -> None:
     counts = {k: v for k, v in snapshot.counts().items() if k in selected}
     now = time_ns() // 1_000_000
     with connection(path) as db, db:
@@ -125,7 +152,9 @@ def publish(path, snapshot: Snapshot, *, before_commit=None, run_id=None, select
             "INSERT OR IGNORE INTO data_sources(code,name) VALUES ('tencent','腾讯财经')"
         )
         db.executemany(
-            """INSERT INTO trading_calendar VALUES (?,?,?,?,?)
+            """INSERT INTO trading_calendar
+                (exchange, trade_date, is_open, prev_trade_date, next_trade_date)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(exchange,trade_date) DO UPDATE SET
             is_open=excluded.is_open,prev_trade_date=excluded.prev_trade_date,
             next_trade_date=excluded.next_trade_date""",
@@ -150,7 +179,8 @@ def publish(path, snapshot: Snapshot, *, before_commit=None, run_id=None, select
         }
         if "instruments" in selected:
             db.executemany(
-                """INSERT INTO instrument_mappings VALUES (?,?,?)
+                """INSERT INTO instrument_mappings (instrument_id, source, source_symbol)
+                VALUES (?, ?, ?)
                 ON CONFLICT(instrument_id,source) DO UPDATE SET source_symbol=excluded.source_symbol""",
                 (
                     (ids[key], source, symbol)
@@ -165,9 +195,9 @@ def publish(path, snapshot: Snapshot, *, before_commit=None, run_id=None, select
             db.executemany(
                 "UPDATE instruments SET industry=?,updated_at=? WHERE id=?",
                 (
-                    (row[4], now, ids[key])
+                    (row.industry, now, ids[key])
                     for key, row in snapshot.instruments.items()
-                    if row[4]
+                    if row.industry
                 ),
             )
         db.executemany(
@@ -194,7 +224,9 @@ def publish(path, snapshot: Snapshot, *, before_commit=None, run_id=None, select
             before_commit()
 
 
-def list_instruments(path, limit, offset, include_delisted):
+def list_instruments(
+    path: Path, limit: int, offset: int, include_delisted: bool
+) -> list[dict[str, object]]:
     with connection(path) as db:
         db.row_factory = sqlite3.Row
         rows = db.execute(

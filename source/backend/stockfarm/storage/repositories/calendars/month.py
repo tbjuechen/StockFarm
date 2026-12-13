@@ -7,7 +7,7 @@ from pathlib import Path
 from stockfarm.storage.backends.sqlite import connection
 
 
-def read_month(path: Path, year: int, month: int, exchange: str):
+def read_month(path: Path, year: int, month: int, exchange: str) -> dict[str, object]:
     base = year * 10000 + month * 100
     with connection(path) as db:
         db.row_factory = sqlite3.Row
