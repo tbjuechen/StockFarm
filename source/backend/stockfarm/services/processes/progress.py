@@ -6,9 +6,13 @@ DOWNLOAD = 1
 RECONCILE = 2
 DIRECT_DONE = 2
 RECONCILED_DONE = 3
+PIPELINE_QLIB = 3
+PIPELINE_IMPORT = PIPELINE_QLIB + DOWNLOAD
+PIPELINE_DONE = PIPELINE_QLIB + DIRECT_DONE
 
 
 class TransferMetrics(TypedDict, total=False):
+    release: str
     rows: int
     pages: int
     total: int | None

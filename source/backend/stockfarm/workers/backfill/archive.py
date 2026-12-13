@@ -15,15 +15,15 @@ from stockfarm.workers.metadata.download import progress
 from .daily import BATCH_SIZE, authorize
 
 
-def received(size: int, total: int | None) -> None:
+def received(size: int, total: int | None, offset: int = 0) -> None:
     progress(
-        0,
+        offset,
         f"通达信整包 · {size / 1048576:.1f} MiB",
         transfer={"unit": "bytes", "rows": size, "pages": size, "total": total},
     )
 
 
-def main(start: str, end: str, mode: str) -> None:
+def main(start: str, end: str, mode: str, offset: int = 0) -> None:
     root = data_directory()
     first, last = day_number(start), day_number(end)
     with store(root) as db:
@@ -31,8 +31,8 @@ def main(start: str, end: str, mode: str) -> None:
         stocks = equities(db, first, last)
         if not dates or not stocks:
             raise ValueError("所选区间没有待导入的交易日或证券")
-        progress(0, "正在读取通达信沪深京日线完整包")
-        path = download(root, received)
+        progress(offset, "正在读取通达信沪深京日线完整包")
+        path = download(root, lambda size, total: received(size, total, offset))
         with ZipFile(path) as archive:
             files = members(archive)
             symbols = sorted(stocks.keys() & files.keys())
@@ -41,7 +41,8 @@ def main(start: str, end: str, mode: str) -> None:
                 raise ValueError("整包未匹配到本地沪深 A 股")
             missing = len(stocks) - total
             progress(
-                DOWNLOAD, f"匹配 {total} 只股票，区间内 {missing} 只未匹配，保留原数据"
+                DOWNLOAD + offset,
+                f"匹配 {total} 只股票，区间内 {missing} 只未匹配，保留原数据",
             )
             written = records = 0
             began = monotonic()
@@ -65,7 +66,7 @@ def main(start: str, end: str, mode: str) -> None:
                 records += len(batch)
                 done = start_at + len(group)
                 progress(
-                    DOWNLOAD,
+                    DOWNLOAD + offset,
                     f"已处理 {done}/{total} 只 · 写入 {written:,} 条",
                     transfer={
                         "unit": "stock",
@@ -82,7 +83,7 @@ def main(start: str, end: str, mode: str) -> None:
             if not records:
                 raise ValueError("整包在所选区间内没有可用量价记录，请检查文件更新时间")
             progress(
-                DIRECT_DONE,
+                DIRECT_DONE + offset,
                 f"整包导入完成 · 写入 {written:,} 条日 K · 未匹配 {missing} 只",
             )
 

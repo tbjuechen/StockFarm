@@ -43,12 +43,15 @@ def authorize(report=progress) -> None:
         raise RuntimeError("Commit authorization missing")
 
 
-def sync(selected: Sequence[Dataset]) -> None:
+def sync(selected: Sequence[Dataset], *, batch_commit=None) -> None:
     path = data_directory() / "metadata.db"
     steps = selected_steps(selected)
 
     def report(step, message, **metrics):
-        progress(steps.index(step), message, **metrics)
+        if batch_commit:
+            progress(0, message)
+        else:
+            progress(steps.index(step), message, **metrics)
 
     today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
     raw = download(today, report, selected, *references(path, selected))
@@ -58,9 +61,9 @@ def sync(selected: Sequence[Dataset]) -> None:
     publish(
         path,
         snapshot,
-        before_commit=lambda: authorize(report),
+        before_commit=batch_commit or (lambda: authorize(report)),
         selected=selected,
-        run_id=os.environ["STOCKFARM_RUN_ID"],
+        run_id=os.environ["STOCKFARM_RUN_ID"] + (":metadata" if batch_commit else ""),
     )
 
 

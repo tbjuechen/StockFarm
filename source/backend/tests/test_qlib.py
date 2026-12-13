@@ -181,3 +181,59 @@ def test_qlib_batch_chart_and_resume(tmp_path, monkeypatch):
         assert quote["bars"][0]["pe_ttm"] == -9
         assert not quote["adjustment_ready"]
     cache.close()
+
+
+def test_pipeline_offline(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from test_archive import fixture, seed
+    from test_daily import ROWS
+    from test_processes import wait_state
+
+    from stockfarm.main import app
+    from stockfarm.services.backfill.daily import normalize
+    from stockfarm.storage.repositories.bars.daily import (
+        plan,
+        save_day,
+        store,
+        universe,
+    )
+
+    seed(tmp_path)
+    fixture(tmp_path / "local.zip")
+    full(tmp_path / NEXT, CAL + (NEXT + "\n").encode())
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_METADATA_AUTO", "0")
+    monkeypatch.setenv("STOCKFARM_TDX_ZIP", str(tmp_path / "local.zip"))
+    monkeypatch.setenv("STOCKFARM_QLIB_DIR", str(tmp_path / NEXT))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    (tmp_path / "baostock.py").write_text("raise AssertionError('unexpected SDK call')")
+    with TestClient(app) as client:
+        for expected in (2, 0):
+            assert client.post("/api/daily/pipeline/bootstrap").status_code == 202
+            run = wait_state(client, "succeeded")
+            assert run["transfers"]["4"]["factors"] == expected
+            assert (
+                client.get("/api/daily/bars/600000.SH").json()["factor_source"]
+                == "qlib"
+            )
+        with store(tmp_path) as db:
+            day = 20261211
+            assert len(plan(db, 20261210, day).days) == 2
+            save_day(
+                db,
+                day,
+                "complete",
+                *normalize(day, ROWS, universe(db)),
+                lambda: None,
+                factors=[],
+            )
+        assert client.post("/api/daily/pipeline/update").status_code == 202
+        assert wait_state(client, "succeeded")["transfers"]["4"]["reused"] == 1
+        assert (
+            client.post(
+                "/api/daily/backfill",
+                json={"source": "qlib", "start": NEXT, "end": NEXT, "mode": "full"},
+            ).status_code
+            == 202
+        )
+        assert wait_state(client, "succeeded")["transfers"]["1"]["records"] == 1

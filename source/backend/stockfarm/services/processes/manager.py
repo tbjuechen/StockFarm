@@ -11,7 +11,15 @@ from uuid import uuid4
 from stockfarm.storage.backends.sqlite import activity
 
 from .performance import Performance
-from .progress import DIRECT_DONE, DOWNLOAD, RECONCILE, RECONCILED_DONE, TransferMetrics
+from .progress import (
+    DIRECT_DONE,
+    DOWNLOAD,
+    PIPELINE_DONE,
+    PIPELINE_IMPORT,
+    RECONCILE,
+    RECONCILED_DONE,
+    TransferMetrics,
+)
 
 TERMINAL = {"succeeded", "cancelled", "failed", "unknown"}
 
@@ -136,16 +144,36 @@ class ProcessManager:
                 reconcile = run.options.get(
                     "strategy"
                 ) == "stock" and not run.options.get("symbol")
-                metric = run.transfers.get(RECONCILE if reconcile else DOWNLOAD, {})
+                source = run.options.get("source")
+                combined = source in ("bootstrap", "update")
+                step = (
+                    PIPELINE_IMPORT
+                    if combined
+                    else RECONCILE
+                    if reconcile
+                    else DOWNLOAD
+                )
+                done = (
+                    PIPELINE_DONE
+                    if combined
+                    else RECONCILED_DONE
+                    if reconcile
+                    else DIRECT_DONE
+                )
+                metric = run.transfers.get(step, {})
                 if (
                     process.returncode
-                    or run.step != (RECONCILED_DONE if reconcile else DIRECT_DONE)
+                    or run.step != done
+                    or (combined or source == "qlib")
+                    and not metric.get("release")
                     or metric.get("rows") != metric.get("total")
                 ):
                     raise RuntimeError("回补未完成，已提交的数据保留，请查看日志")
                 run.finish(
                     "succeeded",
-                    f"整包已写入 {metric['bars']:,} 条日 K · 未匹配 {metric['missing']} 只"
+                    f"Qlib {metric['release']} · 新写因子 {metric['factors']:,} 条 · 指标 {metric['records']:,} 条 · 未匹配 {metric['missing']} 只"
+                    if combined or source == "qlib"
+                    else f"整包已写入 {metric['bars']:,} 条日 K · 未匹配 {metric['missing']} 只"
                     if run.options.get("source") == "tdx"
                     else f"{run.options['symbol']} 日 K 已同步"
                     if run.options.get("symbol")

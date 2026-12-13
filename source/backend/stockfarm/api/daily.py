@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api/daily", tags=["daily"])
 
 
 class Backfill(BaseModel, extra="forbid"):
-    source: Literal["baostock", "tdx"] = "baostock"
+    source: Literal["baostock", "tdx", "qlib"] = "baostock"
     start: date
     end: date
     mode: Literal["incremental", "full"] = "incremental"
@@ -48,7 +48,7 @@ def preview(request: Request, body: Backfill):
                 db,
                 int(body.start.strftime("%Y%m%d")),
                 int(body.end.strftime("%Y%m%d")),
-                body.mode == "full" and body.source != "tdx",
+                body.source == "qlib" or (body.mode == "full" and body.source != "tdx"),
             ).summary
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -63,6 +63,14 @@ async def backfill(request: Request, body: Backfill):
     if not run_id:
         raise HTTPException(409, "已有数据任务正在执行")
     return {"id": run_id, **info}
+
+
+@router.post("/pipeline/{action}", status_code=202)
+async def pipeline(request: Request, action: Literal["bootstrap", "update"]):
+    run_id = request.app.state.metadata.request_pipeline(action, cutoff().isoformat())
+    if not run_id:
+        raise HTTPException(409, "已有数据任务正在执行")
+    return {"id": run_id}
 
 
 @router.get("/search")

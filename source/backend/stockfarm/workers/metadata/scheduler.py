@@ -66,9 +66,46 @@ class MetadataScheduler:
         self.requested.set()
         return self.pending.id
 
+    def request_pipeline(
+        self,
+        source: str,
+        end: str,
+        start: str = "1990-12-19",
+        mode: str = "incremental",
+    ):
+        if self.running or self.requested.is_set():
+            return False
+        stages = ["Qlib 下载与校验", "导入因子与估值", "完成"]
+        if source == "bootstrap":
+            stages = ["基础元数据", "下载整包", "导入量价", *stages]
+        elif source == "update":
+            stages = ["基础元数据", "按日更新", "日 K 完成", *stages]
+        name = {
+            "bootstrap": "一键初始化",
+            "update": "每日增量",
+            "qlib": "Qlib 因子与估值",
+        }[source]
+        run = self.manager.register(name, "手动", stages, ("bars_1d",))
+        run.options = {
+            "source": source,
+            "start": start,
+            "end": end,
+            "mode": mode,
+            "strategy": "archive",
+            "workers": 1,
+        }
+        run.log(f"{name} · {start} 至 {end} · {mode}")
+        self.pending = run
+        self.requested.set()
+        return run.id
+
     def request_daily(self, options, symbol=None):
         if self.running or self.requested.is_set():
             return False
+        if options.source == "qlib":
+            return self.request_pipeline(
+                "qlib", options.end.isoformat(), options.start.isoformat(), options.mode
+            )
         archive = options.source == "tdx"
         run = self.manager.register(
             "通达信日 K 整包"
@@ -146,7 +183,13 @@ class MetadataScheduler:
                 elif daily:
                     opts = run.options
                     archive = opts.get("source") == "tdx"
-                    module = "archive" if archive else "daily"
+                    module = (
+                        "qlib"
+                        if opts.get("source") in ("bootstrap", "update", "qlib")
+                        else "archive"
+                        if archive
+                        else "daily"
+                    )
                     command = [
                         sys.executable,
                         "-u",
@@ -156,7 +199,9 @@ class MetadataScheduler:
                         opts["end"],
                         opts["mode"],
                     ]
-                    if not archive:
+                    if module == "qlib":
+                        command.append(opts["source"])
+                    elif not archive:
                         command.extend([opts["strategy"], str(opts["workers"])])
                         if opts.get("symbol"):
                             command.append(opts["symbol"])
