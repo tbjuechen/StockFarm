@@ -1,4 +1,5 @@
 import asyncio
+from itertools import pairwise
 
 import httpx
 import pytest
@@ -377,6 +378,160 @@ def test_closed_no_requests_and_subscription_expires(monkeypatch):
             feed.heartbeat("000001.SH", closed=True)
             await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=0.5)
             assert not feed.active
+        finally:
+            await feed.close()
+
+    asyncio.run(run())
+
+
+def test_fetch_batch_parses_quotes_and_skips_suspended():
+    from stockfarm.providers.tencent.intraday import BATCH_SIZE, fetch_batch
+
+    q = [""] * 49
+    q[2:7] = ["600000", "10.2", "10", "10.1", "12"]
+    q[30] = "20261211143000"
+    q[33:35] = ["10.3", "10"]
+    q[37:39] = ["1.2", "2"]
+    q[47:49] = ["11", "9"]
+    valid_line = f'v_sh600000="1~浦发银行~{"~".join(q[2:])}";'
+    suspended = ["000001", "0.00", "10.00", "0.00", "0"] + [""] * 34
+    suspended[28] = "20261211143000"
+    suspended_line = f'v_sz000001="51~平安银行~{"~".join(suspended)}";'
+    payload = (valid_line + "\n" + suspended_line).encode("gbk")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "qt.gtimg.cn"
+        assert request.url.path == "/q=sh600000,sz000001"
+        return httpx.Response(200, content=payload)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            result = await fetch_batch(
+                client, ["600000.SH", "000001.SZ"], "qt.gtimg.cn"
+            )
+            assert list(result) == ["600000.SH"]
+            bar = result["600000.SH"]["bar"]
+            assert (
+                bar["close"],
+                bar["volume"],
+                bar["limit_up"],
+                bar["limit_down"],
+            ) == (
+                10.2,
+                1200,
+                11.0,
+                9.0,
+            )
+            with pytest.raises(ValueError, match="invalid batch size"):
+                await fetch_batch(client, [], "qt.gtimg.cn")
+            with pytest.raises(ValueError, match="invalid batch size"):
+                await fetch_batch(
+                    client,
+                    [f"{i:06d}.SH" for i in range(BATCH_SIZE + 1)],
+                    "qt.gtimg.cn",
+                )
+
+    asyncio.run(run())
+
+
+def test_market_pool_rotation_and_reload():
+    from stockfarm.services.realtime.market import MarketPool
+
+    pool = MarketPool(batch_size=2)
+    pool.reload(["000001.SZ", "000002.SZ", "600000.SH", "600004.SH", "600006.SH"])
+    assert pool.batch() == ["000001.SZ", "000002.SZ"]
+    assert pool.batch() == ["600000.SH", "600004.SH"]
+    pool.snapshots["000001.SZ"] = {"time": "10:00:00", "bar": {"trade_date": 20261211}}
+    pool.snapshots["600006.SH"] = {"time": "10:00:00", "bar": {"trade_date": 20261211}}
+    # Reload removes delisted 000001.SZ and appends new 600009.SH without resetting position.
+    pool.reload(["000002.SZ", "600000.SH", "600004.SH", "600006.SH", "600009.SH"])
+    assert "000001.SZ" not in pool.snapshots
+    assert "600006.SH" in pool.snapshots
+    assert pool.batch() == ["600006.SH", "000002.SZ"]
+    assert pool.batch() == ["600000.SH", "600004.SH"]
+    assert pool.batch() == ["600009.SH", "600006.SH"]
+
+
+def test_market_batch_load_balancing_cooldown_and_global_qps(monkeypatch):
+    async def run():
+        clock_interval = 0.03
+        feed = intraday.IntradayFeed(
+            interval=0.01,
+            ttl=0.2,
+            endpoints=(("detail-a", "https://detail.example"),),
+            batch_endpoints=("batch-a", "batch-b"),
+            batch_size=2,
+            clock_interval=clock_interval,
+            jitter=0.0,
+            rate_limit_cooldown=10.0,
+        )
+        feed.market.reload(["600000.SH", "600004.SH", "600006.SH"])
+        events = []
+
+        async def fake_batch(client, symbols, host):
+            now = intraday.monotonic()
+            events.append(("batch", host, list(symbols), now))
+            if host == "batch-b":
+                raise http_error(501, f"https://{host}/q=...")
+            return {
+                s: {"time": "10:00:00", "bar": {"trade_date": 20261211, "close": 10.0}}
+                for s in symbols
+            }
+
+        async def fake_detail(client, symbol, url):
+            now = intraday.monotonic()
+            events.append(("detail", url, [symbol], now))
+            return {
+                "time": "10:00:00",
+                "bar": {"trade_date": 20261211, "close": 10.0},
+                "points": [],
+            }
+
+        monkeypatch.setattr(intraday, "fetch_batch", fake_batch)
+        monkeypatch.setattr(intraday, "fetch", fake_detail)
+        try:
+            await feed.start_market()
+            # Wait for 4 batch attempts: batch-a (ok), batch-b (501 -> cooldown), batch-a, batch-a.
+            deadline = intraday.monotonic() + 1.0
+            while len(events) < 4 and intraday.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            hosts = [e[1] for e in events[:4]]
+            assert hosts == ["batch-a", "batch-b", "batch-a", "batch-a"]
+            # Switching after failure must still obey the global 1 QPS clock.
+            for prev, curr in pairwise(events[:4]):
+                assert curr[3] - prev[3] >= clock_interval * 0.8
+
+            summary = feed.summary()["market"]
+            assert summary["qps"] == 1
+            assert summary["batch_size"] == 2
+            assert summary["size"] == 3
+            assert summary["cached"] == 3
+            assert summary["healthy_nodes"] == 1
+            assert summary["total_nodes"] == 2
+            nodes = {n["name"]: n for n in summary["nodes"]}
+            assert nodes["batch-a"]["state"] == "ok"
+            assert nodes["batch-b"]["state"] == "cooldown"
+            assert "501" in nodes["batch-b"]["error"]
+
+            # Detail requests share the same global 1 QPS clock with market batches.
+            count_before = len(events)
+            feed.heartbeat("600000.SH", closed=False)
+            deadline = intraday.monotonic() + 1.0
+            while (
+                not any(e[0] == "detail" for e in events[count_before:])
+                and intraday.monotonic() < deadline
+            ):
+                await asyncio.sleep(0.01)
+            assert any(e[0] == "detail" for e in events[count_before:])
+            for prev, curr in pairwise(events):
+                assert curr[3] - prev[3] >= clock_interval * 0.8
+
+            # Pausing when market closes stops further batch requests.
+            feed._session(True, False)
+            await asyncio.sleep(0.01)
+            paused_count = len(events)
+            await asyncio.sleep(clock_interval * 2.5)
+            assert len(events) == paused_count
         finally:
             await feed.close()
 
