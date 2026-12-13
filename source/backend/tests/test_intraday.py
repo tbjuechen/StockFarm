@@ -34,6 +34,18 @@ def test_minutes():
     assert result["bar"]["volume"] == 1200
     a, b = result["points"]
     assert (a["volume"], b["volume"], a["average"]) == (1000, 200, 10.1)
+    q[38] = ""
+    assert parse(data, code)["bar"]["turnover_rate"] is None
+    for field, bad in [(3, "nan"), (6, "-1"), (30, ""), (37, "inf"), (38, "-1")]:
+        old = q[field]
+        q[field] = bad
+        with pytest.raises(ValueError):
+            parse(data, code)
+        q[field] = old
+    data["data"][code]["qt"][code] = q[:38]
+    with pytest.raises(ValueError, match="incomplete"):
+        parse(data, code)
+    data["data"][code]["qt"][code] = q
     rows[1] = "1301 10.2 9 12140"
     with pytest.raises(ValueError):
         parse(data, code)

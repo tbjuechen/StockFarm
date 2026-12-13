@@ -1,6 +1,7 @@
 """Tencent minute series and the quote bundled with the same response."""
 
 from datetime import datetime
+from enum import IntEnum
 from math import isfinite
 from time import time_ns
 
@@ -15,27 +16,59 @@ ENDPOINTS = (
 URL = ENDPOINTS[0][1]
 
 
-def number(value):
+class QuoteField(IntEnum):
+    """Offsets in Tencent's qt array. Prices in yuan, time in Shanghai local time."""
+
+    CODE = 2
+    CLOSE = 3
+    PREV_CLOSE = 4
+    OPEN = 5
+    VOLUME_LOTS = 6
+    TIMESTAMP = 30
+    HIGH = 33
+    LOW = 34
+    TURNOVER_TEN_THOUSAND_YUAN = 37
+    TURNOVER_PERCENT = 38
+
+
+def number(value: str) -> float:
     n = float(value)
     if not isfinite(n) or n < 0:
         raise ValueError("invalid quote")
     return n
 
 
-def parse(payload, code):
+def parse(payload: dict, code: str) -> dict:
     item = payload["data"][code]
     quote = item["qt"][code]
     series = item["data"]
-    stamp = quote[30]
+    if (
+        not isinstance(quote, (list, tuple))
+        or len(quote) <= QuoteField.TURNOVER_PERCENT
+    ):
+        raise ValueError("incomplete Tencent quote")
+    stamp = quote[QuoteField.TIMESTAMP]
+    if not isinstance(stamp, str) or len(stamp) != 14:
+        raise ValueError("invalid Tencent timestamp")
+    lots = int(quote[QuoteField.VOLUME_LOTS])
+    if lots < 0:
+        raise ValueError("invalid quote volume")
+    shares = lots * 100
+    rate = quote[QuoteField.TURNOVER_PERCENT]
     dt = datetime.strptime(stamp, "%Y%m%d%H%M%S")
-    if quote[2] != code[2:] or stamp[:8] != series["date"]:
+    if quote[QuoteField.CODE] != code[2:] or stamp[:8] != series["date"]:
         raise ValueError("mismatched quote")
-    close, prev, opening, high, low = (number(quote[i]) for i in (3, 4, 5, 33, 34))
+    close = number(quote[QuoteField.CLOSE])
+    prev = number(quote[QuoteField.PREV_CLOSE])
+    opening = number(quote[QuoteField.OPEN])
+    high = number(quote[QuoteField.HIGH])
+    low = number(quote[QuoteField.LOW])
     if not (prev and 0 < low <= close <= high and low <= opening <= high):
         raise ValueError("invalid price")
     points = []
     previous = 0
     for row in series["data"]:
+        # Minute rows carry cumulative volume in lots and cumulative turnover in yuan.
         minute, price, lots, amount = row.split()[:4]
         if not ("0930" <= minute <= "1130" or "1300" <= minute <= "1500"):
             continue
@@ -65,9 +98,9 @@ def parse(payload, code):
             "low": low,
             "close": close,
             "prev_close": prev,
-            "volume": int(quote[6]) * 100,
-            "turnover": number(quote[37]) * 10000,
-            "turnover_rate": number(quote[38]) / 100 if quote[38] else None,
+            "volume": shares,
+            "turnover": number(quote[QuoteField.TURNOVER_TEN_THOUSAND_YUAN]) * 10000,
+            "turnover_rate": number(rate) / 100 if rate else None,
         },
         "points": points,
     }
