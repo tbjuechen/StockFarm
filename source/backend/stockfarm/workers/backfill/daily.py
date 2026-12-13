@@ -5,13 +5,14 @@ import sys
 from sqlite3 import IntegrityError
 from time import monotonic
 
+from stockfarm.providers.baostock.daily import DownloadJob
 from stockfarm.services.backfill.daily import (
     INDEX_SYMBOL,
     normalize,
     normalize_index,
     normalize_stock,
 )
-from stockfarm.services.backfill.factors import normalize_factors
+from stockfarm.services.backfill.factors import FactorSet, normalize_factors
 from stockfarm.services.metadata.snapshot import day_number
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.bars.daily import (
@@ -86,7 +87,7 @@ def by_stock(db, full, days, stocks, workers, single=False):
     db.execute("PRAGMA main.cache_size=-65536")
     db.execute("PRAGMA meta.cache_size=-65536")
     planned, specs, coverage = stock_plan(db, days, stocks, full)
-    jobs = [(key, iso(first), iso(last)) for key, first, last in planned]
+    jobs = [DownloadJob(key, iso(first), iso(last)) for key, first, last in planned]
     reused = len(specs) - len(jobs)
     metrics = stats(len(specs))
     metrics.update(
@@ -125,7 +126,7 @@ def by_stock(db, full, days, stocks, workers, single=False):
         save_batch(
             db, batch, authorize, affected, factor_sets=factor_sets, selected=dates
         )
-        metrics["factors"] += sum(len(item[3]) for item in factor_sets)
+        metrics["factors"] += sum(len(item.factors) for item in factor_sets)
         factor_sets.clear()
         invalidate.difference_update(affected)
         elapsed = round((monotonic() - began) * 1000)
@@ -159,7 +160,9 @@ def by_stock(db, full, days, stocks, workers, single=False):
         else:
             batch.append(data)
             factor_sets.append(
-                (pk, first, last, [row for row in factors if row[1] in dates])
+                FactorSet(
+                    pk, first, last, [row for row in factors if row.ex_date in dates]
+                )
             )
             metrics["rows"] += 1
             metrics["records"] = metrics.get("records", 0) + len(rows)
@@ -202,7 +205,7 @@ def sync_index(db, start, end):
     metrics = stats(1)
     metrics.pop("factors")
     metrics.update(unit="stock", batch_size=1, range=f"{start} 至 {end}")
-    for _, (rows, _) in download([(code, start, end)], 1, metrics):
+    for _, (rows, _) in download([DownloadJob(code, start, end)], 1, metrics):
         bars, skipped = normalize_index(pk, rows, dates)
         if skipped:
             progress(
@@ -247,7 +250,7 @@ def main(start, end, mode, strategy, workers, symbol=None):
             metrics = stats(len(days))
             progress(1, f"计划回补 {len(days)} 个交易日", transfer=metrics)
             for dt, rows in download(
-                [(iso(day), None, None) for day in days], workers, metrics
+                [DownloadJob(iso(day)) for day in days], workers, metrics
             ):
                 metrics["message"] = publish(db, day_number(dt), rows, stocks, metrics)
             verify(metrics)

@@ -1,13 +1,35 @@
 """Validate sparse corporate-action events before publishing their paired bars."""
 
+from collections.abc import Iterable, Mapping
 from math import isfinite
+from typing import NamedTuple
 
+from stockfarm.providers.baostock.daily import RawRow
 from stockfarm.services.metadata.snapshot import A_SHARE, day_number
 
-FACTOR_FIELDS = "code dividOperateDate foreAdjustFactor backAdjustFactor adjustFactor"
+
+class AdjustmentFactor(NamedTuple):
+    instrument_id: int
+    ex_date: int
+    fore_adjust_factor: float
+    back_adjust_factor: float
+    adjust_factor: float
 
 
-def normalize_factors(rows, ids, first, last, symbol=None):
+class FactorSet(NamedTuple):
+    instrument_id: int
+    first: int
+    last: int
+    factors: list[AdjustmentFactor]
+
+
+def normalize_factors(
+    rows: Iterable[RawRow],
+    ids: Mapping[str, int],
+    first: int,
+    last: int,
+    symbol: str | None = None,
+) -> list[AdjustmentFactor]:
     seen = set()
     factors = []
     for code, date, fore, back, adjust in rows:
@@ -25,5 +47,5 @@ def normalize_factors(rows, ids, first, last, symbol=None):
         if (code, day) in seen or not all(isfinite(v) and v > 0 for v in values):
             raise ValueError(f"复权因子重复或无效 {code} {date}")
         seen.add((code, day))
-        factors.append((ids[code], day, *values))
+        factors.append(AdjustmentFactor(ids[code], day, *values))
     return factors

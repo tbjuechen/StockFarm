@@ -8,14 +8,19 @@ def check(result):
         raise RuntimeError(f"BaoStock {result.error_code}: {result.error_msg}")
 
 
-def read_rows(result, fields, on_page=None):
+def read_rows(result, fields: str, on_page=None) -> list[tuple[str, ...]]:
     check(result)
     columns = [result.fields.index(field) for field in fields.split()]
+    required = max(columns) + 1
     rows = []
     page = 0
     while result.next():
         row = result.get_row_data()
-        rows.append(tuple(row[i].strip() for i in columns))
+        if not row or len(row) < required:
+            raise ValueError("Incomplete BaoStock row")
+        rows.append(
+            tuple(row[i].strip() if row[i] is not None else "" for i in columns)
+        )
         # Report before next() blocks waiting for the next network page.
         if on_page and result.cur_row_num == len(result.data):
             page += 1

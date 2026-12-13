@@ -6,15 +6,21 @@ import os
 import random
 import socket
 import time
+from collections.abc import Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import suppress
 from datetime import date
 from time import monotonic
 
-from stockfarm.providers.baostock.metadata import check, read_rows
-from stockfarm.services.backfill.daily import FIELDS, INDEX_CODE
-from stockfarm.services.backfill.factors import FACTOR_FIELDS
+from stockfarm.providers.baostock.daily import (
+    DownloadJob,
+    DownloadResult,
+    RawRow,
+    query_rows,
+)
+from stockfarm.providers.baostock.metadata import check
+from stockfarm.services.backfill.daily import INDEX_CODE
 from stockfarm.workers.metadata.download import progress
 
 FETCH_ATTEMPTS = 3
@@ -30,7 +36,7 @@ RETRYABLE_ERRORS = (
 )
 
 
-def iso(day):
+def iso(day: int) -> str:
     return date.fromisoformat(str(day)).isoformat()
 
 
@@ -56,45 +62,28 @@ def count_request():
         requests.value += 1
 
 
-def _fetch_once(bs, job, factors):
-    key, start, end = job
-    count_request()
-    if factors:
-        result = (
-            bs.query_adjust_factor(code=key, start_date=start, end_date=end)
-            if start
-            else bs.query_daily_adjust_factor(date=key)
-        )
-    elif start:
-        result = bs.query_history_k_data_plus(
-            key, FIELDS.replace(" ", ","), start, end, "d", "3"
-        )
-    else:
-        result = bs.query_daily_history_k_AStock(date=key)
-
-    def page(*_):
-        if len(result.data) == int(result.per_page_count):
-            count_request()
-
-    return read_rows(result, FACTOR_FIELDS if factors else FIELDS, page)
-
-
-def fetch(job, attempts=FETCH_ATTEMPTS, retry_base=RETRY_BASE_SECONDS):
+def fetch(
+    job: DownloadJob,
+    attempts: int = FETCH_ATTEMPTS,
+    retry_base: float = RETRY_BASE_SECONDS,
+) -> DownloadResult:
     import baostock as bs
 
     rows = _retry(bs, job, False, attempts, retry_base)
-    if job[0] == INDEX_CODE:
-        return rows, []
+    if job.key == INDEX_CODE:
+        return DownloadResult(rows, [])
     # A transient failure of the second request must not re-download thousands of candles.
     factors = _retry(bs, job, True, attempts, retry_base)
-    return rows, factors
+    return DownloadResult(rows, factors)
 
 
-def _retry(bs, job, factors, attempts, retry_base):
+def _retry(
+    bs, job: DownloadJob, factors: bool, attempts: int, retry_base: float
+) -> list[RawRow]:
     last_error = None
     for attempt in range(1, attempts + 1):
         try:
-            return _fetch_once(bs, job, factors)
+            return query_rows(bs, job, factors, count_request)
         except RETRYABLE_ERRORS as exc:
             last_error = exc
             if attempt >= attempts:
@@ -108,7 +97,9 @@ def _retry(bs, job, factors, attempts, retry_base):
     raise RuntimeError(f"{kind}下载失败 · {last_error}") from last_error
 
 
-def download(jobs, workers, metrics):
+def download(
+    jobs: Sequence[DownloadJob], workers: int, metrics
+) -> Iterator[tuple[str, DownloadResult]]:
     """Bound outstanding results to one batch per worker, consume in completion order."""
     if not jobs:
         return
@@ -135,8 +126,8 @@ def download(jobs, workers, metrics):
     ) as pool:
         while True:
             while len(pending) < size and (job := next(todo, None)):
-                pending[pool.submit(fetch, job)] = job[0]
-                report(f"正在下载 {job[0]}", job[0])
+                pending[pool.submit(fetch, job)] = job.key
+                report(f"正在下载 {job.key}", job.key)
             if not pending:
                 break
             done, _ = wait(pending, timeout=2, return_when=FIRST_COMPLETED)

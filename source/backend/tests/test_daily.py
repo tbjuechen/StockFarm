@@ -90,7 +90,7 @@ def test_daily_process_resume(tmp_path, monkeypatch):
     from test_processes import wait_state
 
     from stockfarm.main import app
-    from stockfarm.services.backfill.daily import FIELDS
+    from stockfarm.providers.baostock.daily import FIELDS
 
     seed(tmp_path)
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
@@ -142,7 +142,7 @@ def test_two_download_workers(tmp_path, monkeypatch, strategy):
     from test_processes import wait_state
 
     from stockfarm.main import app
-    from stockfarm.services.backfill.daily import FIELDS
+    from stockfarm.providers.baostock.daily import FIELDS
 
     seed(tmp_path)
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
@@ -336,7 +336,7 @@ def test_sync_one_stock(tmp_path, monkeypatch):
     from test_processes import wait_state
 
     from stockfarm.main import app
-    from stockfarm.services.backfill.daily import FIELDS
+    from stockfarm.providers.baostock.daily import FIELDS
 
     seed(tmp_path)
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
@@ -493,7 +493,7 @@ def test_pool_fetch_reconnects_and_retries(monkeypatch):
     import sys
     import types
 
-    from stockfarm.services.backfill.daily import FIELDS
+    from stockfarm.providers.baostock.daily import FIELDS
     from stockfarm.workers.backfill import pool
 
     class Lock:
@@ -561,7 +561,9 @@ def test_pool_fetch_reconnects_and_retries(monkeypatch):
     monkeypatch.setattr(pool, "requests", Counter(), raising=False)
 
     rows, events_rows = pool.fetch(
-        ("sh.600000", "2026-12-11", "2026-12-11"), attempts=3, retry_base=0
+        pool.DownloadJob("sh.600000", "2026-12-11", "2026-12-11"),
+        attempts=3,
+        retry_base=0,
     )
     assert len(rows) == 1 and not events_rows
     assert calls == 2
@@ -576,7 +578,7 @@ def test_download_isolates_single_stock_failure_and_allows_resume(
     from test_processes import wait_state
 
     from stockfarm.main import app
-    from stockfarm.services.backfill.daily import FIELDS
+    from stockfarm.providers.baostock.daily import FIELDS
 
     seed(tmp_path)
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
@@ -752,3 +754,43 @@ def test_stock_incremental_preserves_factors_between_missing_dates(
         assert db.execute(
             "SELECT ex_date,back_adjust_factor FROM adjustment_factors ORDER BY ex_date"
         ).fetchall() == [(20261210, 1.2), (20261211, 2)]
+
+
+def test_named_bar_bindings_ignore_provider_column_order(tmp_path):
+    from stockfarm.providers.baostock.daily import FIELDS
+    from stockfarm.providers.baostock.metadata import read_rows
+    from stockfarm.services.backfill.daily import DailyBar
+
+    class Result:
+        fields = FIELDS.split()[::-1]
+        data = (ROWS[0][::-1],)
+        per_page_count = 2000
+        error_code = "0"
+        cur_row_num = 0
+
+        def next(self):
+            return self.cur_row_num < len(self.data)
+
+        def get_row_data(self):
+            self.cur_row_num += 1
+            return self.data[self.cur_row_num - 1]
+
+    seed(tmp_path)
+    with store(tmp_path) as db:
+        rows = read_rows(Result(), FIELDS)
+        bars, statuses = normalize(20261211, [*rows, ROWS[1]], universe(db))
+        (bar,) = bars
+        assert bar.open == 101234 and bar.prev_close == 90000 and bar.amount == 123457
+        assert bar.ps_ttm is None and bar.pcf_ncf_ttm == 1.2
+        save_day(db, 20261211, "named", bars, statuses, lambda: None, factors=[])
+        # Select by the named model's fields independently of physical column order.
+        assert (
+            db.execute(
+                "SELECT " + ", ".join(DailyBar._fields) + " FROM bars_1d"
+            ).fetchone()
+            == bar
+        )
+    broken = Result()
+    broken.data = [("short",)]
+    with pytest.raises(ValueError, match="Incomplete BaoStock row"):
+        read_rows(broken, FIELDS)
