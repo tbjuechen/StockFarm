@@ -214,7 +214,7 @@ def save_day(
         db.execute(
             """
             DELETE FROM bars_1d
-            WHERE trade_date = ? AND source = 'baostock'
+            WHERE trade_date = ? AND source IN ('baostock', 'tdx')
               AND instrument_id NOT IN (SELECT id FROM meta.instruments WHERE asset_type = 'INDEX')
             """,
             (day,),
@@ -324,7 +324,7 @@ def save_batch(
                 ((d,) for d in invalidate),
             )
         db.executemany(
-            "DELETE FROM bars_1d WHERE instrument_id = ? AND trade_date = ? AND source = 'baostock'",
+            "DELETE FROM bars_1d WHERE instrument_id = ? AND trade_date = ? AND source IN ('baostock', 'tdx')",
             ((s.pk, s.day) for _, statuses in batch for s in statuses if not s.trading),
         )
         db.executemany(
