@@ -29,6 +29,7 @@ class TransferMetrics(TypedDict, total=False):
     bars: int
     factors: int
     suspended: int
+    missing: int
     skipped: int
     failed: int
     message: str

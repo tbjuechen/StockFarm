@@ -145,7 +145,9 @@ class ProcessManager:
                     raise RuntimeError("回补未完成，已提交的数据保留，请查看日志")
                 run.finish(
                     "succeeded",
-                    f"{run.options['symbol']} 日 K 已同步"
+                    f"整包已写入 {metric['bars']:,} 条日 K · 未匹配 {metric['missing']} 只"
+                    if run.options.get("source") == "tdx"
+                    else f"{run.options['symbol']} 日 K 已同步"
                     if run.options.get("symbol")
                     else "股票已分批入库，交易日已核对"
                     if run.options.get("strategy") == "stock"

@@ -1,4 +1,4 @@
-"""One API process owns one BaoStock download at a time."""
+"""One API process owns one data download at a time."""
 
 import asyncio
 import logging
@@ -69,10 +69,17 @@ class MetadataScheduler:
     def request_daily(self, options, symbol=None):
         if self.running or self.requested.is_set():
             return False
+        archive = options.source == "tdx"
         run = self.manager.register(
-            f"{symbol} 日 K" if symbol else "沪深 A 股日 K",
+            "通达信日 K 整包"
+            if archive
+            else f"{symbol} 日 K"
+            if symbol
+            else "沪深 A 股日 K",
             "手动",
-            ["连接", "同步日 K", "完成"]
+            ["下载整包", "导入量价", "完成"]
+            if archive
+            else ["连接", "同步日 K", "完成"]
             if symbol
             else ["连接", "按股票下载", "核对交易日", "完成"]
             if options.strategy == "stock"
@@ -80,10 +87,14 @@ class MetadataScheduler:
             ("bars_1d",),
         )
         run.options = options.model_dump(mode="json")
+        if archive:
+            run.options.update(strategy="archive", workers=1)
         if symbol:
             run.options["symbol"] = symbol
         run.log(
-            f"{options.start} 至 {options.end} · {options.mode} · {options.strategy} · {options.workers} 个下载进程"
+            f"{options.start} 至 {options.end} · {options.mode} · 通达信整包"
+            if archive
+            else f"{options.start} 至 {options.end} · {options.mode} · {options.strategy} · {options.workers} 个下载进程"
         )
         self.pending = run
         self.requested.set()
@@ -134,20 +145,24 @@ class MetadataScheduler:
                     run.finish("cancelled", "已取消，未启动下载")
                 elif daily:
                     opts = run.options
+                    archive = opts.get("source") == "tdx"
+                    module = "archive" if archive else "daily"
+                    command = [
+                        sys.executable,
+                        "-u",
+                        "-m",
+                        f"stockfarm.workers.backfill.{module}",
+                        opts["start"],
+                        opts["end"],
+                        opts["mode"],
+                    ]
+                    if not archive:
+                        command.extend([opts["strategy"], str(opts["workers"])])
+                        if opts.get("symbol"):
+                            command.append(opts["symbol"])
                     await self.manager.execute(
                         run,
-                        [
-                            sys.executable,
-                            "-u",
-                            "-m",
-                            "stockfarm.workers.backfill.daily",
-                            opts["start"],
-                            opts["end"],
-                            opts["mode"],
-                            opts["strategy"],
-                            str(opts["workers"]),
-                            *([opts["symbol"]] if opts.get("symbol") else []),
-                        ],
+                        command,
                         {
                             **os.environ,
                             "STOCKFARM_DATA_DIR": str(self.path.parent),

@@ -117,3 +117,43 @@ def test_conditional_download_and_corrupt_replacement(tmp_path, monkeypatch):
         with pytest.raises(BadZipFile):
             download(tmp_path, report)
         assert target.is_file()
+
+
+def test_archive_job_offline(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from test_processes import wait_state
+
+    from stockfarm.main import app
+
+    seed(tmp_path)
+    path = tmp_path / "tdx.zip"
+    fixture(path)
+    monkeypatch.setenv("STOCKFARM_TDX_ZIP", str(path))
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_METADATA_AUTO", "0")
+    body = {
+        "source": "tdx",
+        "start": "2026-12-10",
+        "end": "2026-12-11",
+        "strategy": "stock",
+    }
+    with TestClient(app) as client:
+        assert (
+            client.post(
+                "/api/daily/backfill", json={**body, "source": "invalid"}
+            ).status_code
+            == 422
+        )
+        for mode, expected in [("incremental", 2), ("incremental", 0), ("full", 2)]:
+            response = client.post("/api/daily/backfill", json={**body, "mode": mode})
+            assert response.status_code == 202
+            run = wait_state(client, "succeeded")
+            assert run["options"]["strategy"] == "archive"
+            assert run["transfers"]["0"]["rows"] == path.stat().st_size
+            assert run["transfers"]["1"]["bars"] == expected
+        assert (
+            client.post("/api/daily/plan", json={**body, "source": "baostock"}).json()[
+                "pending"
+            ]
+            == 2
+        )

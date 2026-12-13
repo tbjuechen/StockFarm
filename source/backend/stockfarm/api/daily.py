@@ -18,6 +18,7 @@ router = APIRouter(prefix="/api/daily", tags=["daily"])
 
 
 class Backfill(BaseModel, extra="forbid"):
+    source: Literal["baostock", "tdx"] = "baostock"
     start: date
     end: date
     mode: Literal["incremental", "full"] = "incremental"
@@ -47,7 +48,7 @@ def preview(request: Request, body: Backfill):
                 db,
                 int(body.start.strftime("%Y%m%d")),
                 int(body.end.strftime("%Y%m%d")),
-                body.mode == "full",
+                body.mode == "full" and body.source != "tdx",
             ).summary
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -60,7 +61,7 @@ async def backfill(request: Request, body: Backfill):
         raise HTTPException(409, "所选区间没有需要回补的交易日")
     run_id = request.app.state.metadata.request_daily(body)
     if not run_id:
-        raise HTTPException(409, "已有 BaoStock 任务正在执行")
+        raise HTTPException(409, "已有数据任务正在执行")
     return {"id": run_id, **info}
 
 
@@ -96,5 +97,5 @@ async def sync_stock(request: Request, symbol: str):
     )
     run_id = scheduler.request_daily(options, symbol=symbol)
     if not run_id:
-        raise HTTPException(409, "已有 BaoStock 任务正在执行，请稍后再试")
+        raise HTTPException(409, "已有数据任务正在执行，请稍后再试")
     return {"id": run_id, "symbol": symbol}
