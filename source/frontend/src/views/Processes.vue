@@ -13,6 +13,29 @@ import {
   type PerformanceSample,
   type Run,
 } from "../api/processes";
+
+interface IntradayStatus {
+  closed: boolean;
+  manual: boolean;
+  paused: boolean;
+  interval: number | null;
+  market: {
+    size: number;
+    cached: number;
+    batch_size: number;
+    requested: number;
+    received: number;
+    healthy_nodes: number;
+    total_nodes: number;
+    last_success_at: number | null;
+    error: string;
+    qps: number;
+  };
+}
+const intraday = ref<IntradayStatus>();
+const intradayBusy = ref(false);
+const intradayError = ref("");
+const market = computed(() => intraday.value?.market);
 const busySources = ref<string[]>([]);
 const sample = ref<PerformanceSample | null>();
 const runs = ref<Run[]>([]);
@@ -79,12 +102,14 @@ async function refresh() {
       busy_sources?: string[];
       items: Run[];
       performance: PerformanceSample | null;
+      resident?: { intraday?: IntradayStatus };
     }>(
       `processes/history?performance=true&scope=${scope}&limit=${limit}&offset=${offset.value}`,
     );
     const data = result.items;
     if (seq !== sequence) return;
     sample.value = result.performance;
+    if (!intradayBusy.value) intraday.value = result.resident?.intraday;
     total.value = result.total;
     active.value = result.active;
     busySources.value = result.busy_sources ?? [];
@@ -102,6 +127,23 @@ async function refresh() {
     if (seq === sequence) online.value = false;
   } finally {
     if (!stopped && seq === sequence) timer = window.setTimeout(refresh, 1000);
+  }
+}
+async function toggleIntraday() {
+  const state = intraday.value;
+  if (!online.value || !state?.closed || intradayBusy.value) return;
+  intradayBusy.value = true;
+  intradayError.value = "";
+  try {
+    intraday.value = await request<IntradayStatus>(
+      `intraday/override?enabled=${!state.manual}`,
+      "POST",
+    );
+  } catch (e) {
+    intradayError.value = e instanceof Error ? e.message : "切换失败";
+  } finally {
+    intradayBusy.value = false;
+    if (!stopped) void refresh();
   }
 }
 function cancel(id: string) {
@@ -186,6 +228,41 @@ onUnmounted(() => {
         </button>
       </div>
     </div>
+    <section class="resident" aria-labelledby="market-heading">
+      <div class="resident-header">
+        <div>
+          <h2 id="market-heading">全市场分时采集</h2>
+          <span class="muted">置顶 · 常驻任务</span>
+        </div>
+        <span class="badge" :class="online && intraday && !intraday.paused ? 'running' : ''">
+          {{ !online ? '未连接' : !intraday ? '状态不可用' : intraday.paused ? '休市暂停' : intraday.manual ? '休市手动采集' : '交易时段自动采集' }}
+        </span>
+        <label class="resident-toggle">
+          <input
+            type="checkbox"
+            role="switch"
+            :checked="intraday?.manual ?? false"
+            :disabled="!online || !intraday?.closed || intradayBusy"
+            aria-describedby="intraday-help"
+            @click.prevent="toggleIntraday"
+          />
+          休市采集
+        </label>
+      </div>
+      <p id="intraday-help" class="muted">
+        仅在休市时可切换，开市后自动恢复正常采集并清除手动设置。
+      </p>
+      <div v-if="online && market" class="resident-stats">
+        <span>缓存 {{ count(market.cached) }} / {{ count(market.size) }} 只</span>
+        <span>最近一批 {{ count(market.received) }} / {{ count(market.requested) }} 只</span>
+        <span>每批最多 {{ count(market.batch_size) }} 只</span>
+        <span>{{ intraday?.manual && intraday.interval ? `约 ${intraday.interval} 秒 / 批` : `上限 ${market.qps} 请求 / 秒` }}</span>
+        <span>可用节点 {{ market.healthy_nodes }} / {{ market.total_nodes }}</span>
+        <span>最近成功 {{ market.last_success_at == null ? '—' : time(market.last_success_at) }}</span>
+      </div>
+      <p v-if="online && market?.error" class="resident-error">采集错误：{{ market.error }}</p>
+      <p v-if="intradayError" class="resident-error" role="alert">{{ intradayError }}</p>
+    </section>
     <PerformanceStrip :sample="online ? sample : null" />
     <p v-if="error" role="alert">{{ error }}</p>
     <section>
@@ -408,6 +485,46 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.resident {
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  border: 1px solid #d9e7e4;
+  border-radius: 10px;
+  background: #fff;
+}
+.resident-header,
+.resident-stats,
+.resident-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.resident-header h2 {
+  margin: 0 0 2px;
+  font-size: 15px;
+}
+.resident-toggle {
+  margin-left: auto;
+  gap: 6px;
+  font-size: 13px;
+}
+.resident-toggle input {
+  accent-color: #08775f;
+}
+.resident p {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+.resident-stats {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #446069;
+}
+.resident-error {
+  color: #a02c32;
+  font-size: 13px;
+}
 .heading,
 .actions {
   flex-wrap: wrap;

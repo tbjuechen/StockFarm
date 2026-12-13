@@ -25,7 +25,7 @@ export interface NodeStatus {
 }
 
 export interface FeedStatus {
-  state: "connecting" | "ok" | "retrying" | "backoff";
+  state: "connecting" | "ok" | "retrying" | "backoff" | "paused";
   node: string;
   healthy_nodes: number;
   total_nodes: number;

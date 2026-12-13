@@ -168,6 +168,8 @@ const retryNote = computed(() => {
 });
 const status = computed(() => {
   if (quote.value?.status === "DELISTED") return "已退市";
+  if (feed.value?.state === "paused")
+    return live.value ? "休市暂停，保留上次行情" : "休市暂停，暂无分时数据";
   if (failed.value && live.value)
     return `更新中断${retryNote.value}，保留上次行情`;
   if (failed.value || (snapshot.value && !live.value))
@@ -178,6 +180,7 @@ const status = computed(() => {
 const feedTone = computed(() => {
   if (quote.value?.status === "DELISTED") return "muted";
   const s = feed.value;
+  if (s?.state === "paused") return "muted";
   if (failed.value || s?.state === "backoff" || s?.state === "retrying")
     return "warn";
   if (!live.value || s?.state === "connecting") return "muted";
