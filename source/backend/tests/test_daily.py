@@ -22,6 +22,11 @@ ROWS = [
         "1.5",
         trading,
         "1",
+        "-0.512345",
+        "-5.4321",
+        "0",
+        "",
+        "1.2",
     )
     for code, trading in [("sh.600000", "1"), ("sz.000001", "0")]
 ]
@@ -267,6 +272,19 @@ def test_chart_api(tmp_path, monkeypatch):
         assert client.get(url + "000001.SZ").json()["bars"] == []
         result = client.get(url + "600000.sh").json()
         (bar,) = result["bars"]
+        assert [
+            bar[k]
+            for k in (
+                "adjust_flag",
+                "trade_status",
+                "is_st",
+                "pct_chg",
+                "pe_ttm",
+                "pb_mrq",
+                "ps_ttm",
+                "pcf_ncf_ttm",
+            )
+        ] == [3, 1, 1, -0.512345, -5.4321, 0, None, 1.2]
         assert (
             bar["trade_date"],
             bar["open"],
@@ -302,9 +320,9 @@ def logout():pass
 def query_history_k_data_plus(code,fields,start,end,freq,adjust):
     result=Result()
     if code=="sh.000001":
-        assert fields=="date,code,open,high,low,close,preclose,volume,amount"
+        assert fields.split(",")==result.fields
         result.fields=fields.split(",")
-        result.data=[(day,code,*{ROWS[0][2:9]!r}) for day in [start,end]]
+        result.data=[(day,code,*{ROWS[0][2:]!r}) for day in [start,end]]
         return result
     assert code=="sh.600000"
     result.data=[(day,*{ROWS[0][1:]!r}) for day in [start,end]]
@@ -358,7 +376,7 @@ def test_index_rejects_partial_download_and_skips_invalid_ohlc():
     from stockfarm.services.backfill.daily import normalize_index
 
     dates = {20261210, 20261211}
-    valid = ("2026-12-11", "sh.000001", *ROWS[0][2:9])
+    valid = ("2026-12-11", "sh.000001", *ROWS[0][2:])
     inconsistent = ("2026-12-10", "sh.000001", "12", *valid[3:])
     bars, skipped = normalize_index(7, [inconsistent, valid], dates)
     assert skipped == ["2026-12-10"]
@@ -390,6 +408,11 @@ def test_blank_volume_and_amount_treated_as_suspended(tmp_path):
         "",
         "1",
         "0",
+        "",
+        "",
+        "",
+        "",
+        "",
     )
     normal_day = ROWS[0]
     with store(tmp_path) as db:
@@ -400,7 +423,7 @@ def test_blank_volume_and_amount_treated_as_suspended(tmp_path):
             "sh.600000", pk, [blank_day, normal_day], dates, 20261210, 20261211, 2
         )
         assert [b[1] for b in bars] == [20261211]
-        assert statuses == [(pk, 20261210, 0, 0), (pk, 20261211, 1, 1)]
+        assert [s[:4] for s in statuses] == [(pk, 20261210, 0, 0), (pk, 20261211, 1, 1)]
         save_batch(db, [(bars, statuses)], lambda: None)
         jobs, _, _ = stock_plan(
             db, [20261211, 20261210], [("sh.600000", pk, 20261210, None)], False
@@ -544,3 +567,37 @@ def query_history_k_data_plus(code, fields, start, end, freq, adjust):
         assert succeeded["transfers"]["1"]["reused"] == 1
         assert succeeded["transfers"]["1"]["committed"] == 1
         assert client.post("/api/daily/plan", json=payload).json()["pending"] == 0
+
+
+def test_legacy_coverage_and_suspension_corrections(tmp_path):
+    import json
+
+    from stockfarm.storage.repositories.bars.daily import save_batch
+    from stockfarm.storage.repositories.bars.stocks import stock_plan
+
+    seed(tmp_path)
+    day = 20261211
+    with store(tmp_path) as db:
+        stocks = universe(db)
+        stock = next(s for s in stocks if s[0] == "sh.600000")
+        save_day(db, day, "sample", *normalize(day, ROWS, stocks), lambda: None)
+        raw = json.loads(
+            db.execute("SELECT source_row FROM daily_suspensions").fetchone()[0]
+        )
+        assert (
+            len(raw) == 18 and raw["tradestatus"] == "0" and raw["peTTM"] == "-5.4321"
+        )
+        with db:
+            db.execute("UPDATE daily_imports SET fields_complete=0")
+            db.execute("UPDATE bars_1d SET adjust_flag=NULL")
+        assert plan(db, day, day)[0] == [day]
+        assert len(stock_plan(db, [day], [stock], False)[0]) == 1
+        updated = (*ROWS[0][:13], "", "", "", "", "")
+        save_batch(db, [normalize(day, [updated], [stock])], lambda: None)
+        assert stock_plan(db, [day], [stock], False)[0] == []
+        assert db.execute("SELECT pe_ttm FROM bars_1d").fetchone() == (None,)
+        suspended = (*updated[:11], "0", *updated[12:])
+        save_batch(db, [normalize(day, [suspended], [stock])], lambda: None)
+        assert db.execute("SELECT count(*) FROM bars_1d").fetchone() == (0,)
+        save_batch(db, [normalize(day, [updated], [stock])], lambda: None)
+        assert db.execute("SELECT count(*) FROM daily_suspensions").fetchone() == (1,)

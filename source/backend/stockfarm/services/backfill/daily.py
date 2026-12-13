@@ -1,13 +1,35 @@
 """Check the full market response before replacing any existing bars."""
 
+import json
 from decimal import ROUND_HALF_UP, Decimal
+from math import isfinite
+from typing import NamedTuple
 
 from stockfarm.services.metadata.snapshot import A_SHARE, day_number, flag
 
 INDEX_SYMBOL = "000001.SH"
 INDEX_CODE = "sh.000001"
-INDEX_FIELDS = "date code open high low close preclose volume amount"
-FIELDS = INDEX_FIELDS + " adjustflag turn tradestatus isST"
+FIELDS = (
+    "date code open high low close preclose volume amount adjustflag turn "
+    "tradestatus isST pctChg peTTM pbMRQ psTTM pcfNcfTTM"
+)
+
+
+class Status(NamedTuple):
+    pk: int
+    day: int
+    trading: int
+    st: int | None
+    suspension: str | None
+
+
+def optional_number(value):
+    if not value:
+        return None
+    n = float(value)
+    if not isfinite(n):
+        raise ValueError("非有限数值")
+    return n
 
 
 def price(value):
@@ -27,7 +49,8 @@ def normalize(day, rows, universe):
     seen = set()
     bars = []
     statuses = []
-    for dt, code, o, h, l, c, prev, volume, amount, adjust, turn, trading, st in rows:
+    for row in rows:
+        dt, code, adjust = row[0], row[1], row[9]
         if not A_SHARE.fullmatch(code):
             continue
         if code not in ids:
@@ -38,7 +61,7 @@ def normalize(day, rows, universe):
         append_quote(
             ids[code],
             day,
-            (o, h, l, c, prev, volume, amount, turn, trading, st),
+            row,
             bars,
             statuses,
         )
@@ -50,18 +73,43 @@ def normalize(day, rows, universe):
     return bars, statuses
 
 
-def append_quote(pk, day, fields, bars, statuses):
-    o, h, l, c, prev, volume, amount, turn, trading, st = fields
-    is_trading = flag(trading)
-    # BaoStock occasionally marks a no-trade day as trading with blank volume and amount.
-    if is_trading and not volume and not amount:
+def append_quote(pk, day, row, bars, statuses):
+    is_trading = flag(row[11])
+    if is_trading and not row[7] and not row[8]:
         is_trading = 0
-    statuses.append((pk, day, is_trading, flag(st) if st else None))
+    raw = None
     if is_trading:
-        bars.append(bar_values(pk, day, o, h, l, c, prev, volume, amount, turn))
+        bars.append(bar_values(pk, day, row))
+    else:
+        raw = json.dumps(
+            dict(zip(FIELDS.split(), row, strict=True)), separators=(",", ":")
+        )
+    statuses.append(
+        Status(pk, day, is_trading, flag(row[12]) if row[12] else None, raw)
+    )
 
 
-def bar_values(pk, day, o, h, l, c, prev, volume, amount, turn=None):
+def bar_values(pk, day, row):
+    (
+        _,
+        _,
+        o,
+        h,
+        l,
+        c,
+        prev,
+        volume,
+        amount,
+        adjust,
+        turn,
+        trading,
+        st,
+        pct,
+        pe,
+        pb,
+        ps,
+        pcf,
+    ) = row
     fen = int((Decimal(amount) * 100).to_integral_value(rounding=ROUND_HALF_UP))
     rate = float(Decimal(turn) / 100) if turn else None
     return (
@@ -75,6 +123,10 @@ def bar_values(pk, day, o, h, l, c, prev, volume, amount, turn=None):
         int(volume),
         fen,
         rate,
+        int(adjust),
+        flag(trading) if trading else None,
+        flag(st) if st else None,
+        *(optional_number(v) for v in (pct, pe, pb, ps, pcf)),
     )
 
 
@@ -82,7 +134,8 @@ def normalize_stock(code, pk, rows, dates, first, last, expected):
     bars = []
     statuses = []
     seen = set()
-    for dt, key, o, h, l, c, prev, volume, amount, adjust, turn, trading, st in rows:
+    for row in rows:
+        dt, key, adjust = row[0], row[1], row[9]
         day = day_number(dt)
         if key != code or adjust != "3" or day in seen or not first <= day <= last:
             raise ValueError(f"{code} 代码、日期或复权标记异常")
@@ -91,7 +144,7 @@ def normalize_stock(code, pk, rows, dates, first, last, expected):
             append_quote(
                 pk,
                 day,
-                (o, h, l, c, prev, volume, amount, turn, trading, st),
+                row,
                 bars,
                 statuses,
             )
@@ -101,7 +154,7 @@ def normalize_stock(code, pk, rows, dates, first, last, expected):
         or vol < 0
         or fen < 0
         or (rate is not None and rate < 0)
-        for _, _, o, h, l, c, prev, vol, fen, rate in bars
+        for _, _, o, h, l, c, prev, vol, fen, rate, *_ in bars
     ):
         raise ValueError(f"{code} 量价数据异常")
     if len(statuses) != expected:
@@ -114,12 +167,13 @@ def normalize_index(pk, rows, dates):
     seen = set()
     skipped = []
     bars = []
-    for dt, code, o, h, l, c, prev, volume, amount in rows:
+    for row in rows:
+        dt, code = row[:2]
         day = day_number(dt)
-        if code != INDEX_CODE or day not in dates or day in seen:
+        if code != INDEX_CODE or row[9] != "3" or day not in dates or day in seen:
             raise ValueError(f"指数代码或日期异常 {code} {dt}")
         seen.add(day)
-        bar = bar_values(pk, day, o, h, l, c, prev, volume, amount)
+        bar = bar_values(pk, day, row)
         opening, high, low, close = bar[2:6]
         if not (0 < low <= opening <= high and low <= close <= high):
             skipped.append(dt)

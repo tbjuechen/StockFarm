@@ -93,9 +93,7 @@ def by_stock(db, full, days, stocks, workers, single=False):
             return
         began = monotonic()
         affected = (
-            invalidate.intersection(
-                d for _, statuses in batch for _, d, _, _ in statuses
-            )
+            invalidate.intersection(s.day for _, statuses in batch for s in statuses)
             if invalidate
             else set()
         )
@@ -107,7 +105,7 @@ def by_stock(db, full, days, stocks, workers, single=False):
                     (stocks[0][1],),
                 )
             )
-            affected = {d for _, d, trading, _ in batch[0][1] if old.get(d) != trading}
+            affected = {s.day for s in batch[0][1] if old.get(s.day) != s.trading}
         save_batch(db, batch, authorize, affected)
         invalidate.difference_update(affected)
         elapsed = round((monotonic() - began) * 1000)
@@ -115,7 +113,7 @@ def by_stock(db, full, days, stocks, workers, single=False):
         for bars, statuses in batch:
             metrics["bars"] += len(bars)
             metrics["suspended"] += len(statuses) - len(bars)
-            coverage.record((day, trading) for _, day, trading, _ in statuses)
+            coverage.record((s.day, s.trading) for s in statuses)
         metrics["committed"] += len(batch)
         progress(
             1,

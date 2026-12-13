@@ -13,7 +13,7 @@ from datetime import date
 from time import monotonic
 
 from stockfarm.providers.baostock.metadata import check, read_rows
-from stockfarm.services.backfill.daily import FIELDS, INDEX_CODE, INDEX_FIELDS
+from stockfarm.services.backfill.daily import FIELDS
 from stockfarm.workers.metadata.download import progress
 
 FETCH_ATTEMPTS = 3
@@ -60,16 +60,15 @@ def _fetch_once(bs, job):
     count_request()
     if not start:
         return read_rows(bs.query_daily_history_k_AStock(date=key), FIELDS)
-    fields = INDEX_FIELDS if key == INDEX_CODE else FIELDS
     result = bs.query_history_k_data_plus(
-        key, fields.replace(" ", ","), start, end, "d", "3"
+        key, FIELDS.replace(" ", ","), start, end, "d", "3"
     )
 
     def page(*_):
         if len(result.data) == int(result.per_page_count):
             count_request()
 
-    return read_rows(result, fields, page)
+    return read_rows(result, FIELDS, page)
 
 
 def fetch(job, attempts=FETCH_ATTEMPTS, retry_base=RETRY_BASE_SECONDS):

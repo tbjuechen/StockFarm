@@ -35,7 +35,7 @@ def plan(db, start, end, full=False):
         """SELECT c.trade_date, c.is_open, d.bar_count, d.suspended, s.run_id
         FROM meta.trading_calendar c
         LEFT JOIN daily_imports d USING(trade_date)
-        LEFT JOIN meta.status_imports s ON s.trade_date=c.trade_date AND s.run_id=d.run_id
+        LEFT JOIN meta.status_imports s ON s.trade_date=c.trade_date AND s.run_id=d.run_id AND d.fields_complete=1
         WHERE c.exchange='SH' AND c.trade_date BETWEEN ? AND ?
         ORDER BY c.trade_date DESC""",
         (start, end),
@@ -66,9 +66,10 @@ def save_day(db, day, run_id, bars, statuses, authorize):
             "DELETE FROM bars_1d WHERE trade_date=? AND source='baostock' AND instrument_id NOT IN (SELECT id FROM meta.instruments WHERE asset_type='INDEX')",
             (day,),
         )
+        db.execute("DELETE FROM daily_suspensions WHERE trade_date=?", (day,))
         write_quotes(db, bars, statuses, stamp)
         db.execute(
-            "INSERT OR REPLACE INTO daily_imports (trade_date,run_id,bar_count,suspended,updated_at) VALUES(?,?,?,?,?)",
+            "INSERT OR REPLACE INTO daily_imports (trade_date,run_id,bar_count,suspended,updated_at,fields_complete) VALUES(?,?,?,?,?,1)",
             (day, run_id, len(bars), len(statuses) - len(bars), stamp),
         )
         db.execute(
@@ -80,20 +81,30 @@ def save_day(db, day, run_id, bars, statuses, authorize):
 def write_quotes(db, bars, statuses, stamp):
     db.executemany(
         """INSERT INTO bars_1d
-      (instrument_id,trade_date,open,high,low,close,prev_close,volume,amount,turnover_rate,is_final,source,available_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,1,'baostock',?,?)
+      (instrument_id,trade_date,open,high,low,close,prev_close,volume,amount,turnover_rate,
+       adjust_flag,trade_status,is_st,pct_chg,pe_ttm,pb_mrq,ps_ttm,pcf_ncf_ttm,is_final,source,available_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'baostock',?,?)
       ON CONFLICT(instrument_id,trade_date) DO UPDATE SET
       open=excluded.open, high=excluded.high, low=excluded.low, close=excluded.close,
       prev_close=excluded.prev_close,volume=excluded.volume,amount=excluded.amount,
+      adjust_flag=excluded.adjust_flag,trade_status=excluded.trade_status,is_st=excluded.is_st,
+      pct_chg=excluded.pct_chg,pe_ttm=excluded.pe_ttm,pb_mrq=excluded.pb_mrq,
+      ps_ttm=excluded.ps_ttm,pcf_ncf_ttm=excluded.pcf_ncf_ttm,
       turnover_rate=excluded.turnover_rate,is_final=1,source=excluded.source,
       available_at=excluded.available_at,updated_at=excluded.updated_at""",
         ((*bar, stamp, stamp) for bar in bars),
+    )
+    statuses = list(statuses)
+    db.executemany(
+        """INSERT OR REPLACE INTO daily_suspensions
+        (instrument_id,trade_date,source_row,updated_at) VALUES(?,?,?,?)""",
+        ((s.pk, s.day, s.suspension, stamp) for s in statuses if not s.trading),
     )
     db.executemany(
         """INSERT INTO meta.instrument_status(instrument_id,trade_date,is_trading,is_st)
       VALUES(?,?,?,?) ON CONFLICT(instrument_id,trade_date) DO UPDATE SET
       is_trading=excluded.is_trading,is_st=excluded.is_st""",
-        statuses,
+        (s[:4] for s in statuses),
     )
 
 
@@ -115,12 +126,11 @@ def save_batch(db, batch, authorize, invalidate=()):
             )
         db.executemany(
             "DELETE FROM bars_1d WHERE instrument_id=? AND trade_date=? AND source='baostock'",
-            (
-                (pk, day)
-                for _, statuses in batch
-                for pk, day, trading, _ in statuses
-                if not trading
-            ),
+            ((s.pk, s.day) for _, statuses in batch for s in statuses if not s.trading),
+        )
+        db.executemany(
+            "DELETE FROM daily_suspensions WHERE instrument_id=? AND trade_date=?",
+            ((s.pk, s.day) for _, statuses in batch for s in statuses if s.trading),
         )
         write_quotes(
             db,
@@ -148,7 +158,8 @@ def chart_data(root, symbol):
         bars = db.execute(
             """SELECT trade_date,open/10000.0 AS open,high/10000.0 AS high,
             low/10000.0 AS low,close/10000.0 AS close,prev_close/10000.0 AS prev_close,
-            volume,amount/100.0 AS turnover,turnover_rate
+            volume,amount/100.0 AS turnover,turnover_rate,
+            adjust_flag,trade_status,is_st,pct_chg,pe_ttm,pb_mrq,ps_ttm,pcf_ncf_ttm
             FROM bars_1d WHERE instrument_id=? AND is_final=1 ORDER BY trade_date""",
             (stock["id"],),
         )
