@@ -43,7 +43,7 @@ const pages = [
   },
   {
     path: "#/sources",
-    label: "数据源与同步版本",
+    label: "数据源状态",
     icon: "M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0",
     view: MetadataCatalog,
   },

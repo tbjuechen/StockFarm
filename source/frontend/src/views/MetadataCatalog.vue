@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, onMounted } from "vue";
 import { request, count } from "../api/processes";
+import SourceHealth from "../components/SourceHealth.vue";
+const health = ref<InstanceType<typeof SourceHealth>>();
 const props = defineProps<{ title: string; page: string }>();
 interface Status {
   symbol: string;
@@ -108,21 +110,39 @@ onMounted(() => load());
   <main class="wrap">
     <div class="heading">
       <h1>{{ title }}</h1>
-      <button :disabled="pending" @click="load()">刷新</button>
+      <button
+        v-if="page === 'sources'"
+        class="primary"
+        :disabled="pending || health?.checking"
+        @click="
+          health?.refresh(true);
+          load();
+        "
+      >
+        {{ health?.checking ? "检测中…" : "重新检测" }}
+      </button>
+      <button v-else :disabled="pending" @click="load()">刷新</button>
     </div>
+    <SourceHealth v-if="page === 'sources'" ref="health" />
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-else>
       <section v-if="page === 'sources'" class="scroll">
+        <h2>证券代码映射</h2>
         <table>
           <thead>
             <tr>
               <th>数据源</th>
               <th>启用状态</th>
-              <th>证券代码映射</th>
+              <th>映射数量</th>
               <th>最近成功同步</th>
             </tr>
           </thead>
           <tbody>
+            <tr v-if="!sources.length">
+              <td colspan="4">
+                {{ pending ? "读取中…" : "暂无映射，请先同步证券资料" }}
+              </td>
+            </tr>
             <tr v-for="s in sources" :key="s.code">
               <td>{{ s.name }}</td>
               <td>{{ s.enabled ? "已启用" : "已停用" }}</td>
@@ -172,7 +192,7 @@ onMounted(() => load());
             {{ count(groups.reduce((n, r) => n + r.total, 0)) }} 只</span
           >
         </form>
-        <h2 v-else>同步版本</h2>
+        <h2 v-else>元数据同步版本</h2>
         <div class="scroll">
           <table v-if="page === 'trading-status'">
             <thead>

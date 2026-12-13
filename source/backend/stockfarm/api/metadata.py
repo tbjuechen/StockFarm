@@ -85,5 +85,5 @@ def sources(
 
 
 @router.get("/sources/health")
-async def source_health(request: Request):
-    return await request.app.state.source_health.snapshot()
+async def source_health(request: Request, refresh: bool = False):
+    return await request.app.state.source_health.snapshot(refresh)

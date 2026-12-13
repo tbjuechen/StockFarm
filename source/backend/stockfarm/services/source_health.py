@@ -55,7 +55,8 @@ async def tencent(client: httpx.AsyncClient) -> str:
         try:
             async with asyncio.timeout(1.2):
                 result = await fetch(client, "000001.SH", url)
-            return f"{name} · 分时 {result['bar']['trade_date']}"
+            day = date.fromisoformat(str(result["bar"]["trade_date"]))
+            return f"{name} · 分时 {day}"
         except (*FETCH_ERRORS, TimeoutError):
             if url == ENDPOINTS[-1][1]:
                 raise
@@ -147,9 +148,11 @@ class SourceHealth:
         self.expires = 0.0
         self.results: list[Health] = []
 
-    async def snapshot(self) -> list[Health]:
+    async def snapshot(self, refresh: bool = False) -> list[Health]:
+        # Concurrent manual checks also share one in-flight request.
+        previous = self.results
         async with self.lock:
-            if monotonic() >= self.expires:
+            if monotonic() >= self.expires or (refresh and previous is self.results):
                 async with httpx.AsyncClient(
                     follow_redirects=True, timeout=3.5
                 ) as client:

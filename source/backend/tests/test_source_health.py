@@ -100,5 +100,7 @@ def test_concurrent_readers_share_checks(monkeypatch):
         service.expires = 0
         await service.snapshot()
         assert len(calls) == 6
+        await asyncio.gather(service.snapshot(True), service.snapshot(True))
+        assert len(calls) == 9
 
     asyncio.run(run())
