@@ -163,3 +163,45 @@ def test_archive_job_offline(tmp_path, monkeypatch):
         assert first["archive_bars"] == 1 and first["expected"] is None
         assert second["archive_bars"] == 1 and second["received"] == 1
         assert client.get(url + "&exchange=SZ").json()["days"][1]["archive_bars"] == 0
+
+
+def test_batch_checks_both_suspension_sources_and_preserves_commits(tmp_path):
+    from stockfarm.providers.tdx.archive import PriceRow
+    from stockfarm.storage.repositories.bars.archive import configure_import
+
+    seed(tmp_path)
+    with store(tmp_path) as db:
+        configure_import(db)
+        stocks = equities(db, 20261210, 20261211)
+        sh = stocks["600000.SH"].instrument_id
+        sz = stocks["000001.SZ"].instrument_id
+        with db:
+            db.execute(
+                """INSERT INTO daily_suspensions
+                    (instrument_id, trade_date, source_row, updated_at)
+                    VALUES (?, 20261210, '[]', 1)""",
+                (sh,),
+            )
+        rows = [
+            PriceRow(pk, day, 100, 120, 90, 105, 1000, 1100)
+            for pk in (sh, sz)
+            for day in (20261210, 20261211)
+        ]
+        # SH is suspended only in daily.db, SZ only in metadata.db.
+        assert save_prices(db, rows, False, lambda: None) == 2
+        changed = [row._replace(close=110) for row in rows]
+
+        def cancel():
+            raise RuntimeError("cancel")
+
+        with pytest.raises(RuntimeError, match="cancel"):
+            save_prices(db, changed, True, cancel)
+
+    with store(tmp_path) as db:
+        configure_import(db)
+        assert save_prices(db, changed, False, lambda: None) == 0
+        query = "SELECT instrument_id, trade_date, close FROM bars_1d"
+        assert set(db.execute(query)) == {(sh, 20261211, 105), (sz, 20261210, 105)}
+        assert save_prices(db, changed, True, lambda: None) == 2
+        assert set(db.execute(query)) == {(sh, 20261211, 110), (sz, 20261210, 110)}
+        assert len(plan(db, 20261210, 20261211).days) == 2

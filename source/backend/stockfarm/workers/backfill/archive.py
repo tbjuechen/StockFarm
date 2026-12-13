@@ -8,7 +8,11 @@ from stockfarm.providers.tdx.archive import PriceRow, download, members, prices
 from stockfarm.services.metadata.snapshot import day_number
 from stockfarm.services.processes.progress import DIRECT_DONE, DOWNLOAD
 from stockfarm.storage.backends.sqlite import data_directory
-from stockfarm.storage.repositories.bars.archive import equities, save_prices
+from stockfarm.storage.repositories.bars.archive import (
+    configure_import,
+    equities,
+    save_prices,
+)
 from stockfarm.storage.repositories.bars.daily import plan, store
 from stockfarm.workers.metadata.download import progress
 
@@ -27,6 +31,7 @@ def main(start: str, end: str, mode: str, offset: int = 0) -> None:
     root = data_directory()
     first, last = day_number(start), day_number(end)
     with store(root) as db:
+        configure_import(db)
         dates = set(plan(db, first, last).days)
         stocks = equities(db, first, last)
         if not dates or not stocks:
