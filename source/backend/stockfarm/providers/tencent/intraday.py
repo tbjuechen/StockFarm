@@ -5,6 +5,8 @@ from enum import IntEnum
 from math import isfinite
 from time import time_ns
 
+import httpx
+
 ENDPOINTS = (
     ("ifzq.gtimg.cn", "https://ifzq.gtimg.cn/appstock/app/minute/query"),
     (
@@ -40,10 +42,7 @@ def number(value: str) -> float:
     return n
 
 
-def parse(payload: dict, code: str) -> dict:
-    item = payload["data"][code]
-    quote = item["qt"][code]
-    series = item["data"]
+def parse_quote(quote: list[str], code: str) -> dict:
     if (
         not isinstance(quote, (list, tuple))
         or len(quote) <= QuoteField.TURNOVER_PERCENT
@@ -58,7 +57,7 @@ def parse(payload: dict, code: str) -> dict:
     shares = lots * 100
     rate = quote[QuoteField.TURNOVER_PERCENT]
     dt = datetime.strptime(stamp, "%Y%m%d%H%M%S")
-    if quote[QuoteField.CODE] != code[2:] or stamp[:8] != series["date"]:
+    if quote[QuoteField.CODE] != code[2:]:
         raise ValueError("mismatched quote")
     close = number(quote[QuoteField.CLOSE])
     prev = number(quote[QuoteField.PREV_CLOSE])
@@ -78,6 +77,31 @@ def parse(payload: dict, code: str) -> dict:
         else:
             if 0 < down <= low <= high <= up and down < up:
                 upper, lower = up, down
+    return {
+        "time": dt.strftime("%H:%M:%S"),
+        "bar": {
+            "trade_date": int(stamp[:8]),
+            "open": opening,
+            "limit_up": upper,
+            "limit_down": lower,
+            "high": high,
+            "low": low,
+            "close": close,
+            "prev_close": prev,
+            "volume": shares,
+            "turnover": number(quote[QuoteField.TURNOVER_TEN_THOUSAND_YUAN]) * 10000,
+            "turnover_rate": number(rate) / 100 if rate else None,
+        },
+    }
+
+
+def parse(payload: dict, code: str) -> dict:
+    item = payload["data"][code]
+    quote = item["qt"][code]
+    series = item["data"]
+    result = parse_quote(quote, code)
+    if str(result["bar"]["trade_date"]) != series["date"]:
+        raise ValueError("mismatched quote")
     points = []
     previous = 0
     for row in series["data"]:
@@ -102,23 +126,8 @@ def parse(payload: dict, code: str) -> dict:
         previous = volume
     if not points:
         raise ValueError("empty intraday data")
-    return {
-        "time": dt.strftime("%H:%M:%S"),
-        "bar": {
-            "trade_date": int(stamp[:8]),
-            "open": opening,
-            "limit_up": upper,
-            "limit_down": lower,
-            "high": high,
-            "low": low,
-            "close": close,
-            "prev_close": prev,
-            "volume": shares,
-            "turnover": number(quote[QuoteField.TURNOVER_TEN_THOUSAND_YUAN]) * 10000,
-            "turnover_rate": number(rate) / 100 if rate else None,
-        },
-        "points": points,
-    }
+    result["points"] = points
+    return result
 
 
 async def fetch(client, symbol, url=URL):
@@ -127,3 +136,37 @@ async def fetch(client, symbol, url=URL):
     response = await client.get(url, params={"code": code, "_": time_ns() // 1_000_000})
     response.raise_for_status()
     return parse(response.json(), code)
+
+
+BATCH_ENDPOINTS = ("qt.gtimg.cn", "web.sqt.gtimg.cn")
+BATCH_SIZE = 500
+
+
+async def fetch_batch(
+    client: httpx.AsyncClient, symbols: list[str], host: str
+) -> dict[str, dict]:
+    if not 0 < len(symbols) <= BATCH_SIZE:
+        raise ValueError("invalid batch size")
+    requested = {}
+    for symbol in symbols:
+        digits, exchange = symbol.split(".")
+        requested[exchange.lower() + digits] = symbol
+    response = await client.get(f"https://{host}/q=" + ",".join(requested))
+    response.raise_for_status()
+    snapshots = {}
+    # Quote names can use GBK. Only numeric ASCII fields are consumed.
+    for line in response.content.decode("ascii", errors="replace").split(";"):
+        key, sep, data = line.strip().partition('="')
+        code = key.removeprefix("v_")
+        if not sep or code not in requested:
+            continue
+        try:
+            snapshots[requested[code]] = parse_quote(
+                data.removesuffix('"').split("~"), code
+            )
+        except (ValueError, TypeError, IndexError, OverflowError):
+            # Suspended stocks and pre-open placeholders can have zero OHLC.
+            continue
+    if not snapshots:
+        raise ValueError("empty quote batch")
+    return snapshots

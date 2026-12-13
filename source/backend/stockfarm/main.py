@@ -1,5 +1,6 @@
 """StockFarm API entry point."""
 
+import os
 from asyncio import CancelledError, create_task, to_thread
 from contextlib import asynccontextmanager, suppress
 
@@ -32,6 +33,8 @@ async def lifespan(app: FastAPI):
     app.state.market_hours = MarketHours(app.state.metadata.path)
     app.state.feed = IntradayFeed(market_hours=app.state.market_hours)
     await app.state.processes.writes.start()
+    if os.getenv("STOCKFARM_MARKET_AUTO", "1") != "0":
+        await app.state.feed.start_market()
     worker = create_task(app.state.metadata.run())
     try:
         yield

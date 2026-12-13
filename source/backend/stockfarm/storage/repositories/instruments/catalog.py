@@ -94,3 +94,15 @@ def listed(path: Path, symbol: str) -> bool:
             ).fetchone()
             is not None
         )
+
+
+def market_symbols(path: Path) -> list[str]:
+    with connection(path) as db:
+        return [
+            symbol
+            for (symbol,) in db.execute("""
+            SELECT symbol FROM instruments
+            WHERE asset_type='STOCK' AND status='LISTED' AND exchange IN ('SH','SZ')
+            ORDER BY symbol
+        """)
+        ]

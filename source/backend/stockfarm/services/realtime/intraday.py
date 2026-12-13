@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import random
+import sqlite3
 from dataclasses import dataclass, field
 from math import ceil
 from time import monotonic, time_ns
@@ -10,7 +11,16 @@ from uuid import uuid4
 
 import httpx
 
-from stockfarm.providers.tencent.intraday import ENDPOINTS, fetch
+from stockfarm.providers.tencent.intraday import (
+    BATCH_ENDPOINTS,
+    BATCH_SIZE,
+    ENDPOINTS,
+    fetch,
+    fetch_batch,
+)
+from stockfarm.storage.repositories.instruments.catalog import market_symbols
+
+from .market import MarketPool, RequestClock
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +92,9 @@ class IntradayFeed:
         ttl=6.0,
         *,
         endpoints=ENDPOINTS,
+        batch_endpoints=BATCH_ENDPOINTS,
+        batch_size=BATCH_SIZE,
+        clock_interval=1.0,
         market_hours=None,
         closed_interval=10.0,
         jitter=0.3,
@@ -110,6 +123,98 @@ class IntradayFeed:
         self.manual = False
         self.last_success_at = None
         self.reset_task = None
+        self.market = MarketPool(batch_size=batch_size)
+        self.clock = RequestClock(interval=clock_interval)
+        self.batch_nodes = [Node(host, host) for host in batch_endpoints]
+        self.market_task = None
+        self.market_wake = asyncio.Event()
+
+    async def start_market(self):
+        await self.update_session()
+        self.market_task = asyncio.create_task(self._market_loop())
+
+    async def _market_loop(self):
+        reload_at = 0.0
+        while True:
+            self.market_wake.clear()
+            delay = 5.0
+            try:
+                await self.update_session()
+                if not self.paused:
+                    if self.market_hours is not None and monotonic() >= reload_at:
+                        symbols = await asyncio.to_thread(
+                            market_symbols, self.market_hours.path
+                        )
+                        self.market.reload(symbols)
+                        reload_at = monotonic() + (60 if symbols else 5)
+                    delay = await self._batch()
+            except (OSError, sqlite3.Error):
+                logger.exception("Market universe unavailable")
+                self.market.error = "证券池读取失败"
+            if delay > 0:
+                try:
+                    await asyncio.wait_for(self.market_wake.wait(), delay)
+                except TimeoutError:
+                    pass
+
+    async def _batch(self):
+        now = monotonic()
+        node = next((n for n in self.batch_nodes if n.cooldown_until <= now), None)
+        if not node:
+            return max(0.1, min(n.cooldown_until for n in self.batch_nodes) - now)
+        if not self.market.symbols:
+            return 5.0
+        await self.clock.acquire()
+        await self.update_session()
+        if self.paused:
+            return 5.0
+        self.batch_nodes.remove(node)
+        self.batch_nodes.append(node)
+        symbols = self.market.batch()
+        if not symbols:
+            return 5.0
+        market = self.market
+        market.host = node.name
+        market.last_size = len(symbols)
+        market.last_received = 0
+        try:
+            data = await fetch_batch(self.client, symbols, node.name)
+        except FETCH_ERRORS as exc:
+            market.error = self._mark_failure(node, exc, monotonic(), "market")
+        else:
+            self._mark_success(node)
+            market.error = ""
+            market.last_received = len(data)
+            market.last_success_at = time_ns() // 1_000_000
+            self.last_success_at = market.last_success_at
+            for symbol, item in data.items():
+                old = market.snapshots.get(symbol)
+                if old and self._older(item, old):
+                    continue
+                market.snapshots[symbol] = item
+                sub = self.active.get(symbol)
+                if (
+                    sub
+                    and sub.snapshot
+                    and not self._older(item, sub.snapshot)
+                    and item["bar"]["trade_date"] == sub.snapshot["bar"]["trade_date"]
+                ):
+                    self._publish_quote(sub, item)
+        return self.closed_interval if self.closed else 0.0
+
+    @staticmethod
+    def _older(new, old):
+        return (new["bar"]["trade_date"], new["time"]) < (
+            old["bar"]["trade_date"],
+            old["time"],
+        )
+
+    def _publish_quote(self, sub, item):
+        if sub.snapshot["bar"] != item["bar"] or sub.snapshot["time"] != item["time"]:
+            sub.snapshot = {**item, "points": sub.snapshot["points"]}
+            sub.version = uuid4().hex
+        sub.updated_at = self.market.last_success_at
+        self.last_success_at = sub.updated_at
 
     @property
     def paused(self):
@@ -123,6 +228,7 @@ class IntradayFeed:
         elif manual is not None:
             self.manual = manual
         if previous != (self.closed, self.manual):
+            self.market_wake.set()
             for sub in self.active.values():
                 if not sub.error:
                     sub.next_attempt = 0
@@ -148,7 +254,8 @@ class IntradayFeed:
             self.reset_task = asyncio.create_task(self._reset_at_open())
 
     def summary(self):
-        subscriptions = [s for s in self.active.values() if s.expires > monotonic()]
+        now = monotonic()
+        subscriptions = [s for s in self.active.values() if s.expires > now]
         return {
             "closed": self.closed,
             "manual": self.manual,
@@ -161,6 +268,7 @@ class IntradayFeed:
             "symbols": len(subscriptions),
             "errors": sum(s.error for s in subscriptions) if not self.paused else 0,
             "last_success_at": self.last_success_at,
+            "market": self.market.status(self.batch_nodes, now),
         }
 
     def _jittered(self, delay):
@@ -298,14 +406,27 @@ class IntradayFeed:
                 for node in self._candidates(start):
                     if self.paused:
                         break
+                    if self.market_task:
+                        try:
+                            async with asyncio.timeout(self.ttl):
+                                await self.clock.acquire(detail=True)
+                        except TimeoutError:
+                            sub.next_attempt = monotonic() + self.interval
+                            break
+                        await self.update_session()
+                        if self.paused or monotonic() >= sub.expires:
+                            break
                     try:
                         new = await fetch(self.client, symbol, node.url)
                         old = sub.snapshot
-                        if old and (new["bar"]["trade_date"], new["time"]) < (
-                            old["bar"]["trade_date"],
-                            old["time"],
-                        ):
-                            raise ValueError("stale quote")
+                        if old and self._older(new, old):
+                            if (
+                                self.market_task
+                                and new["bar"]["trade_date"] == old["bar"]["trade_date"]
+                            ):
+                                new = {**old, "points": new["points"]}
+                            else:
+                                raise ValueError("stale quote")
                         if old != new:
                             sub.snapshot = new
                             sub.version = uuid4().hex
@@ -324,7 +445,7 @@ class IntradayFeed:
                         sub.node = node.name
 
                 now = monotonic()
-                if self.paused:
+                if self.paused or not (succeeded or last_reason):
                     continue
                 if succeeded:
                     delay = (
@@ -349,6 +470,9 @@ class IntradayFeed:
             self.active.pop(symbol, None)
 
     async def close(self):
+        if self.market_task:
+            self.market_task.cancel()
+            await asyncio.gather(self.market_task, return_exceptions=True)
         if self.reset_task:
             self.reset_task.cancel()
             await asyncio.gather(self.reset_task, return_exceptions=True)
