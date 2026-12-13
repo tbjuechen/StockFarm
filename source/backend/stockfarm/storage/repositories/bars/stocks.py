@@ -27,7 +27,7 @@ class Coverage:
         with db:
             db.execute("BEGIN IMMEDIATE")
             db.executemany(
-                "INSERT OR REPLACE INTO daily_imports VALUES(?,?,?,?,?)",
+                "INSERT OR REPLACE INTO daily_imports (trade_date,run_id,bar_count,suspended,updated_at) VALUES(?,?,?,?,?)",
                 (
                     (d, run_id, self.traded[d], self.suspended[d], stamp)
                     for d in complete

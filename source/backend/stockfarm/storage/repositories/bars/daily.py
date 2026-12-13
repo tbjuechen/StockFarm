@@ -68,7 +68,7 @@ def save_day(db, day, run_id, bars, statuses, authorize):
         )
         write_quotes(db, bars, statuses, stamp)
         db.execute(
-            "INSERT OR REPLACE INTO daily_imports VALUES(?,?,?,?,?)",
+            "INSERT OR REPLACE INTO daily_imports (trade_date,run_id,bar_count,suspended,updated_at) VALUES(?,?,?,?,?)",
             (day, run_id, len(bars), len(statuses) - len(bars), stamp),
         )
         db.execute(

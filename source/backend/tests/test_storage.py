@@ -90,3 +90,24 @@ def test_failed_migration_rolls_back_and_can_retry(tmp_path, monkeypatch):
         assert db.execute("SELECT name FROM sqlite_schema").fetchall() == []
         assert db.execute("PRAGMA user_version").fetchone() == (0,)
     storage.initialize_databases(tmp_path)
+
+
+def test_upgrade_existing_daily_rows(tmp_path, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "VERSION", 3)
+        patch.setitem(storage.TABLES, "daily", {"bars_1d", "daily_imports"})
+        storage.initialize_databases(tmp_path)
+    with storage.connection(tmp_path / "daily.db") as db, db:
+        db.execute("""INSERT INTO bars_1d
+            (instrument_id,trade_date,open,high,low,close,volume,is_final,source,available_at,updated_at)
+            VALUES (1,20261210,10,12,9,11,100,1,'baostock',1,1)""")
+        db.execute("INSERT INTO daily_imports VALUES(20261210,'old',1,0,1)")
+    storage.initialize_databases(tmp_path)
+    storage.initialize_databases(tmp_path)
+    with storage.connection(tmp_path / "daily.db") as db:
+        assert db.execute(
+            "SELECT close,adjust_flag,pe_ttm FROM bars_1d"
+        ).fetchone() == (11, None, None)
+        assert db.execute("SELECT fields_complete FROM daily_imports").fetchone() == (
+            0,
+        )
