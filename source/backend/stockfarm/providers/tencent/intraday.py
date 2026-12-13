@@ -29,6 +29,8 @@ class QuoteField(IntEnum):
     LOW = 34
     TURNOVER_TEN_THOUSAND_YUAN = 37
     TURNOVER_PERCENT = 38
+    LIMIT_UP = 47
+    LIMIT_DOWN = 48
 
 
 def number(value: str) -> float:
@@ -65,6 +67,17 @@ def parse(payload: dict, code: str) -> dict:
     low = number(quote[QuoteField.LOW])
     if not (prev and 0 < low <= close <= high and low <= opening <= high):
         raise ValueError("invalid price")
+    # Limit prices are optional. Do not infer board-specific limits from yesterday's close.
+    upper = lower = None
+    if code != "sh000001" and len(quote) > QuoteField.LIMIT_DOWN:
+        try:
+            up = number(quote[QuoteField.LIMIT_UP])
+            down = number(quote[QuoteField.LIMIT_DOWN])
+        except (ValueError, TypeError):
+            pass
+        else:
+            if 0 < down <= low <= high <= up and down < up:
+                upper, lower = up, down
     points = []
     previous = 0
     for row in series["data"]:
@@ -94,6 +107,8 @@ def parse(payload: dict, code: str) -> dict:
         "bar": {
             "trade_date": int(stamp[:8]),
             "open": opening,
+            "limit_up": upper,
+            "limit_down": lower,
             "high": high,
             "low": low,
             "close": close,

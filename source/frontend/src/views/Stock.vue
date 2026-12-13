@@ -117,9 +117,21 @@ const syncLabel = computed(() => (isIndex.value ? "同步指数" : "同步该股
 const { snapshot, failed, feed } = useIntraday(quote);
 const showNodes = ref(false);
 const latest = computed(() => quote.value?.bars.at(-1));
-const valuation = computed(() =>
-  latest.value?.adjust_flag === 3 ? latest.value : undefined,
-);
+const valuation = computed(() => {
+  const b = latest.value;
+  // Legacy price rows can have a null adjustment flag and valid joined Qlib data.
+  if (!b) return;
+  return [
+    b.pe_ttm,
+    b.pb_mrq,
+    b.ps_ttm,
+    b.pcf_ncf_ttm,
+    b.total_mv,
+    b.circ_mv,
+  ].some((v) => v != null)
+    ? b
+    : undefined;
+});
 const ratios = computed(() => [
   ["PE (TTM)", price(valuation.value?.pe_ttm)],
   ["PB (MRQ)", price(valuation.value?.pb_mrq)],
@@ -312,8 +324,12 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
                     : "—"
                 }}</b>
               </div>
-              <div v-if="!isIndex">涨停价<b>—</b></div>
-              <div v-if="!isIndex">跌停价<b>—</b></div>
+              <div v-if="!isIndex">
+                涨停价<b>{{ price(live?.bar.limit_up) }}</b>
+              </div>
+              <div v-if="!isIndex">
+                跌停价<b>{{ price(live?.bar.limit_down) }}</b>
+              </div>
             </div>
           </div>
         </div>

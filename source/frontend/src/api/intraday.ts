@@ -4,7 +4,11 @@ import type { Bar, Quote } from "./stocks";
 
 export interface Snapshot {
   time: string;
-  bar: Bar & { prev_close: number };
+  bar: Bar & {
+    prev_close: number;
+    limit_up?: number | null;
+    limit_down?: number | null;
+  };
   points: {
     time: string;
     price: number;

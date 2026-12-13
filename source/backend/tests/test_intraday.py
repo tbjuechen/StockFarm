@@ -29,6 +29,13 @@ def test_minutes():
         "data": {code: {"qt": {code: q}, "data": {"date": "20260105", "data": rows}}}
     }
     result = parse(data, code)
+    assert result["bar"]["limit_up"] is None
+    q.extend([""] * 8 + ["11", "9"])
+    assert parse(data, code)["bar"]["limit_up"] == 11
+    assert parse(data, code)["bar"]["limit_down"] == 9
+    for invalid in ("", "NaN", "10.1", None):
+        q[47] = invalid
+        assert parse(data, code)["bar"]["limit_down"] is None
     assert result["bar"]["turnover"] == 12000
     assert result["bar"]["turnover_rate"] == 0.02
     assert result["bar"]["volume"] == 1200
