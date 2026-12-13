@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted } from "vue";
 import { request, count } from "../api/processes";
-import SourceHealth from "../components/SourceHealth.vue";
+import SourceHealth, { type Source } from "../components/SourceHealth.vue";
 const health = ref<InstanceType<typeof SourceHealth>>();
 const props = defineProps<{ title: string; page: string }>();
 interface Status {
@@ -15,13 +15,6 @@ interface Industry {
   sh: number;
   sz: number;
   total: number;
-}
-interface Source {
-  code: string;
-  name: string;
-  enabled: number;
-  mappings: number;
-  last_success_at: number | null;
 }
 interface Version {
   source: string;
@@ -123,35 +116,9 @@ onMounted(() => load());
       </button>
       <button v-else :disabled="pending" @click="load()">刷新</button>
     </div>
-    <SourceHealth v-if="page === 'sources'" ref="health" />
+    <SourceHealth v-if="page === 'sources'" ref="health" :sources="sources" />
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-else>
-      <section v-if="page === 'sources'" class="scroll">
-        <h2>证券代码映射</h2>
-        <table>
-          <thead>
-            <tr>
-              <th>数据源</th>
-              <th>启用状态</th>
-              <th>映射数量</th>
-              <th>最近成功同步</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-if="!sources.length">
-              <td colspan="4">
-                {{ pending ? "读取中…" : "暂无映射，请先同步证券资料" }}
-              </td>
-            </tr>
-            <tr v-for="s in sources" :key="s.code">
-              <td>{{ s.name }}</td>
-              <td>{{ s.enabled ? "已启用" : "已停用" }}</td>
-              <td>{{ count(s.mappings) }}</td>
-              <td>{{ stamp(s.last_success_at) }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
       <section>
         <form v-if="page === 'trading-status'" @submit.prevent="load()">
           <select

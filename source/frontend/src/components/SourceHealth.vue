@@ -1,7 +1,15 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
-import { request } from "../api/processes";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import { count, request } from "../api/processes";
 
+export interface Source {
+  code: string;
+  name: string;
+  enabled: number;
+  mappings: number;
+  last_success_at: number | null;
+}
+const props = defineProps<{ sources: Source[] }>();
 const providers = [
   { code: "tencent", name: "腾讯财经", usage: "实时快照与分时" },
   { code: "tdx", name: "通达信", usage: "历史日 K 量价" },
@@ -23,15 +31,22 @@ interface Health {
   elapsed_ms: number | null;
 }
 const results = ref<Record<string, Health>>({});
+const rows = computed(() =>
+  providers.map((p) => ({
+    ...p,
+    health: results.value[p.code],
+    mapping: props.sources.find((s) => s.code === p.code),
+  })),
+);
 const checking = ref(false);
 const error = ref("");
 let timer: number,
   disposed = false;
-function time(value?: number | null) {
+function time(value?: number | null, full = false) {
   return value
     ? new Date(value)
         .toLocaleString("sv-SE", { timeZone: "Asia/Shanghai" })
-        .slice(5)
+        .slice(full ? 0 : 5)
     : "—";
 }
 function visible() {
@@ -67,99 +82,107 @@ onUnmounted(() => {
 defineExpose({ refresh, checking });
 </script>
 <template>
-  <section :aria-busy="checking" aria-label="数据源可用性">
-    <header>
-      <h2>可用性检测</h2>
-      <span>{{ checking ? "正在检测…" : "每分钟更新 · 结果缓存 60 秒" }}</span>
-    </header>
+  <section :aria-busy="checking" aria-label="数据源状态与证券代码映射">
     <p v-if="error" role="alert">{{ error }}</p>
-    <div v-for="p in providers" :key="p.code" class="provider">
-      <div class="name">
-        <b>{{ p.name }}</b><span>{{ p.usage }}</span>
-      </div>
-      <div>
-        <span class="state" :class="results[p.code]?.state">{{
-          results[p.code]
-            ? labels[results[p.code].state]
-            : checking
-              ? "检测中"
-              : "未确认"
-        }}</span>
-      </div>
-      <div class="detail">{{ results[p.code]?.detail ?? "—" }}</div>
-      <div class="timing">
-        <b v-if="results[p.code]?.elapsed_ms != null"
-          >{{ results[p.code].elapsed_ms }} ms</b
-        >
-        <b v-else-if="p.code === 'baostock'">最近任务</b>
-        <span>{{ time(results[p.code]?.checked_at) }}</span>
-      </div>
-    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>数据源</th>
+          <th>可用性</th>
+          <th>检测结果</th>
+          <th>代码映射</th>
+          <th>最近成功同步</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="{ code, name, usage, health, mapping } in rows" :key="code">
+          <td class="provider">
+            <b>{{ name }}</b
+            ><span class="sub">{{ usage }}</span>
+          </td>
+          <td class="health">
+            <span class="state" :class="health?.state">{{
+              health ? labels[health.state] : checking ? "检测中" : "未确认"
+            }}</span>
+            <span class="sub" v-if="health?.elapsed_ms != null"
+              >{{ health.elapsed_ms }} ms</span
+            >
+            <span class="sub" v-else-if="code === 'baostock'">最近任务</span>
+          </td>
+          <td class="detail">
+            <span>{{ health?.detail ?? "—" }}</span>
+            <span class="sub" :title="time(health?.checked_at, true)">{{
+              time(health?.checked_at)
+            }}</span>
+          </td>
+          <td class="mapping" :class="{ missing: !mapping }">
+            <template v-if="mapping"
+              ><span class="mobile">映射 </span>{{ count(mapping.mappings)
+              }}<span class="sub">{{
+                mapping.enabled ? "已启用" : "已停用"
+              }}</span></template
+            >
+            <template v-else>—</template>
+          </td>
+          <td class="sync" :class="{ missing: !mapping?.last_success_at }">
+            <span class="mobile">上次同步 </span
+            >{{ time(mapping?.last_success_at, true) }}
+          </td>
+        </tr>
+      </tbody>
+    </table>
     <footer>
-      整包仅检查文件头。BaoStock 复用元数据任务结果，不额外登录。<a
-        href="#/processes"
-        >查看进程日志 →</a
-      >
+      <span>每分钟更新 · 整包仅查文件头 · BaoStock 复用任务结果</span
+      ><a href="#/processes">进程日志 →</a>
     </footer>
   </section>
 </template>
 <style scoped>
-header,
-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 14px 20px;
-  font-size: 12px;
-  color: #627780;
+section {
+  container-type: inline-size;
 }
-h2 {
-  margin: 0;
-  color: #152d35;
-  font-size: 15px;
+table {
+  min-width: 0;
+  table-layout: fixed;
 }
+th,
+td {
+  padding: 7px 12px;
+  line-height: 1.45;
+}
+th:first-child,
+td:first-child {
+  padding-left: 18px;
+  width: 23%;
+}
+th:nth-child(2) {
+  width: 15%;
+}
+th:nth-child(4) {
+  width: 13%;
+}
+th:last-child {
+  width: 174px;
+}
+.detail,
 .provider {
-  display: grid;
-  grid-template-columns: minmax(165px, 1fr) 112px minmax(180px, 2fr) 132px;
-  gap: 12px;
-  align-items: center;
-  padding: 15px 20px;
-  border-top: 1px solid #e8eef0;
-}
-.name,
-.timing {
-  display: grid;
-  gap: 3px;
-}
-.name span,
-.timing span {
-  font-size: 12px;
-  color: #647983;
-}
-.timing {
-  text-align: right;
-  font-size: 13px;
-}
-.detail {
-  font-size: 13px;
+  white-space: normal;
   overflow-wrap: anywhere;
-  color: #415962;
+}
+.sub {
+  display: block;
+  font-size: 12px;
+  color: #637983;
+  margin-top: 1px;
 }
 .state {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  white-space: nowrap;
+  gap: 6px;
   font-weight: 600;
-  font-size: 13px;
-  padding: 4px 10px;
-  border-radius: 20px;
-  color: #596e76;
-  background: #eff3f5;
+  color: #617582;
 }
-.state:before {
+.state::before {
   content: "";
   width: 7px;
   height: 7px;
@@ -168,21 +191,28 @@ h2 {
 }
 .ok {
   color: #05765c;
-  background: #e6f6ef;
 }
 .error {
   color: #b43636;
-  background: #fdefef;
 }
 .restricted {
-  color: #95540a;
-  background: #fff3dc;
+  color: #a05807;
 }
 .busy {
   color: #2353aa;
-  background: #e9f2ff;
+}
+.missing {
+  color: #81919a;
 }
 footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 8px 18px;
+  font-size: 12px;
+  color: #627780;
   border-top: 1px solid #e8eef0;
   background: #fafcfc;
 }
@@ -191,33 +221,98 @@ a {
   text-decoration: none;
 }
 p {
-  margin: 0 20px 12px;
+  margin: 8px 18px;
 }
-@media (max-width: 990px) {
-  .provider {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 8px;
-  }
-  .provider > div:nth-child(2) {
-    text-align: right;
-  }
-  .timing {
+.mobile {
+  display: none;
+}
+@container (max-width:850px) {
+  th,
+  td {
+    padding-inline: 7px;
     font-size: 12px;
   }
-}
-@media (max-width: 500px) {
-  .provider,
-  header,
-  footer {
-    padding: 12px 14px;
+  th:first-child,
+  td:first-child {
+    padding-left: 12px;
   }
-  .timing {
+  th:last-child {
+    width: 95px;
+  }
+  .sync {
+    white-space: normal;
+  }
+}
+@container (max-width:690px) {
+  table,
+  tbody {
+    display: block;
+  }
+  thead,
+  .missing {
+    display: none;
+  }
+  tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 10px 14px;
+  }
+  tr + tr {
+    border-top: 1px solid #e8eef0;
+  }
+  td,
+  td:first-child {
+    padding: 0;
+    border: none;
+    width: auto;
+  }
+  .mobile,
+  .sub {
+    display: inline;
+  }
+  .sub {
+    margin-left: 7px;
+  }
+  .provider b {
+    font-size: 13px;
+  }
+  .health {
+    text-align: right;
+  }
+  .detail {
+    grid-column: 1/-1;
     display: flex;
-    gap: 8px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    color: #516977;
+  }
+  .detail .sub {
+    margin: 0;
+  }
+  .sync {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .mapping,
+  .sync {
+    color: #526d77;
+  }
+  footer {
+    padding: 8px 14px;
+  }
+}
+@container (max-width:440px) {
+  .provider .sub {
+    display: block;
+    margin: 0;
+  }
+  .sync {
     grid-column: 1/-1;
     text-align: left;
   }
-  .detail {
+  .mapping:not(.missing) {
     grid-column: 1/-1;
   }
 }
