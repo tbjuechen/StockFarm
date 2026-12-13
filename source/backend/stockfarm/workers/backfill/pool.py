@@ -13,7 +13,8 @@ from datetime import date
 from time import monotonic
 
 from stockfarm.providers.baostock.metadata import check, read_rows
-from stockfarm.services.backfill.daily import FIELDS
+from stockfarm.services.backfill.daily import FIELDS, INDEX_CODE
+from stockfarm.services.backfill.factors import FACTOR_FIELDS
 from stockfarm.workers.metadata.download import progress
 
 FETCH_ATTEMPTS = 3
@@ -55,29 +56,45 @@ def count_request():
         requests.value += 1
 
 
-def _fetch_once(bs, job):
+def _fetch_once(bs, job, factors):
     key, start, end = job
     count_request()
-    if not start:
-        return read_rows(bs.query_daily_history_k_AStock(date=key), FIELDS)
-    result = bs.query_history_k_data_plus(
-        key, FIELDS.replace(" ", ","), start, end, "d", "3"
-    )
+    if factors:
+        result = (
+            bs.query_adjust_factor(code=key, start_date=start, end_date=end)
+            if start
+            else bs.query_daily_adjust_factor(date=key)
+        )
+    elif start:
+        result = bs.query_history_k_data_plus(
+            key, FIELDS.replace(" ", ","), start, end, "d", "3"
+        )
+    else:
+        result = bs.query_daily_history_k_AStock(date=key)
 
     def page(*_):
         if len(result.data) == int(result.per_page_count):
             count_request()
 
-    return read_rows(result, FIELDS, page)
+    return read_rows(result, FACTOR_FIELDS if factors else FIELDS, page)
 
 
 def fetch(job, attempts=FETCH_ATTEMPTS, retry_base=RETRY_BASE_SECONDS):
     import baostock as bs
 
+    rows = _retry(bs, job, False, attempts, retry_base)
+    if job[0] == INDEX_CODE:
+        return rows, []
+    # A transient failure of the second request must not re-download thousands of candles.
+    factors = _retry(bs, job, True, attempts, retry_base)
+    return rows, factors
+
+
+def _retry(bs, job, factors, attempts, retry_base):
     last_error = None
     for attempt in range(1, attempts + 1):
         try:
-            return _fetch_once(bs, job)
+            return _fetch_once(bs, job, factors)
         except RETRYABLE_ERRORS as exc:
             last_error = exc
             if attempt >= attempts:
@@ -87,7 +104,8 @@ def fetch(job, attempts=FETCH_ATTEMPTS, retry_base=RETRY_BASE_SECONDS):
                 time.sleep(retry_base * attempt * random.uniform(0.8, 1.2))
             with suppress(Exception):
                 check(bs.login())
-    raise last_error
+    kind = "复权因子" if factors else "日 K"
+    raise RuntimeError(f"{kind}下载失败 · {last_error}") from last_error
 
 
 def download(jobs, workers, metrics):

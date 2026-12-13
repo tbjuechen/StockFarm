@@ -65,8 +65,8 @@ def stock_plan(db, days, stocks, full):
                 SELECT s.trade_date,s.is_trading FROM meta.instrument_status s
                 LEFT JOIN bars_1d b ON b.instrument_id=s.instrument_id AND b.trade_date=s.trade_date
                 WHERE s.instrument_id=? AND s.trade_date BETWEEN ? AND ?
-                AND ((s.is_trading=0 AND b.instrument_id IS NULL AND EXISTS (SELECT 1 FROM daily_suspensions ds WHERE ds.instrument_id=s.instrument_id AND ds.trade_date=s.trade_date))
-                  OR (s.is_trading=1 AND b.is_final=1 AND b.source='baostock' AND b.adjust_flag=3))
+                AND ((s.is_trading=0 AND b.instrument_id IS NULL AND EXISTS (SELECT 1 FROM daily_suspensions ds WHERE ds.instrument_id=s.instrument_id AND ds.trade_date=s.trade_date AND ds.factors_checked=1))
+                  OR (s.is_trading=1 AND b.is_final=1 AND b.source='baostock' AND b.adjust_flag=3 AND b.factors_checked=1))
                 """,
                     (pk, first, last),
                 )

@@ -10,7 +10,7 @@ from .activity import MeasuredConnection
 STORAGE = Path(__file__).resolve().parents[2]
 ROOT = STORAGE.parents[3]
 MIGRATIONS = STORAGE / "migrations"
-VERSION = 4
+VERSION = 5
 TABLES = {
     "metadata": {
         "instruments",
@@ -21,7 +21,7 @@ TABLES = {
         "instrument_mappings",
         "metadata_versions",
     },
-    "daily": {"bars_1d", "daily_imports", "daily_suspensions"},
+    "daily": {"bars_1d", "daily_imports", "daily_suspensions", "adjustment_factors"},
     "system": {
         "process_runs",
         "process_logs",

@@ -11,6 +11,7 @@ from stockfarm.services.backfill.daily import (
     normalize_index,
     normalize_stock,
 )
+from stockfarm.services.backfill.factors import normalize_factors
 from stockfarm.services.metadata.snapshot import day_number
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.bars.daily import (
@@ -39,16 +40,30 @@ def stats(total):
         "pages": 0,
         "total": total,
         "bars": 0,
+        "factors": 0,
         "suspended": 0,
         "failed": 0,
     }
 
 
-def publish(db, day, rows, stocks, metrics):
+def publish(db, day, result, stocks, metrics):
+    rows, raw = result
     metrics["pages"] += 1
     try:
         bars, statuses = normalize(day, rows, stocks)
-        save_day(db, day, os.environ["STOCKFARM_RUN_ID"], bars, statuses, authorize)
+        factors = normalize_factors(
+            raw, {code: pk for code, pk, _, _ in stocks}, day, day
+        )
+        save_day(
+            db,
+            day,
+            os.environ["STOCKFARM_RUN_ID"],
+            bars,
+            statuses,
+            authorize,
+            factors=factors,
+        )
+        metrics["factors"] += len(factors)
     except (ValueError, IntegrityError, ArithmeticError) as exc:
         metrics["failed"] += 1
         return f"{iso(day)} 未提交 · {exc}"
@@ -56,7 +71,7 @@ def publish(db, day, rows, stocks, metrics):
     metrics["bars"] += len(bars)
     metrics["suspended"] += suspended
     metrics["rows"] += 1
-    return f"{iso(day)} 已提交 · 日 K {len(bars):,} 条 · 停牌 {suspended:,} 只"
+    return f"{iso(day)} 已提交 · 日 K {len(bars):,} 条 · 停牌 {suspended:,} 只 · 因子 {len(factors)} 条"
 
 
 def verify(metrics):
@@ -87,6 +102,7 @@ def by_stock(db, full, days, stocks, workers, single=False):
     dates = set(days)
     invalidate = set(days) if full else set()
     batch = []
+    factor_sets = []
 
     def flush():
         if not batch:
@@ -106,7 +122,9 @@ def by_stock(db, full, days, stocks, workers, single=False):
                 )
             )
             affected = {s.day for s in batch[0][1] if old.get(s.day) != s.trading}
-        save_batch(db, batch, authorize, affected)
+        save_batch(db, batch, authorize, affected, factor_sets=factor_sets)
+        metrics["factors"] += sum(len(item[3]) for item in factor_sets)
+        factor_sets.clear()
         invalidate.difference_update(affected)
         elapsed = round((monotonic() - began) * 1000)
         metrics["write_ms"] += elapsed
@@ -127,19 +145,23 @@ def by_stock(db, full, days, stocks, workers, single=False):
         f"待下载 {len(jobs)} 只 · 每 {metrics['batch_size']} 只提交",
         transfer=metrics,
     )
-    for key, rows in download(jobs, workers, metrics):
+    for key, (rows, raw) in download(jobs, workers, metrics):
         metrics["pages"] += 1
         pk, first, last, n = specs[key]
         try:
+            factors = normalize_factors(raw, {key: pk}, first, last, key)
             data = normalize_stock(key, pk, rows, dates, first, last, n)
         except (ValueError, ArithmeticError) as exc:
             metrics["failed"] += 1
             metrics["message"] = f"{key} 未入库 · {exc}"
         else:
             batch.append(data)
+            factor_sets.append((pk, first, last, factors))
             metrics["rows"] += 1
             metrics["records"] = metrics.get("records", 0) + len(rows)
-            metrics["message"] = f"{key} 已下载 · {len(rows):,} 条"
+            metrics["message"] = (
+                f"{key} 已下载 · {len(rows):,} 条 · 因子 {len(factors)} 条"
+            )
             if len(batch) == metrics["batch_size"]:
                 flush()
     flush()
@@ -175,14 +197,14 @@ def sync_index(db, start, end):
         raise ValueError("请先同步交易日历")
     metrics = stats(1)
     metrics.update(unit="stock", batch_size=1, range=f"{start} 至 {end}")
-    for _, rows in download([(code, start, end)], 1, metrics):
+    for _, (rows, _) in download([(code, start, end)], 1, metrics):
         bars, skipped = normalize_index(pk, rows, dates)
         if skipped:
             progress(
                 1, f"跳过 {len(skipped)} 条高低点异常的指数日 K · {', '.join(skipped)}"
             )
         began = monotonic()
-        save_batch(db, [(bars, [])], authorize)
+        save_batch(db, [(bars, [])], authorize, factor_sets=[])
         metrics.update(
             rows=1,
             pages=1,

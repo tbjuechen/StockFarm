@@ -7,6 +7,22 @@ from stockfarm.storage.backends.sqlite import initialize_databases
 from stockfarm.storage.repositories.bars.daily import plan, save_day, store, universe
 from stockfarm.storage.repositories.instruments.metadata import publish
 
+FAKE_FACTORS = """
+class Factors:
+    error_code="0"
+    fields="code dividOperateDate foreAdjustFactor backAdjustFactor adjustFactor".split()
+    per_page_count="2000"
+    cur_row_num=0
+    def __init__(self,code,day):
+        self.data=[(code,day,"0.9","1.5","1.1")] if code=="sh.600000" and day=="2026-12-11" else []
+    def next(self):return self.cur_row_num<len(self.data)
+    def get_row_data(self):
+        self.cur_row_num+=1
+        return self.data[self.cur_row_num-1]
+def query_daily_adjust_factor(date):return Factors("sh.600000",date)
+def query_adjust_factor(code,start_date,end_date):return Factors(code,end_date)
+"""
+
 ROWS = [
     (
         "2026-12-11",
@@ -51,11 +67,11 @@ def test_resume(tmp_path):
             with pytest.raises(ValueError):
                 normalize(day, rows, universe(db))
         with pytest.raises(RuntimeError):
-            save_day(db, day, "a", *data, abort)
+            save_day(db, day, "a", *data, abort, factors=[])
         assert db.execute("SELECT count(*) FROM bars_1d").fetchone() == (0,)
-        save_day(db, day, "a", *data, lambda: None)
+        save_day(db, day, "a", *data, lambda: None, factors=[])
         with pytest.raises(RuntimeError):
-            save_day(db, day, "b", *data, abort)
+            save_day(db, day, "b", *data, abort, factors=[])
     with store(tmp_path) as db:
         assert db.execute(
             "SELECT open,volume,amount,turnover_rate FROM bars_1d"
@@ -81,6 +97,7 @@ def test_daily_process_resume(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     monkeypatch.setenv("STOCKFARM_BACKFILL_RETRY_SECONDS", "0")
     (tmp_path / "baostock.py").write_text(f"""
+{FAKE_FACTORS}
 import time
 class Result:
     error_code="0"
@@ -104,7 +121,9 @@ def query_daily_history_k_AStock(date):
     with TestClient(app) as client:
         assert client.post(url, json={**payload, "workers": 0}).status_code == 422
         assert client.post(url, json=payload).json()["pending"] == 2
-        run = wait_state(client, "2026-12-11 已提交 · 日 K 1 条 · 停牌 1 只")
+        run = wait_state(
+            client, "2026-12-11 已提交 · 日 K 1 条 · 停牌 1 只 · 因子 1 条"
+        )
         assert client.post(url, json=payload).status_code == 409
         assert client.post("/api/metadata/refresh").status_code == 409
         assert client.post("/api/processes/" + run["id"] + "/cancel").status_code == 202
@@ -130,6 +149,7 @@ def test_two_download_workers(tmp_path, monkeypatch, strategy):
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     monkeypatch.setenv("STOCKFARM_BACKFILL_RETRY_SECONDS", "0")
     (tmp_path / "baostock.py").write_text(f"""
+{FAKE_FACTORS}
 import os,time,pathlib
 root=pathlib.Path(__file__).parent
 class Result:
@@ -165,7 +185,14 @@ def query_history_k_data_plus(code,fields,start,end,freq,adjust):
         }
         assert client.post("/api/daily/backfill", json=payload).status_code == 202
         result = wait_state(client, "succeeded")
-        assert result["transfers"]["1"]["requests"] == 2
+        assert result["transfers"]["1"]["requests"] == 4
+        assert result["transfers"]["1"]["factors"] == 1
+        assert (
+            client.get("/api/daily/bars/600000.SH").json()["factors"][0][
+                "back_adjust_factor"
+            ]
+            == 1.5
+        )
         saved = result["transfers"]["2" if strategy == "stock" else "1"]
         assert (saved["rows"], saved["bars"], saved["suspended"]) == (2, 2, 2)
         assert client.post("/api/daily/plan", json=payload).json()["pending"] == 0
@@ -211,7 +238,7 @@ def test_stock_batches_resume_and_tail(tmp_path, monkeypatch):
 
         def stream(jobs, workers, metrics):
             for key, _, _ in jobs:
-                yield key, [(ROWS[0][0], key, *ROWS[0][2:])]
+                yield key, ([(ROWS[0][0], key, *ROWS[0][2:])], [])
 
         def interrupt(jobs, workers, metrics):
             for i, row in enumerate(stream(jobs, workers, metrics)):
@@ -257,7 +284,12 @@ def test_chart_api(tmp_path, monkeypatch):
         for day in [20261211, 20261210]:
             raw = [(f"2026-12-{day % 100}", *r[1:]) for r in ROWS]
             save_day(
-                db, day, "sample", *normalize(day, raw, universe(db)), lambda: None
+                db,
+                day,
+                "sample",
+                *normalize(day, raw, universe(db)),
+                lambda: None,
+                factors=[],
             )
         with db:
             db.execute("UPDATE bars_1d SET is_final=0 WHERE trade_date=20261210")
@@ -306,6 +338,7 @@ def test_sync_one_stock(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     monkeypatch.setenv("STOCKFARM_BACKFILL_RETRY_SECONDS", "0")
     (tmp_path / "baostock.py").write_text(f"""
+{FAKE_FACTORS}
 class Result:
     error_code="0"
     fields={FIELDS.split()!r}
@@ -335,13 +368,14 @@ def query_history_k_data_plus(code,fields,start,end,freq,adjust):
             "prior",
             *normalize(20261211, ROWS, universe(db)),
             lambda: None,
+            factors=[],
         )
     with TestClient(app) as client:
         assert client.post("/api/daily/sync/unknown").status_code == 404
         assert client.post("/api/daily/sync/600000.SH").status_code == 202
         run = wait_state(client, "succeeded")
         assert run["options"]["symbol"] == "600000.SH"
-        assert run["transfers"]["1"]["requests"] == 1
+        assert run["transfers"]["1"]["requests"] == 2
         assert len(client.get("/api/daily/bars/600000.SH").json()["bars"]) == 2
         with store(tmp_path) as db:
             assert plan(db, 20261210, 20261211)[0] == [20261210]
@@ -365,6 +399,7 @@ def query_history_k_data_plus(code,fields,start,end,freq,adjust):
                 "refresh",
                 *normalize(20261211, ROWS, universe(db)),
                 lambda: None,
+                factors=[],
             )
         index = client.get("/api/daily/bars/000001.SH").json()
         assert index["name"] == "上证指数" and index["asset_type"] == "INDEX"
@@ -424,7 +459,7 @@ def test_blank_volume_and_amount_treated_as_suspended(tmp_path):
         )
         assert [b[1] for b in bars] == [20261211]
         assert [s[:4] for s in statuses] == [(pk, 20261210, 0, 0), (pk, 20261211, 1, 1)]
-        save_batch(db, [(bars, statuses)], lambda: None)
+        save_batch(db, [(bars, statuses)], lambda: None, factor_sets=[])
         jobs, _, _ = stock_plan(
             db, [20261211, 20261210], [("sh.600000", pk, 20261210, None)], False
         )
@@ -498,16 +533,35 @@ def test_pool_fetch_reconnects_and_retries(monkeypatch):
         calls += 1
         return Result([ROWS[0]], incomplete=(calls == 1))
 
+    factor_calls = 0
+
+    def factors(**kwargs):
+        nonlocal factor_calls
+        factor_calls += 1
+        if factor_calls == 1:
+            raise TimeoutError()
+        r = Result([])
+        r.fields = [
+            "code",
+            "dividOperateDate",
+            "foreAdjustFactor",
+            "backAdjustFactor",
+            "adjustFactor",
+        ]
+        return r
+
+    fake_bs.query_adjust_factor = factors
     fake_bs.query_history_k_data_plus = query
     monkeypatch.setitem(sys.modules, "baostock", fake_bs)
     monkeypatch.setattr(pool, "requests", Counter(), raising=False)
 
-    rows = pool.fetch(
+    rows, events_rows = pool.fetch(
         ("sh.600000", "2026-12-11", "2026-12-11"), attempts=3, retry_base=0
     )
-    assert len(rows) == 1
+    assert len(rows) == 1 and not events_rows
     assert calls == 2
-    assert events == ["logout", "login"]
+    assert factor_calls == 2
+    assert events == ["logout", "login"] * 2
 
 
 def test_download_isolates_single_stock_failure_and_allows_resume(
@@ -524,6 +578,7 @@ def test_download_isolates_single_stock_failure_and_allows_resume(
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     monkeypatch.setenv("STOCKFARM_BACKFILL_RETRY_SECONDS", "0")
     (tmp_path / "baostock.py").write_text(f"""
+{FAKE_FACTORS}
 import pathlib
 root = pathlib.Path(__file__).parent
 class Result:
@@ -580,7 +635,9 @@ def test_legacy_coverage_and_suspension_corrections(tmp_path):
     with store(tmp_path) as db:
         stocks = universe(db)
         stock = next(s for s in stocks if s[0] == "sh.600000")
-        save_day(db, day, "sample", *normalize(day, ROWS, stocks), lambda: None)
+        save_day(
+            db, day, "sample", *normalize(day, ROWS, stocks), lambda: None, factors=[]
+        )
         raw = json.loads(
             db.execute("SELECT source_row FROM daily_suspensions").fetchone()[0]
         )
@@ -593,11 +650,61 @@ def test_legacy_coverage_and_suspension_corrections(tmp_path):
         assert plan(db, day, day)[0] == [day]
         assert len(stock_plan(db, [day], [stock], False)[0]) == 1
         updated = (*ROWS[0][:13], "", "", "", "", "")
-        save_batch(db, [normalize(day, [updated], [stock])], lambda: None)
+        save_batch(
+            db, [normalize(day, [updated], [stock])], lambda: None, factor_sets=[]
+        )
         assert stock_plan(db, [day], [stock], False)[0] == []
         assert db.execute("SELECT pe_ttm FROM bars_1d").fetchone() == (None,)
         suspended = (*updated[:11], "0", *updated[12:])
-        save_batch(db, [normalize(day, [suspended], [stock])], lambda: None)
+        save_batch(
+            db, [normalize(day, [suspended], [stock])], lambda: None, factor_sets=[]
+        )
         assert db.execute("SELECT count(*) FROM bars_1d").fetchone() == (0,)
-        save_batch(db, [normalize(day, [updated], [stock])], lambda: None)
+        save_batch(
+            db, [normalize(day, [updated], [stock])], lambda: None, factor_sets=[]
+        )
         assert db.execute("SELECT count(*) FROM daily_suspensions").fetchone() == (1,)
+
+
+def test_factor_validation_and_paired_rollback(tmp_path):
+    from stockfarm.services.backfill.factors import normalize_factors
+    from stockfarm.storage.repositories.bars.daily import save_batch
+    from stockfarm.storage.repositories.bars.stocks import stock_plan
+
+    seed(tmp_path)
+    day = 20261211
+    with store(tmp_path) as db:
+        stocks = universe(db)
+        stock = next(s for s in stocks if s[0] == "sh.600000")
+        code, pk = stock[:2]
+        event = (code, "2026-12-11", "0.987654", "1.2", "1.04")
+        ids = {code: pk}
+        factors = normalize_factors([event], ids, day, day, code)
+        for invalid in (
+            [event, event],
+            [(code, "2026-12-10", *event[2:])],
+            [(*event[:-1], "nan")],
+            [("sz.000001", *event[1:])],
+        ):
+            with pytest.raises(ValueError):
+                normalize_factors(invalid, ids, day, day, code)
+        data = normalize(day, ROWS, stocks)
+
+        def abort():
+            raise RuntimeError("cancel")
+
+        with pytest.raises(RuntimeError):
+            save_day(db, day, "aborted", *data, abort, factors=factors)
+        assert not db.execute("SELECT 1 FROM adjustment_factors").fetchone()
+        save_day(db, day, "first", *data, lambda: None, factors=factors)
+        with pytest.raises(RuntimeError):
+            save_batch(db, [data], abort, factor_sets=[(pk, day, day, [])])
+        assert db.execute(
+            "SELECT back_adjust_factor FROM adjustment_factors"
+        ).fetchall() == [(1.2,)]
+        with db:
+            db.execute("UPDATE bars_1d SET factors_checked=0")
+        assert stock_plan(db, [day], [stock], False)[0]
+        save_day(db, day, "next", *data, lambda: None, factors=[])
+        assert not db.execute("SELECT 1 FROM adjustment_factors").fetchone()
+        assert not stock_plan(db, [day], [stock], False)[0]
