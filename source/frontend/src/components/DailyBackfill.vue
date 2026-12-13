@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, reactive, onMounted, watch } from "vue";
 import { request, count } from "../api/processes";
+const props = defineProps<{ busySources: string[] }>();
+const unavailable = computed(() => props.busySources.includes(form.source));
 const emit = defineEmits<{ close: []; started: [] }>();
 const dialog = ref<HTMLDialogElement>();
 interface Plan {
@@ -74,6 +76,11 @@ onMounted(async () => {
     const saved = localStorage.getItem(key)?.split(",");
     if (saved?.[4] === "baostock" || saved?.[4] === "qlib")
       form.source = saved[4];
+    if (unavailable.value)
+      form.source =
+        ["tdx", "qlib", "baostock"].find(
+          (s) => !props.busySources.includes(s),
+        ) ?? form.source;
     if (
       saved &&
       saved.length >= 5 &&
@@ -91,7 +98,7 @@ onMounted(async () => {
 });
 watch(form, preview);
 async function submit() {
-  if (!info.value?.pending || busy.value) return;
+  if (!info.value?.pending || busy.value || unavailable.value) return;
   if (
     form.mode === "full" &&
     !confirm(
@@ -146,31 +153,46 @@ async function submit() {
       <div class="strategies sources" role="group" aria-label="数据源">
         <button
           type="button"
-          :disabled="busy"
+          :disabled="busy || busySources.includes('tdx')"
           :aria-pressed="!qlib && archive"
           @click="form.source = 'tdx'"
         >
           通达信整包 <span>首次推荐</span>
-          <small>一次下载全市场 · 仅量价</small>
+          <small>{{
+            busySources.includes("tdx")
+              ? "任务占用中"
+              : "一次下载全市场 · 仅量价"
+          }}</small>
         </button>
         <button
           type="button"
-          :disabled="busy"
+          :disabled="busy || busySources.includes('baostock')"
           :aria-pressed="!archive"
           @click="form.source = 'baostock'"
         >
           BaoStock
-          <small>按日或按股 · 含复权因子和估值</small>
+          <small>{{
+            busySources.includes("baostock")
+              ? "任务占用中"
+              : "按日或按股 · 含复权因子和估值"
+          }}</small>
         </button>
         <button
           type="button"
-          :disabled="busy"
+          :disabled="busy || busySources.includes('qlib')"
           :aria-pressed="qlib"
           @click="form.source = 'qlib'"
         >
-          Qlib 配套包<small>复权参考 · 估值与市值</small>
+          Qlib 配套包<small>{{
+            busySources.includes("qlib")
+              ? "任务占用中"
+              : "复权参考 · 估值与市值"
+          }}</small>
         </button>
       </div>
+      <p v-if="busySources.length">
+        不同来源可并行下载，写入按批次排队。已占用的来源将在任务结束后开放。
+      </p>
       <nav>
         <button
           v-for="(name, mode) in { incremental: '增量回补', full: '全量回补' }"
@@ -307,7 +329,10 @@ async function submit() {
                     : "跳过已提交的交易日。中断后重新发起增量回补即可续传。"
             }}
           </div>
-          <button class="primary" :disabled="busy || !info?.pending">
+          <button
+            class="primary"
+            :disabled="busy || unavailable || !info?.pending"
+          >
             {{
               busy
                 ? "启动中…"

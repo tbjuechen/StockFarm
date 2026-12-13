@@ -13,6 +13,7 @@ export interface Run {
   name: string;
   trigger: string;
   pid: number | null;
+  writer_pid?: number | null;
   state: keyof typeof states;
   step: number;
   transfers: Record<number, Transfer>;

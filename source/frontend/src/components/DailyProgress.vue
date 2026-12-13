@@ -113,6 +113,7 @@ const estimate = computed(() => {
       }}</span
       ><span v-if="!archive && !enrichment"
         >BaoStock · {{ run.options?.workers ?? 1 }} Worker</span
+      ><span v-if="run.writer_pid">写库 PID {{ run.writer_pid }}</span
       ><a href="#/calendar">查看交易日历 →</a>
     </header>
     <div class="body">

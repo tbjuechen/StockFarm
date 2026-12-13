@@ -13,6 +13,7 @@ import {
   type PerformanceSample,
   type Run,
 } from "../api/processes";
+const busySources = ref<string[]>([]);
 const sample = ref<PerformanceSample | null>();
 const runs = ref<Run[]>([]);
 const expanded = ref(new Set<string>());
@@ -75,6 +76,7 @@ async function refresh() {
     const result = await request<{
       total: number;
       active: number;
+      busy_sources?: string[];
       items: Run[];
       performance: PerformanceSample | null;
     }>(
@@ -85,6 +87,7 @@ async function refresh() {
     sample.value = result.performance;
     total.value = result.total;
     active.value = result.active;
+    busySources.value = result.busy_sources ?? [];
     if (!data.length && offset.value) {
       show(filter.value);
       return;
@@ -169,7 +172,7 @@ onUnmounted(() => {
         </button>
         <button
           class="primary backfill"
-          :disabled="!online || busy || active > 0"
+          :disabled="!online || busy || busySources.length === 3"
           @click="modal = 'daily'"
         >
           ↓　日 K 回补
@@ -390,6 +393,7 @@ onUnmounted(() => {
       </footer>
     </section>
     <DailyBackfill
+      :busy-sources="busySources"
       v-if="modal === 'daily'"
       @close="modal = undefined"
       @started="started"
