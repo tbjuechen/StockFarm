@@ -264,3 +264,17 @@ def test_empty_pipeline_metadata_commit(tmp_path, monkeypatch):
     assert qlib.prices(tmp_path, "bootstrap", 20261212) == (20261210, 20261211)
     assert current(tmp_path / "metadata.db")["full_sync_at"]
     assert calls == ["commit", (DAY, NEXT, "incremental")]
+
+
+def test_invalid_cached_pair_can_be_retried(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    monkeypatch.delenv("STOCKFARM_QLIB_DIR", raising=False)
+    folder = tmp_path / "qlib" / DAY
+    full(folder, hash_override="wrong")
+    with closing(sqlite3.connect(":memory:")) as cache:
+        with pytest.raises(ValueError):
+            prepare(cache, tmp_path, DAY, print, print)
+        assert not list(folder.glob("*.tar.gz"))
+        full(folder)
+        assert prepare(cache, tmp_path, DAY, print, print) == ([20261210], DAY)

@@ -1,6 +1,7 @@
 """Disposable binary cache. Publish a release only after both packages validate."""
 
 import json
+import os
 import sqlite3
 import tarfile
 from collections.abc import Callable
@@ -56,6 +57,8 @@ def rebuild(cache: sqlite3.Connection, paths: list[Path], tag: str) -> bytes:
     ):
         raise ValueError("行情和估值包日历或版本不匹配")
     expected = {n for n in manifest["files"] if FEATURE.fullmatch(n)}
+    if not expected:
+        raise ValueError("估值包未找到沪深指标序列")
     factors = 0
     for symbol, field, data in cache.execute("SELECT symbol,field,data FROM series"):
         read_series(data, len(days))
@@ -156,10 +159,19 @@ def prepare(
                 log(f"增量不可用，改用配套全量包 · {type(exc).__name__}")
     paths = fetch(root, tag, False, report)
     log(f"正在校验全量行情和估值 {tag}")
-    with cache:
-        raw = rebuild(cache, paths, tag)
-        cache.execute("DELETE FROM release")
-        cache.execute(
-            "INSERT INTO release(tag,calendar,baseline) VALUES (?,?,?)", (tag, raw, tag)
-        )
+    try:
+        with cache:
+            raw = rebuild(cache, paths, tag)
+            cache.execute("DELETE FROM release")
+            cache.execute(
+                "INSERT INTO release(tag,calendar,baseline) VALUES (?,?,?)",
+                (tag, raw, tag),
+            )
+    except (tarfile.TarError, ValueError, KeyError, EOFError):
+        # Never delete user-supplied local files. An invalid downloaded pair
+        # must not poison all subsequent attempts at the same release.
+        if not os.getenv("STOCKFARM_QLIB_DIR"):
+            for path in paths:
+                path.unlink(missing_ok=True)
+        raise
     return calendar(raw), tag
