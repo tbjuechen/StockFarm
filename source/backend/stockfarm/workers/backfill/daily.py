@@ -16,7 +16,9 @@ from stockfarm.services.backfill.factors import FactorSet, normalize_factors
 from stockfarm.services.metadata.snapshot import day_number
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.bars.daily import (
+    open_dates,
     plan,
+    previous_status,
     save_batch,
     save_day,
     store,
@@ -116,13 +118,10 @@ def by_stock(db, full, days, stocks, workers, single=False):
         )
         if single:
             # Never promote one stock to a full-market checkpoint.
-            old = dict(
-                db.execute(
-                    "SELECT trade_date,is_trading FROM meta.instrument_status WHERE instrument_id=?",
-                    (stocks[0][1],),
-                )
-            )
-            affected = {s.day for s in batch[0][1] if old.get(s.day) != s.trading}
+            (stock,) = stocks
+            (quotes,) = batch
+            old = previous_status(db, stock.instrument_id)
+            affected = {s.day for s in quotes.statuses if old.get(s.day) != s.trading}
         save_batch(
             db, batch, authorize, affected, factor_sets=factor_sets, selected=dates
         )
@@ -191,15 +190,11 @@ def by_stock(db, full, days, stocks, workers, single=False):
 
 
 def sync_index(db, start, end):
-    code, pk, _, _ = target_stock(db, INDEX_SYMBOL)
-    dates = {
-        row[0]
-        for row in db.execute(
-            """SELECT trade_date FROM meta.trading_calendar
-        WHERE exchange='SH' AND is_open=1 AND trade_date BETWEEN ? AND ?""",
-            (day_number(start), day_number(end)),
-        )
-    }
+    stock = target_stock(db, INDEX_SYMBOL)
+    if not stock:
+        raise ValueError("未找到上证指数")
+    code, pk = stock.source_symbol, stock.instrument_id
+    dates = open_dates(db, day_number(start), day_number(end))
     if not dates:
         raise ValueError("请先同步交易日历")
     metrics = stats(1)

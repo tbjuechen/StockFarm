@@ -2,18 +2,9 @@ from asyncio import to_thread
 
 from fastapi import APIRouter, HTTPException, Request
 
-from stockfarm.storage.backends.sqlite import connection
+from stockfarm.storage.repositories.instruments.catalog import listed
 
 router = APIRouter(prefix="/api/intraday")
-
-
-def listed(path, symbol):
-    with connection(path) as db:
-        return db.execute(
-            """SELECT 1 FROM instruments WHERE symbol=?
-            AND asset_type IN ('STOCK','INDEX') AND status='LISTED'""",
-            (symbol,),
-        ).fetchone()
 
 
 @router.post("/{symbol}/heartbeat")

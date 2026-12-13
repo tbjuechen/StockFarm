@@ -10,6 +10,7 @@ from stockfarm.storage.repositories.bars.daily import (
     search_stocks,
     store,
     target_stock,
+    trading_bounds,
 )
 from stockfarm.workers.metadata.scheduler import SHANGHAI
 
@@ -32,11 +33,7 @@ def cutoff():
 @router.get("/bounds")
 def bounds(request: Request):
     with store(request.app.state.metadata.path.parent) as db:
-        first, last = db.execute(
-            """SELECT min(trade_date),max(trade_date) FROM meta.trading_calendar
-          WHERE exchange='SH' AND is_open=1 AND trade_date<=?""",
-            (cutoff().strftime("%Y%m%d"),),
-        ).fetchone()
+        first, last = trading_bounds(db, int(cutoff().strftime("%Y%m%d")))
         return {"first": first, "last": last}
 
 
@@ -51,7 +48,7 @@ def preview(request: Request, body: Backfill):
                 int(body.start.strftime("%Y%m%d")),
                 int(body.end.strftime("%Y%m%d")),
                 body.mode == "full",
-            )[1]
+            ).summary
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -88,11 +85,7 @@ async def sync_stock(request: Request, symbol: str):
         stock = target_stock(db, symbol)
         if not stock:
             raise HTTPException(404, "未找到股票，请先同步证券资料")
-        first, last = db.execute(
-            """SELECT min(trade_date),max(trade_date) FROM meta.trading_calendar
-        WHERE exchange='SH' AND is_open=1 AND trade_date>=? AND trade_date<? AND trade_date<=?""",
-            (stock[2], stock[3] or 99999999, cutoff().strftime("%Y%m%d")),
-        ).fetchone()
+        first, last = trading_bounds(db, int(cutoff().strftime("%Y%m%d")), stock)
     if not first:
         raise HTTPException(422, "上市区间内暂无可用交易日，请检查交易日历")
     options = Backfill(

@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def data_directory(directory: str | Path | None = None) -> Path:
 
 
 @contextmanager
-def connection(path: Path):
+def connection(path: Path) -> Iterator[MeasuredConnection]:
     with closing(sqlite3.connect(path, timeout=5, factory=MeasuredConnection)) as db:
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("PRAGMA synchronous = NORMAL")

@@ -794,3 +794,37 @@ def test_named_bar_bindings_ignore_provider_column_order(tmp_path):
     broken.data = [("short",)]
     with pytest.raises(ValueError, match="Incomplete BaoStock row"):
         read_rows(broken, FIELDS)
+
+
+def test_list_date_delisting_and_scoped_rows(tmp_path):
+    from stockfarm.storage.repositories.bars.daily import target_stock, trading_bounds
+
+    seed(tmp_path)
+    with store(tmp_path) as db:
+        stock = target_stock(db, "000002.SZ")
+        assert stock.source_symbol == "sz.000002"
+        assert stock.delist_date == 20200101
+        assert trading_bounds(db, 20261212, stock) == (None, None)
+        recent = stock._replace(list_date=20261210, delist_date=20261211)
+        assert trading_bounds(db, 20261212, recent) == (20261210, 20261210)
+        assert trading_bounds(db, 20261210) == (20261210, 20261210)
+        assert target_stock(db, "unknown") is None
+        assert plan(db, 20261210, 20261211).summary["pending"] == 2
+        assert db.row_factory is None
+
+
+def test_resume_batches_many_stock_reads(tmp_path):
+    from stockfarm.services.backfill.daily import StockSpec
+    from stockfarm.storage.backends.sqlite.activity import counts
+    from stockfarm.storage.repositories.bars.stocks import stock_plan
+
+    seed(tmp_path)
+    with store(tmp_path) as db:
+        stocks = [
+            StockSpec(f"sh.{600000 + i}", 100 + i, 20261210, None) for i in range(513)
+        ]
+        before = counts()
+        result = stock_plan(db, [20261211, 20261210], stocks, False)
+        assert counts()[0] - before[0] == 3
+        assert len(result.jobs) == 513
+        assert result.specs["sh.600000"].expected == 2

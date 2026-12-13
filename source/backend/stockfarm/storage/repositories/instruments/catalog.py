@@ -1,6 +1,7 @@
 """Read-only views of local metadata for the administration pages."""
 
 import sqlite3
+from pathlib import Path
 
 from stockfarm.storage.backends.sqlite import connection
 
@@ -72,3 +73,15 @@ def sources(path, limit, offset):
             "total": total,
             "versions": [dict(row) for row in versions],
         }
+
+
+def listed(path: Path, symbol: str) -> bool:
+    with connection(path) as db:
+        return (
+            db.execute(
+                """SELECT 1 FROM instruments WHERE symbol=?
+            AND asset_type IN ('STOCK','INDEX') AND status='LISTED'""",
+                (symbol,),
+            ).fetchone()
+            is not None
+        )
