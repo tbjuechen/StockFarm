@@ -11,6 +11,7 @@ from .api.metadata import router
 from .api.processes import router as process_router
 from .services.processes.manager import ProcessManager
 from .services.realtime.intraday import IntradayFeed
+from .services.realtime.session import MarketHours
 from .storage.backends.sqlite import data_directory, initialize_databases
 from .storage.repositories.bars.daily import ensure_index
 from .storage.repositories.processes import History
@@ -26,6 +27,7 @@ async def lifespan(app: FastAPI):
     await to_thread(history.recover)
     app.state.processes = ProcessManager(history)
     app.state.metadata = MetadataScheduler(app.state.processes)
+    app.state.market_hours = MarketHours(app.state.metadata.path)
     app.state.feed = IntradayFeed()
     worker = create_task(app.state.metadata.run())
     try:

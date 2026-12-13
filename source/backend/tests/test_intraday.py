@@ -197,3 +197,91 @@ def test_random_node_distribution(monkeypatch):
     assert len(delays) > 1
     assert all(0.7 <= d <= 1.3 for d in delays)
     asyncio.run(feed.close())
+
+
+def test_shanghai_sessions_and_calendar_refresh(tmp_path):
+    from datetime import datetime
+
+    from stockfarm.services.realtime.session import MarketHours
+    from stockfarm.storage.backends.sqlite import connection, initialize_databases
+
+    initialize_databases(tmp_path)
+    path = tmp_path / "metadata.db"
+    hours = MarketHours(path)
+
+    async def run():
+        async def opened(timestamp):
+            return await hours.is_open(datetime.fromisoformat(timestamp))
+
+        # Workday fallback before the calendar has arrived. Inputs are UTC.
+        assert not await opened("2026-12-11T01:14:59Z")
+        assert await opened("2026-12-11T01:15:00Z")
+        assert await opened("2026-12-11T03:29:59Z")
+        assert not await opened("2026-12-11T03:30:00Z")
+        assert not await opened("2026-12-11T04:59:59Z")
+        assert await opened("2026-12-11T05:00:00Z")
+        assert not await opened("2026-12-11T07:00:00Z")
+        assert not await opened("2026-12-13T02:00:00Z")
+        assert await opened("2026-10-01T02:00:00Z")
+        with connection(path) as db, db:
+            db.execute("""INSERT INTO trading_calendar(exchange,trade_date,is_open)
+                        VALUES ('SH',20261001,0)""")
+        assert not await opened("2026-10-01T02:01:00Z")
+
+    asyncio.run(run())
+
+
+def test_closed_session_slows_polling_and_resumes(monkeypatch):
+    async def run():
+        feed = intraday.IntradayFeed(jitter=0)
+        fetched = asyncio.Event()
+        calls = []
+
+        async def fake(*args):
+            calls.append(1)
+            fetched.set()
+            return {"bar": {"trade_date": 20261211}, "time": "15:00:00"}
+
+        monkeypatch.setattr(intraday, "fetch", fake)
+        symbol = "000001.SH"
+        try:
+            feed.heartbeat(symbol, closed=True)
+            await asyncio.wait_for(fetched.wait(), timeout=1)
+            fetched.clear()
+            sub = feed.active[symbol]
+            deadline = sub.next_attempt
+            assert 9 < deadline - intraday.monotonic() <= 10
+            for _ in range(3):
+                state = feed.heartbeat(symbol, closed=True)
+                assert state["snapshot"]["time"] == "15:00:00"
+                assert sub.next_attempt == deadline
+                assert 0 < sub.expires - intraday.monotonic() <= 6
+            assert len(calls) == 1
+            feed.heartbeat(symbol, closed=False)
+            await asyncio.wait_for(fetched.wait(), timeout=1)
+            assert len(calls) == 2
+            assert 0 < sub.next_attempt - intraday.monotonic() <= 1
+        finally:
+            await feed.close()
+
+    asyncio.run(run())
+
+
+def test_closed_poll_expires_before_next_request(monkeypatch):
+    async def run():
+        feed = intraday.IntradayFeed(ttl=0.05)
+        calls = []
+
+        async def fake(*args):
+            calls.append(1)
+            return {"bar": {"trade_date": 20261211}, "time": "15:00:00"}
+
+        monkeypatch.setattr(intraday, "fetch", fake)
+        try:
+            feed.heartbeat("000001.SH", closed=True)
+            await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=0.5)
+            assert len(calls) == 1 and not feed.active
+        finally:
+            await feed.close()
+
+    asyncio.run(run())

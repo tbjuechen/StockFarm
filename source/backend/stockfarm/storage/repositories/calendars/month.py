@@ -49,3 +49,13 @@ def read_month(path: Path, year: int, month: int, exchange: str):
                 day.update(expected=None, received=None)
             result.append(day)
         return {"exchange": exchange, **dict(bounds), "days": result}
+
+
+def trading_day(path: Path, day: int) -> bool | None:
+    """SH and SZ share the imported trading calendar. A missing date is unknown."""
+    with connection(path) as db:
+        row = db.execute(
+            "SELECT is_open FROM trading_calendar WHERE exchange = 'SH' AND trade_date = ?",
+            (day,),
+        ).fetchone()
+    return bool(row[0]) if row else None

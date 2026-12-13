@@ -64,6 +64,7 @@ class Node:
 @dataclass
 class Subscription:
     expires: float
+    closed: bool = False
     snapshot: dict | None = None
     error: bool = False
     version: str = ""
@@ -81,6 +82,7 @@ class IntradayFeed:
         ttl=6.0,
         *,
         endpoints=ENDPOINTS,
+        closed_interval=10.0,
         jitter=0.3,
         max_backoff=30.0,
         node_cooldown=5.0,
@@ -89,6 +91,7 @@ class IntradayFeed:
     ):
         self.interval = interval
         self.ttl = ttl
+        self.closed_interval = max(interval, closed_interval)
         self.jitter = jitter
         self.max_backoff = max_backoff
         self.node_cooldown = node_cooldown
@@ -194,7 +197,7 @@ class IntradayFeed:
             "nodes": nodes,
         }
 
-    def heartbeat(self, symbol, version=""):
+    def heartbeat(self, symbol, version="", *, closed=False):
         now = monotonic()
         sub = self.active.get(symbol)
         if sub is None:
@@ -202,6 +205,10 @@ class IntradayFeed:
             task = asyncio.create_task(self.poll(symbol, sub))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
+        if sub.closed and not closed and not sub.error:
+            # Resume promptly on the first open-session heartbeat.
+            sub.next_attempt = now
+        sub.closed = closed
         sub.expires = now + self.ttl
         return {
             "snapshot": sub.snapshot if sub.version != version else None,
@@ -243,7 +250,11 @@ class IntradayFeed:
 
                 now = monotonic()
                 if succeeded:
-                    delay = self._jittered(self.interval)
+                    delay = (
+                        self.closed_interval
+                        if sub.closed
+                        else self._jittered(self.interval)
+                    )
                     sub.next_attempt = max(now, start + delay)
                 else:
                     sub.error = True
@@ -253,6 +264,8 @@ class IntradayFeed:
                     soonest = min(node.cooldown_until for node in self.nodes) - now
                     if soonest > delay:
                         delay = min(self.max_backoff, soonest)
+                    if sub.closed:
+                        delay = max(delay, self.closed_interval)
                     sub.next_attempt = now + delay
 
                 while monotonic() < sub.expires and monotonic() < sub.next_attempt:
