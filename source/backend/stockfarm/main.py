@@ -30,7 +30,7 @@ async def lifespan(app: FastAPI):
     app.state.processes = ProcessManager(history)
     app.state.metadata = MetadataScheduler(app.state.processes)
     app.state.market_hours = MarketHours(app.state.metadata.path)
-    app.state.feed = IntradayFeed()
+    app.state.feed = IntradayFeed(market_hours=app.state.market_hours)
     await app.state.processes.writes.start()
     worker = create_task(app.state.metadata.run())
     try:

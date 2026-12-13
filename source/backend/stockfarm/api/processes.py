@@ -1,3 +1,5 @@
+import asyncio
+import os
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -11,7 +13,7 @@ def processes(request: Request):
 
 
 @router.get("/history")
-def history(
+async def history(
     request: Request,
     scope: Literal["all", "active", "finished"] = "all",
     limit: int = Query(20, ge=1, le=100),
@@ -19,13 +21,20 @@ def history(
     performance: bool = False,
 ):
     manager = request.app.state.processes
-    page = manager.history.page(scope, limit, offset)
+    page = await asyncio.to_thread(manager.history.page, scope, limit, offset)
     scheduler = request.app.state.metadata
     page["busy_sources"] = [
         source for source in ("tdx", "qlib", "baostock") if scheduler.blocked(source)
     ]
     if performance:
-        page["performance"] = manager.performance.snapshot()
+        page["performance"] = await asyncio.to_thread(manager.performance.snapshot)
+        feed = request.app.state.feed
+        await feed.update_session()
+        page["resident"] = {
+            "api_pid": os.getpid(),
+            "writer": manager.writes.status(),
+            "intraday": feed.summary(),
+        }
     return page
 
 

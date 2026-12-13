@@ -250,7 +250,7 @@ def test_shanghai_sessions_and_calendar_refresh(tmp_path):
     asyncio.run(run())
 
 
-def test_closed_session_slows_polling_and_resumes(monkeypatch):
+def test_manual_closed_session_slows_polling_and_resumes(monkeypatch):
     async def run():
         feed = intraday.IntradayFeed(jitter=0)
         fetched = asyncio.Event()
@@ -264,7 +264,10 @@ def test_closed_session_slows_polling_and_resumes(monkeypatch):
         monkeypatch.setattr(intraday, "fetch", fake)
         symbol = "000001.SH"
         try:
-            feed.heartbeat(symbol, closed=True)
+            assert feed.heartbeat(symbol, closed=True)["status"]["state"] == "paused"
+            await asyncio.sleep(0.02)
+            assert not calls
+            feed.set_manual(True)
             await asyncio.wait_for(fetched.wait(), timeout=1)
             fetched.clear()
             sub = feed.active[symbol]
@@ -279,6 +282,7 @@ def test_closed_session_slows_polling_and_resumes(monkeypatch):
             feed.heartbeat(symbol, closed=False)
             await asyncio.wait_for(fetched.wait(), timeout=1)
             assert len(calls) == 2
+            assert not feed.manual
             assert 0 < sub.next_attempt - intraday.monotonic() <= 1
         finally:
             await feed.close()
@@ -286,7 +290,7 @@ def test_closed_session_slows_polling_and_resumes(monkeypatch):
     asyncio.run(run())
 
 
-def test_closed_poll_expires_before_next_request(monkeypatch):
+def test_manual_closed_poll_expires_before_next_request(monkeypatch):
     async def run():
         feed = intraday.IntradayFeed(ttl=0.05)
         calls = []
@@ -298,8 +302,81 @@ def test_closed_poll_expires_before_next_request(monkeypatch):
         monkeypatch.setattr(intraday, "fetch", fake)
         try:
             feed.heartbeat("000001.SH", closed=True)
+            feed.set_manual(True)
             await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=0.5)
             assert len(calls) == 1 and not feed.active
+        finally:
+            await feed.close()
+
+    asyncio.run(run())
+
+
+def test_global_pause_manual_resume_and_open_reset(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    calls = []
+    opened = False
+
+    async def session():
+        return opened
+
+    async def fetch(client, symbol, url):
+        calls.append(symbol)
+        return {"bar": {"trade_date": 20261211}, "time": "15:00:00"}
+
+    monkeypatch.setattr(intraday, "fetch", fetch)
+    heartbeat = "/api/intraday/000001.SH/heartbeat"
+    override = "/api/intraday/override?enabled="
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.market_hours, "is_open", session)
+
+        def resident():
+            return client.get("/api/processes/history?performance=true").json()[
+                "resident"
+            ]
+
+        def wait_for_count(n):
+            deadline = time.monotonic() + 1
+            while len(calls) < n:
+                assert time.monotonic() < deadline
+                time.sleep(0.005)
+
+        state = resident()
+        assert state["writer"]["pid"] != state["api_pid"]
+        assert state["intraday"]["paused"]
+        for _ in range(3):
+            assert client.post(heartbeat).json()["status"]["state"] == "paused"
+        assert resident()["intraday"]["symbols"] == 1 and calls == []
+        assert client.post(override + "true").json()["interval"] == 10
+        wait_for_count(1)
+        assert resident()["intraday"]["last_success_at"]
+        assert client.post(override + "false").json()["paused"]
+        assert client.post(heartbeat).json()["snapshot"]["time"] == "15:00:00"
+        assert len(calls) == 1
+        client.post(override + "true")
+        wait_for_count(2)
+        opened = True
+        assert not resident()["intraday"]["manual"]
+        wait_for_count(3)
+        assert client.post(override + "true").status_code == 409
+        opened = False
+        assert client.post(heartbeat).json()["status"]["state"] == "paused"
+        assert resident()["intraday"]["paused"]
+
+
+def test_closed_no_requests_and_subscription_expires(monkeypatch):
+    async def run():
+        feed = intraday.IntradayFeed(ttl=0.03)
+
+        async def unexpected(*args):
+            pytest.fail("paused subscription fetched data")
+
+        monkeypatch.setattr(intraday, "fetch", unexpected)
+        try:
+            feed.heartbeat("000001.SH", closed=True)
+            await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=0.5)
+            assert not feed.active
         finally:
             await feed.close()
 

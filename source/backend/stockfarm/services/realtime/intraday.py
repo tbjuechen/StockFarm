@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import ceil
 from time import monotonic, time_ns
 from uuid import uuid4
@@ -64,7 +64,7 @@ class Node:
 @dataclass
 class Subscription:
     expires: float
-    closed: bool = False
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
     snapshot: dict | None = None
     error: bool = False
     version: str = ""
@@ -82,6 +82,7 @@ class IntradayFeed:
         ttl=6.0,
         *,
         endpoints=ENDPOINTS,
+        market_hours=None,
         closed_interval=10.0,
         jitter=0.3,
         max_backoff=30.0,
@@ -104,6 +105,63 @@ class IntradayFeed:
         self.nodes = [Node(name, url) for name, url in endpoints]
         self.active = {}
         self.tasks = set()
+        self.market_hours = market_hours
+        self.closed = False
+        self.manual = False
+        self.last_success_at = None
+        self.reset_task = None
+
+    @property
+    def paused(self):
+        return self.closed and not self.manual
+
+    def _session(self, closed: bool, manual: bool | None = None):
+        previous = (self.closed, self.manual)
+        self.closed = closed
+        if not closed:
+            self.manual = False
+        elif manual is not None:
+            self.manual = manual
+        if previous != (self.closed, self.manual):
+            for sub in self.active.values():
+                if not sub.error:
+                    sub.next_attempt = 0
+                sub.wake.set()
+
+    async def update_session(self):
+        if self.market_hours is not None:
+            self._session(not await self.market_hours.is_open())
+
+    async def _reset_at_open(self):
+        # A manual override must expire even if nobody keeps a dashboard open.
+        while self.manual:
+            await asyncio.sleep(30)
+            await self.update_session()
+
+    def set_manual(self, enabled: bool):
+        self._session(self.closed, enabled)
+        if (
+            self.manual
+            and self.market_hours
+            and (not self.reset_task or self.reset_task.done())
+        ):
+            self.reset_task = asyncio.create_task(self._reset_at_open())
+
+    def summary(self):
+        subscriptions = [s for s in self.active.values() if s.expires > monotonic()]
+        return {
+            "closed": self.closed,
+            "manual": self.manual,
+            "paused": self.paused,
+            "interval": None
+            if self.paused
+            else self.closed_interval
+            if self.closed
+            else self.interval,
+            "symbols": len(subscriptions),
+            "errors": sum(s.error for s in subscriptions) if not self.paused else 0,
+            "last_success_at": self.last_success_at,
+        }
 
     def _jittered(self, delay):
         if delay <= 0 or not self.jitter:
@@ -179,7 +237,9 @@ class IntradayFeed:
                     }
                 )
         retry_in = round(max(0.0, sub.next_attempt - now), 1) if sub.error else 0.0
-        if sub.error:
+        if self.paused:
+            state = "paused"
+        elif sub.error:
             state = "backoff" if retry_in > 0 else "retrying"
         elif sub.updated_at is None:
             state = "connecting"
@@ -198,6 +258,7 @@ class IntradayFeed:
         }
 
     def heartbeat(self, symbol, version="", *, closed=False):
+        self._session(closed)
         now = monotonic()
         sub = self.active.get(symbol)
         if sub is None:
@@ -205,14 +266,10 @@ class IntradayFeed:
             task = asyncio.create_task(self.poll(symbol, sub))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
-        if sub.closed and not closed and not sub.error:
-            # Resume promptly on the first open-session heartbeat.
-            sub.next_attempt = now
-        sub.closed = closed
         sub.expires = now + self.ttl
         return {
             "snapshot": sub.snapshot if sub.version != version else None,
-            "error": sub.error,
+            "error": sub.error and not self.paused,
             "version": sub.version,
             "status": self._status(sub, now),
         }
@@ -220,10 +277,27 @@ class IntradayFeed:
     async def poll(self, symbol, sub):
         try:
             while monotonic() < sub.expires:
+                sub.wake.clear()
+                if self.paused or sub.next_attempt > monotonic():
+                    deadline = (
+                        sub.expires
+                        if self.paused
+                        else min(sub.next_attempt, sub.expires)
+                    )
+                    try:
+                        await asyncio.wait_for(sub.wake.wait(), deadline - monotonic())
+                    except TimeoutError:
+                        pass
+                    continue
+                await self.update_session()
+                if self.paused or monotonic() >= sub.expires:
+                    continue
                 start = monotonic()
                 succeeded = False
                 last_reason = ""
                 for node in self._candidates(start):
+                    if self.paused:
+                        break
                     try:
                         new = await fetch(self.client, symbol, node.url)
                         old = sub.snapshot
@@ -241,6 +315,7 @@ class IntradayFeed:
                         sub.last_error = ""
                         sub.node = node.name
                         sub.updated_at = time_ns() // 1_000_000
+                        self.last_success_at = sub.updated_at
                         succeeded = True
                         break
                     except FETCH_ERRORS as exc:
@@ -249,10 +324,12 @@ class IntradayFeed:
                         sub.node = node.name
 
                 now = monotonic()
+                if self.paused:
+                    continue
                 if succeeded:
                     delay = (
                         self.closed_interval
-                        if sub.closed
+                        if self.closed
                         else self._jittered(self.interval)
                     )
                     sub.next_attempt = max(now, start + delay)
@@ -264,23 +341,17 @@ class IntradayFeed:
                     soonest = min(node.cooldown_until for node in self.nodes) - now
                     if soonest > delay:
                         delay = min(self.max_backoff, soonest)
-                    if sub.closed:
+                    if self.closed:
                         delay = max(delay, self.closed_interval)
                     sub.next_attempt = now + delay
 
-                while monotonic() < sub.expires and monotonic() < sub.next_attempt:
-                    remaining = min(
-                        sub.next_attempt - monotonic(),
-                        sub.expires - monotonic(),
-                        0.5,
-                    )
-                    if remaining <= 0:
-                        break
-                    await asyncio.sleep(remaining)
         finally:
             self.active.pop(symbol, None)
 
     async def close(self):
+        if self.reset_task:
+            self.reset_task.cancel()
+            await asyncio.gather(self.reset_task, return_exceptions=True)
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
