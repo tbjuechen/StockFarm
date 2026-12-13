@@ -234,6 +234,7 @@ def write_quotes(
     statuses: Iterable[Status],
     stamp: int,
 ) -> None:
+    timestamps = (stamp, stamp)
     db.executemany(
         """
         INSERT INTO bars_1d
@@ -251,7 +252,7 @@ def write_quotes(
             turnover_rate = excluded.turnover_rate, is_final = 1, source = excluded.source,
             available_at = excluded.available_at, updated_at = excluded.updated_at
         """,
-        ((*bar, stamp, stamp) for bar in bars),
+        (bar + timestamps for bar in bars),
     )
     if not isinstance(statuses, list):
         statuses = list(statuses)

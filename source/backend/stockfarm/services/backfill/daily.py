@@ -67,9 +67,10 @@ def optional_number(value: str) -> float | None:
 
 def price(value: str) -> int:
     scaled = Decimal(value) * 10000
-    if scaled != int(scaled):
+    units = int(scaled)
+    if scaled != units:
         raise ValueError(f"价格精度超限 {value}")
-    return int(scaled)
+    return units
 
 
 def normalize(

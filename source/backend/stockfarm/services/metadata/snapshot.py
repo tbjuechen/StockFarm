@@ -12,7 +12,8 @@ A_SHARE = re.compile(r"(?:sh\.6|sz\.[03])\d{5}")
 
 
 def day_number(value: str) -> int:
-    return int(date.fromisoformat(value).strftime("%Y%m%d"))
+    day = date.fromisoformat(value)
+    return day.year * 10000 + day.month * 100 + day.day
 
 
 def flag(value: str) -> int:
