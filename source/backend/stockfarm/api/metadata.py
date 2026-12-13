@@ -82,3 +82,8 @@ def sources(
     request: Request, limit: int = Query(40, ge=1, le=500), offset: int = Query(0, ge=0)
 ):
     return catalog.sources(request.app.state.metadata.path, limit, offset)
+
+
+@router.get("/sources/health")
+async def source_health(request: Request):
+    return await request.app.state.source_health.snapshot()

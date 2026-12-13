@@ -136,3 +136,18 @@ class History:
                     for t, level, msg in logs
                 ],
             }
+
+    def metadata_result(self) -> tuple[str, int, bool] | None:
+        """Look up the most recent metadata attempt without loading its entire log."""
+        with connection(self.path) as db:
+            return db.execute("""
+                SELECT json_extract(r.summary, '$.state'), COALESCE(r.finished_at,r.started_at),
+                       EXISTS (
+                           SELECT 1 FROM process_logs l
+                           WHERE l.run_id = r.id AND l.message LIKE '%BaoStock 10001011%'
+                       )
+                FROM process_runs r
+                WHERE json_extract(r.summary, '$.datasets[0]') <> 'bars_1d'
+                  AND json_extract(r.summary, '$.state') <> 'cancelled'
+                ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1
+            """).fetchone()
