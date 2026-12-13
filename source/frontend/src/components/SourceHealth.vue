@@ -40,6 +40,8 @@ const rows = computed(() =>
 );
 const checking = ref(false);
 const error = ref("");
+const intervalMinutes = 5;
+let nextCheck = 0;
 let timer: number,
   disposed = false;
 function time(value?: number | null, full = false) {
@@ -50,7 +52,7 @@ function time(value?: number | null, full = false) {
     : "—";
 }
 function visible() {
-  if (!document.hidden) refresh();
+  if (!document.hidden && Date.now() >= nextCheck) refresh();
 }
 async function refresh(manual = false) {
   if (checking.value || document.hidden) return;
@@ -67,7 +69,11 @@ async function refresh(manual = false) {
     error.value = "无法读取检测结果，请检查后端连接。";
   } finally {
     checking.value = false;
-    if (!disposed) timer = window.setTimeout(visible, 60000);
+    if (!disposed) {
+      const delay = intervalMinutes * 60_000;
+      nextCheck = Date.now() + delay;
+      timer = window.setTimeout(() => refresh(), delay);
+    }
   }
 }
 onMounted(() => {
@@ -97,8 +103,7 @@ defineExpose({ refresh, checking });
       <tbody>
         <tr v-for="{ code, name, usage, health, mapping } in rows" :key="code">
           <td class="provider">
-            <b>{{ name }}</b
-            ><span class="sub">{{ usage }}</span>
+            <b>{{ name }}</b><span class="sub">{{ usage }}</span>
           </td>
           <td class="health">
             <span class="state" :class="health?.state">{{
@@ -132,7 +137,9 @@ defineExpose({ refresh, checking });
       </tbody>
     </table>
     <footer>
-      <span>每分钟更新 · 整包仅查文件头 · BaoStock 复用任务结果</span
+      <span
+        >每 {{ intervalMinutes }} 分钟更新 · 整包仅查文件头 · BaoStock
+        复用任务结果</span
       ><a href="#/processes">进程日志 →</a>
     </footer>
   </section>

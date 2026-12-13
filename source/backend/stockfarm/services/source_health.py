@@ -16,7 +16,7 @@ from stockfarm.providers.tencent.intraday import ENDPOINTS, fetch
 from stockfarm.services.realtime.intraday import FETCH_ERRORS, describe_error
 from stockfarm.storage.repositories.processes import History
 
-TTL = 60
+TTL = 5 * 60
 
 
 @dataclass(frozen=True, slots=True)

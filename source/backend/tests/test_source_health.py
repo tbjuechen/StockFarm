@@ -94,10 +94,15 @@ def test_concurrent_readers_share_checks(monkeypatch):
     monkeypatch.setattr(health, "baostock", lambda _: None)
 
     async def run():
+        clock = 1000
+        monkeypatch.setattr(health, "monotonic", lambda: clock)
         service = health.SourceHealth(None)
         await asyncio.gather(service.snapshot(), service.snapshot())
         assert len(calls) == 3
-        service.expires = 0
+        clock += 299
+        await service.snapshot()
+        assert len(calls) == 3
+        clock += 1
         await service.snapshot()
         assert len(calls) == 6
         await asyncio.gather(service.snapshot(True), service.snapshot(True))

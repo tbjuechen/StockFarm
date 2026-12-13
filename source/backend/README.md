@@ -196,4 +196,4 @@ uv run --locked ruff format --check stockfarm tests
 
 ### 数据源状态
 
-`GET /api/metadata/sources/health` 返回四个来源的状态、说明、时间戳和检测耗时。自动检查共享 60 秒缓存，`?refresh=true` 重新检测网络和本地文件，并发请求合并。BaoStock 读取最近元数据任务结果，不额外登录，耗时为空。详见[检测方式与字段覆盖](../../docs/data-sources.md)。
+`GET /api/metadata/sources/health` 返回四个来源的状态、说明、时间戳和检测耗时。自动检查共享 5 分钟缓存，`?refresh=true` 重新检测网络和本地文件，并发请求合并。BaoStock 读取最近元数据任务结果，不额外登录，耗时为空。详见[检测方式与字段覆盖](../../docs/data-sources.md)。
