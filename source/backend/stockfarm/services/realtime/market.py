@@ -1,4 +1,4 @@
-"""Fair scheduling for a single global 1 QPS stream of Tencent requests."""
+"""Scheduling and in-memory quotes for full-market batch polling."""
 
 import asyncio
 from collections import deque
@@ -9,19 +9,14 @@ from stockfarm.providers.tencent.intraday import BATCH_SIZE
 
 
 class RequestClock:
-    """Rate-limit all Tencent requests globally; at most one detail call queues ahead."""
+    """Pace the starts of full-market batch requests."""
 
     def __init__(self, interval: float = 1.0):
         self.interval = interval
-        self.details = asyncio.Lock()
         self.turn = asyncio.Lock()
         self.next_start = 0.0
 
-    async def acquire(self, *, detail=False):
-        if detail:
-            async with self.details:
-                await self.acquire()
-            return
+    async def acquire(self):
         async with self.turn:
             remaining = self.next_start - monotonic()
             if remaining > 0:

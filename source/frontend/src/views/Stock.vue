@@ -114,7 +114,7 @@ async function load() {
 onMounted(load);
 const isIndex = computed(() => quote.value?.asset_type === "INDEX");
 const syncLabel = computed(() => (isIndex.value ? "同步指数" : "同步该股"));
-const { snapshot, failed, feed } = useIntraday(quote);
+const { snapshot, source, feed } = useIntraday(quote);
 const showNodes = ref(false);
 const latest = computed(() => quote.value?.bars.at(-1));
 const valuation = computed(() => {
@@ -158,34 +158,24 @@ const live = computed(() =>
     : undefined,
 );
 const bar = computed(() => live.value?.bar ?? latest.value);
-const retryNote = computed(() => {
-  const s = feed.value;
-  if (!s) return "正在重试";
-  const reason = s.last_error ? `（${s.last_error}）` : "";
-  if (s.state === "backoff" && s.retry_in > 0)
-    return `${reason}，${Math.ceil(s.retry_in)}s 后重试`;
-  return `${reason}，正在重试`;
-});
-const status = computed(() => {
-  if (quote.value?.status === "DELISTED") return "已退市";
-  if (feed.value?.state === "paused")
-    return live.value ? "休市暂停，保留上次行情" : "休市暂停，暂无分时数据";
-  if (failed.value && live.value)
-    return `更新中断${retryNote.value}，保留上次行情`;
-  if (failed.value || (snapshot.value && !live.value))
-    return `行情暂不可用${retryNote.value}`;
-  if (!live.value) return "正在连接腾讯行情…";
-  return "";
+const status = computed(() =>
+  quote.value?.status === "DELISTED" ? "已退市" : "暂无分时数据",
+);
+const intradayLabel = computed(() => {
+  const data = snapshot.value;
+  if (!data) return status.value;
+  const label =
+    source.value === "tencent"
+      ? "腾讯分时"
+      : source.value === "local"
+        ? "本地分时"
+        : "上次分时";
+  return `${label} · ${dateLabel(data.bar.trade_date)} ${data.time}`;
 });
 const feedTone = computed(() => {
-  if (quote.value?.status === "DELISTED") return "muted";
+  if (!snapshot.value || source.value !== "tencent") return "muted";
   const s = feed.value;
-  if (s?.state === "paused") return "muted";
-  if (failed.value || s?.state === "backoff" || s?.state === "retrying")
-    return "warn";
-  if (!live.value || s?.state === "connecting") return "muted";
-  if (s && s.healthy_nodes < s.total_nodes) return "degraded";
-  return "ok";
+  return s && s.healthy_nodes < s.total_nodes ? "degraded" : "ok";
 });
 const feedSummary = computed(() => {
   const s = feed.value;
@@ -370,20 +360,10 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
               :class="feedTone"
               aria-hidden="true"
             ></span>
-            <b :class="feedTone"
-              ><span v-if="status && quote.status !== 'DELISTED'"
-                >{{ status }}　</span
-              >{{
-                live
-                  ? "腾讯行情 · " +
-                    dateLabel(live.bar.trade_date) +
-                    " " +
-                    live.time
-                  : latest
-                    ? "本地收盘 · " + dateLabel(latest.trade_date)
-                    : "暂无日线"
-              }}</b
-            >
+            <b :class="feedTone">{{ intradayLabel }}</b>
+            <span v-if="!live && latest" class="muted">
+              本地收盘 · {{ dateLabel(latest.trade_date) }}
+            </span>
             <button
               v-if="feed && quote.status !== 'DELISTED'"
               type="button"
@@ -407,10 +387,10 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
                 feed.state === "backoff"
                   ? `指数退避中 · 连续失败 ${feed.failures} 次 · 约 ${Math.ceil(feed.retry_in)}s 后重试`
                   : feed.state === "retrying"
-                    ? `正在重试 · 连续失败 ${feed.failures} 次`
-                    : feed.state === "connecting"
-                      ? "正在连接行情集群节点…"
-                      : "多节点随机轮询中（含随机抖动与故障退避）"
+                    ? `连续失败 ${feed.failures} 次`
+                    : feed.state === "ok"
+                      ? "上次腾讯分时请求成功"
+                      : "尚无成功的腾讯分时响应"
               }}
             </span>
             <span v-if="feed.last_error" class="feed-err"
@@ -459,7 +439,7 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
         :bars="quote.bars"
         :factors="isIndex ? undefined : quote.factors"
         :adjustment-ready="quote.adjustment_ready"
-        :snapshot="live"
+        :snapshot="snapshot"
         :status="status"
         :sync-label="syncLabel"
       />

@@ -15,8 +15,7 @@ async def heartbeat(request: Request, symbol: str, version: str = ""):
         listed, state.metadata.path, symbol
     ):
         raise HTTPException(404, "未找到在市标的")
-    opened = await state.market_hours.is_open()
-    return state.feed.heartbeat(symbol, version, closed=not opened)
+    return state.feed.heartbeat(symbol, version)
 
 
 @router.post("/override")

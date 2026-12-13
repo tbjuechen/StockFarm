@@ -11,7 +11,8 @@ from .activity import MeasuredConnection
 STORAGE = Path(__file__).resolve().parents[2]
 ROOT = STORAGE.parents[3]
 MIGRATIONS = STORAGE / "migrations"
-VERSION = 6
+VERSION = 7
+FIRST_VERSION = {"snapshots": 7}
 TABLES = {
     "metadata": {
         "instruments",
@@ -39,6 +40,7 @@ TABLES = {
         "sync_errors",
     },
     "user": {"watchlist_groups", "watchlist_items"},
+    "snapshots": {"intraday_latest"},
 }
 
 
@@ -86,7 +88,8 @@ def _initialize(path: Path) -> None:
                 raise RuntimeError(
                     f"Refusing to overwrite unversioned database: {path}"
                 )
-            for target in range(version + 1, VERSION + 1):
+            first = FIRST_VERSION.get(path.stem, 1)
+            for target in range(max(version + 1, first), VERSION + 1):
                 _apply(db, MIGRATIONS / f"{target:03d}" / f"{path.stem}.sql")
                 db.execute(f"PRAGMA user_version = {target}")
             tables = {
@@ -104,7 +107,9 @@ def initialize_databases(directory: str | Path | None = None) -> list[Path]:
     """Create or migrate each database. Completed files are safe to revisit."""
     root = data_directory(directory)
     root.mkdir(parents=True, exist_ok=True)
-    paths = [root / f"{name}.db" for name in TABLES]
+    paths = [
+        root / f"{name}.db" for name in TABLES if FIRST_VERSION.get(name, 1) <= VERSION
+    ]
     for path in paths:
         _initialize(path)
     return paths

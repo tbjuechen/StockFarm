@@ -31,7 +31,10 @@ async def lifespan(app: FastAPI):
     app.state.processes = ProcessManager(history)
     app.state.metadata = MetadataScheduler(app.state.processes)
     app.state.market_hours = MarketHours(app.state.metadata.path)
-    app.state.feed = IntradayFeed(market_hours=app.state.market_hours)
+    app.state.feed = IntradayFeed(
+        market_hours=app.state.market_hours,
+        snapshot_path=data_directory() / "snapshots.db",
+    )
     await app.state.processes.writes.start()
     if os.getenv("STOCKFARM_MARKET_AUTO", "1") != "0":
         await app.state.feed.start_market()

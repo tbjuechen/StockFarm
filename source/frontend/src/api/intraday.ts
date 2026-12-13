@@ -38,7 +38,7 @@ export interface FeedStatus {
 
 export function useIntraday(quote: Ref<Quote | undefined>) {
   const snapshot = shallowRef<Snapshot>();
-  const failed = ref(false);
+  const source = ref<"tencent" | "local" | "retained" | null>(null);
   const feed = shallowRef<FeedStatus>();
   let timer: number,
     generation = 0,
@@ -50,7 +50,7 @@ export function useIntraday(quote: Ref<Quote | undefined>) {
     if ((stock?.symbol ?? "") !== activeSymbol) {
       activeSymbol = stock?.symbol ?? "";
       snapshot.value = undefined;
-      failed.value = false;
+      source.value = null;
       feed.value = undefined;
     }
     if (!stock || stock.status !== "LISTED" || document.hidden) return;
@@ -62,17 +62,24 @@ export function useIntraday(quote: Ref<Quote | undefined>) {
         const data = await request<{
           snapshot: Snapshot | null;
           error: boolean;
+          source?: "tencent" | "local" | null;
           version: string;
           status?: FeedStatus;
         }>(path + "?version=" + version, "POST");
         if (id !== generation) return;
         version = data.version;
         if (data.snapshot) snapshot.value = data.snapshot;
-        failed.value = data.error;
+        source.value =
+          data.source ??
+          (snapshot.value
+            ? data.error || data.status?.state !== "ok"
+              ? "retained"
+              : "tencent"
+            : null);
         feed.value = data.status;
       } catch {
         if (id === generation) {
-          failed.value = true;
+          if (source.value === "tencent") source.value = "retained";
           feed.value = undefined;
         }
       }
@@ -91,5 +98,5 @@ export function useIntraday(quote: Ref<Quote | undefined>) {
     clearTimeout(timer);
     document.removeEventListener("visibilitychange", resume);
   });
-  return { snapshot, failed, feed };
+  return { snapshot, source, feed };
 }

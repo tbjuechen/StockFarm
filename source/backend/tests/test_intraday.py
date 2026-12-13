@@ -1,5 +1,6 @@
 import asyncio
 from itertools import pairwise
+from time import monotonic, sleep
 
 import httpx
 import pytest
@@ -71,7 +72,74 @@ def test_heartbeat(tmp_path, monkeypatch):
         assert client.post("/api/intraday/000001.SZ/heartbeat").status_code == 404
         body = client.post("/api/intraday/000001.SH/heartbeat").json()
         assert body["snapshot"] is None
+        assert body["source"] is None
         assert body["status"]["total_nodes"] == 3
+
+
+def test_heartbeat_restores_local_snapshot_after_api_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    symbol = "000001.SH"
+    code = "sh000001"
+    heartbeat = f"/api/intraday/{symbol}/heartbeat"
+    q = [""] * 39
+    q[2:7] = ["000001", "10.2", "10", "10.1", "12"]
+    q[30] = "20261211130100"
+    q[33:35] = ["10.3", "10"]
+    q[37:39] = ["1.2", "2"]
+    snapshot = parse(
+        {
+            "data": {
+                code: {
+                    "qt": {code: q},
+                    "data": {
+                        "date": "20261211",
+                        "data": ["0930 10.1 10 10100", "1301 10.2 12 12140"],
+                    },
+                }
+            }
+        },
+        code,
+    )
+    online = True
+
+    async def fetch(client, requested, url):
+        assert requested == symbol
+        if not online:
+            raise httpx.ConnectError("offline")
+        return snapshot
+
+    async def closed():
+        return False
+
+    def await_source(client, source, *, version="", error=False):
+        deadline = monotonic() + 3
+        while True:
+            response = client.post(heartbeat, params={"version": version})
+            assert response.status_code == 200
+            body = response.json()
+            if body["source"] == source and body["error"] == error:
+                return body
+            assert monotonic() < deadline, body
+            sleep(0.01)
+
+    monkeypatch.setattr(intraday, "fetch", fetch)
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.market_hours, "is_open", closed)
+        assert client.get("/api/processes/history?performance=true").json()["resident"][
+            "intraday"
+        ]["paused"]
+        first = await_source(client, "tencent")
+        assert first["snapshot"] == snapshot
+        assert first["version"]
+        online = False
+        fallback = await_source(client, "local", version=first["version"], error=True)
+        assert fallback["version"] == first["version"]
+        assert fallback["snapshot"] is None
+
+    with TestClient(app) as client:
+        restored = await_source(client, "local", error=True)
+        assert restored["snapshot"] == first["snapshot"]
+        assert restored["version"]
 
 
 def test_shared_polling_and_expiry(monkeypatch):
@@ -251,83 +319,51 @@ def test_shanghai_sessions_and_calendar_refresh(tmp_path):
     asyncio.run(run())
 
 
-def test_manual_closed_session_slows_polling_and_resumes(monkeypatch):
+def test_detail_polls_during_closed_session_regardless_of_batch_override(monkeypatch):
     async def run():
-        feed = intraday.IntradayFeed(jitter=0)
-        fetched = asyncio.Event()
-        calls = []
+        feed = intraday.IntradayFeed(interval=0.05, ttl=0.25, jitter=0.0)
+        fetched = asyncio.Queue()
 
         async def fake(*args):
-            calls.append(1)
-            fetched.set()
+            fetched.put_nowait((feed.closed, feed.manual))
             return {"bar": {"trade_date": 20261211}, "time": "15:00:00"}
 
         monkeypatch.setattr(intraday, "fetch", fake)
         symbol = "000001.SH"
         try:
-            assert feed.heartbeat(symbol, closed=True)["status"]["state"] == "paused"
-            await asyncio.sleep(0.02)
-            assert not calls
-            feed.set_manual(True)
-            await asyncio.wait_for(fetched.wait(), timeout=1)
-            fetched.clear()
+            feed._session(True)
+            state = feed.heartbeat(symbol)
+            assert feed.paused and state["status"]["state"] == "connecting"
+            assert await asyncio.wait_for(fetched.get(), timeout=0.5) == (True, False)
+            state = feed.heartbeat(symbol)
+            assert state["source"] == "tencent"
+            assert state["snapshot"]["time"] == "15:00:00"
             sub = feed.active[symbol]
             deadline = sub.next_attempt
-            assert 9 < deadline - intraday.monotonic() <= 10
-            for _ in range(3):
-                state = feed.heartbeat(symbol, closed=True)
-                assert state["snapshot"]["time"] == "15:00:00"
-                assert sub.next_attempt == deadline
-                assert 0 < sub.expires - intraday.monotonic() <= 6
-            assert len(calls) == 1
-            feed.heartbeat(symbol, closed=False)
-            await asyncio.wait_for(fetched.wait(), timeout=1)
-            assert len(calls) == 2
-            assert not feed.manual
-            assert 0 < sub.next_attempt - intraday.monotonic() <= 1
-        finally:
-            await feed.close()
+            assert 0 < deadline - intraday.monotonic() <= feed.interval
 
-    asyncio.run(run())
-
-
-def test_manual_closed_poll_expires_before_next_request(monkeypatch):
-    async def run():
-        feed = intraday.IntradayFeed(ttl=0.05)
-        calls = []
-
-        async def fake(*args):
-            calls.append(1)
-            return {"bar": {"trade_date": 20261211}, "time": "15:00:00"}
-
-        monkeypatch.setattr(intraday, "fetch", fake)
-        try:
-            feed.heartbeat("000001.SH", closed=True)
             feed.set_manual(True)
+            assert sub.next_attempt == deadline
+            assert await asyncio.wait_for(fetched.get(), timeout=0.5) == (True, True)
+            feed.set_manual(False)
+            assert feed.paused
+            assert await asyncio.wait_for(fetched.get(), timeout=0.5) == (True, False)
+
             await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=0.5)
-            assert len(calls) == 1 and not feed.active
+            assert not feed.active
         finally:
             await feed.close()
 
     asyncio.run(run())
 
 
-def test_global_pause_manual_resume_and_open_reset(tmp_path, monkeypatch):
-    import time
-
+def test_batch_override_resets_at_open(tmp_path, monkeypatch):
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
-    calls = []
     opened = False
 
     async def session():
         return opened
 
-    async def fetch(client, symbol, url):
-        calls.append(symbol)
-        return {"bar": {"trade_date": 20261211}, "time": "15:00:00"}
-
-    monkeypatch.setattr(intraday, "fetch", fetch)
-    heartbeat = "/api/intraday/000001.SH/heartbeat"
     override = "/api/intraday/override?enabled="
     with TestClient(app) as client:
         monkeypatch.setattr(app.state.market_hours, "is_open", session)
@@ -337,51 +373,24 @@ def test_global_pause_manual_resume_and_open_reset(tmp_path, monkeypatch):
                 "resident"
             ]
 
-        def wait_for_count(n):
-            deadline = time.monotonic() + 1
-            while len(calls) < n:
-                assert time.monotonic() < deadline
-                time.sleep(0.005)
-
         state = resident()
         assert state["writer"]["pid"] != state["api_pid"]
         assert state["intraday"]["paused"]
-        for _ in range(3):
-            assert client.post(heartbeat).json()["status"]["state"] == "paused"
-        assert resident()["intraday"]["symbols"] == 1 and calls == []
-        assert client.post(override + "true").json()["interval"] == 10
-        wait_for_count(1)
-        assert resident()["intraday"]["last_success_at"]
-        assert client.post(override + "false").json()["paused"]
-        assert client.post(heartbeat).json()["snapshot"]["time"] == "15:00:00"
-        assert len(calls) == 1
-        client.post(override + "true")
-        wait_for_count(2)
+
+        state = client.post(override + "true").json()
+        assert state["manual"] and not state["paused"]
+        assert state["interval"] == 10
+        state = client.post(override + "false").json()
+        assert not state["manual"] and state["paused"]
+        assert client.post(override + "true").json()["manual"]
+
         opened = True
-        assert not resident()["intraday"]["manual"]
-        wait_for_count(3)
+        state = resident()["intraday"]
+        assert not state["manual"] and not state["paused"]
+        assert state["interval"] == 1
         assert client.post(override + "true").status_code == 409
         opened = False
-        assert client.post(heartbeat).json()["status"]["state"] == "paused"
         assert resident()["intraday"]["paused"]
-
-
-def test_closed_no_requests_and_subscription_expires(monkeypatch):
-    async def run():
-        feed = intraday.IntradayFeed(ttl=0.03)
-
-        async def unexpected(*args):
-            pytest.fail("paused subscription fetched data")
-
-        monkeypatch.setattr(intraday, "fetch", unexpected)
-        try:
-            feed.heartbeat("000001.SH", closed=True)
-            await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=0.5)
-            assert not feed.active
-        finally:
-            await feed.close()
-
-    asyncio.run(run())
 
 
 def test_fetch_batch_parses_quotes_and_skips_suspended():
@@ -452,86 +461,105 @@ def test_market_pool_rotation_and_reload():
     assert pool.batch() == ["600009.SH", "600006.SH"]
 
 
-def test_market_batch_load_balancing_cooldown_and_global_qps(monkeypatch):
+def test_market_batch_qps_and_detail_isolation(monkeypatch):
     async def run():
-        clock_interval = 0.03
+        clock_interval = 0.08
         feed = intraday.IntradayFeed(
             interval=0.01,
-            ttl=0.2,
-            endpoints=(("detail-a", "https://detail.example"),),
-            batch_endpoints=("batch-a", "batch-b"),
+            ttl=0.5,
+            endpoints=(("node-a", "https://node-a"), ("node-b", "https://node-b")),
+            batch_endpoints=("node-a", "node-b"),
             batch_size=2,
             clock_interval=clock_interval,
             jitter=0.0,
             rate_limit_cooldown=10.0,
         )
-        feed.market.reload(["600000.SH", "600004.SH", "600006.SH"])
-        events = []
+        symbol = "600000.SH"
+        feed.market.reload([symbol, "600004.SH", "600006.SH"])
+        batch_calls = []
+        detail_calls = []
+        batch_snapshot = {
+            "time": "10:00:00",
+            "bar": {"trade_date": 20261211, "close": 10.2},
+        }
+        detail_snapshot = {
+            "time": "09:59:00",
+            "bar": {"trade_date": 20261211, "close": 10.1},
+            "points": [{"time": "0959", "price": 10.1, "volume": 100, "average": 10.1}],
+        }
 
         async def fake_batch(client, symbols, host):
-            now = intraday.monotonic()
-            events.append(("batch", host, list(symbols), now))
-            if host == "batch-b":
+            batch_calls.append((host, intraday.monotonic()))
+            if host == "node-b":
                 raise http_error(501, f"https://{host}/q=...")
-            return {
-                s: {"time": "10:00:00", "bar": {"trade_date": 20261211, "close": 10.0}}
-                for s in symbols
-            }
+            return {s: batch_snapshot for s in symbols}
 
-        async def fake_detail(client, symbol, url):
-            now = intraday.monotonic()
-            events.append(("detail", url, [symbol], now))
-            return {
-                "time": "10:00:00",
-                "bar": {"trade_date": 20261211, "close": 10.0},
-                "points": [],
-            }
+        async def fake_detail(client, requested, url):
+            assert requested == symbol
+            detail_calls.append((url, intraday.monotonic()))
+            if url == "https://node-a":
+                raise http_error(429, url)
+            return detail_snapshot
 
+        async def wait_for_count(calls, count):
+            async with asyncio.timeout(1):
+                while len(calls) < count:
+                    await asyncio.sleep(0.005)
+
+        monkeypatch.setattr(intraday.random, "shuffle", lambda items: None)
         monkeypatch.setattr(intraday, "fetch_batch", fake_batch)
         monkeypatch.setattr(intraday, "fetch", fake_detail)
         try:
             await feed.start_market()
-            # Wait for 4 batch attempts: batch-a (ok), batch-b (501 -> cooldown), batch-a, batch-a.
-            deadline = intraday.monotonic() + 1.0
-            while len(events) < 4 and intraday.monotonic() < deadline:
-                await asyncio.sleep(0.01)
-            hosts = [e[1] for e in events[:4]]
-            assert hosts == ["batch-a", "batch-b", "batch-a", "batch-a"]
-            # Switching after failure must still obey the global 1 QPS clock.
-            for prev, curr in pairwise(events[:4]):
-                assert curr[3] - prev[3] >= clock_interval * 0.8
+            await wait_for_count(batch_calls, 4)
+            assert [host for host, _ in batch_calls[:4]] == [
+                "node-a",
+                "node-b",
+                "node-a",
+                "node-a",
+            ]
+            assert feed.market.snapshots[symbol] == batch_snapshot
+            initial = feed.heartbeat(symbol)
+            assert initial["snapshot"] is None and initial["source"] is None
 
+            await wait_for_count(detail_calls, 4)
+            state = feed.heartbeat(symbol)
+            assert state["snapshot"] == detail_snapshot
+            assert feed.market.snapshots[symbol] == batch_snapshot
+            assert [url for url, _ in detail_calls[:4]] == [
+                "https://node-a",
+                "https://node-b",
+                "https://node-b",
+                "https://node-b",
+            ]
+            detail_nodes = {n["name"]: n for n in state["status"]["nodes"]}
+            assert detail_nodes["node-a"]["state"] == "cooldown"
+            assert "429" in detail_nodes["node-a"]["error"]
+            assert detail_nodes["node-b"]["state"] == "ok"
+            success_times = [ts for _, ts in detail_calls[1:]]
+            assert min(b - a for a, b in pairwise(success_times)) < clock_interval
+
+            await wait_for_count(batch_calls, 5)
+            assert batch_calls[4][0] == "node-a"
+            for (_, prev), (_, curr) in pairwise(batch_calls):
+                assert curr - prev >= clock_interval * 0.8
             summary = feed.summary()["market"]
             assert summary["qps"] == 1
             assert summary["batch_size"] == 2
-            assert summary["size"] == 3
-            assert summary["cached"] == 3
+            assert summary["size"] == summary["cached"] == 3
             assert summary["healthy_nodes"] == 1
             assert summary["total_nodes"] == 2
             nodes = {n["name"]: n for n in summary["nodes"]}
-            assert nodes["batch-a"]["state"] == "ok"
-            assert nodes["batch-b"]["state"] == "cooldown"
-            assert "501" in nodes["batch-b"]["error"]
+            assert nodes["node-a"]["state"] == "ok"
+            assert nodes["node-b"]["state"] == "cooldown"
+            assert "501" in nodes["node-b"]["error"]
 
-            # Detail requests share the same global 1 QPS clock with market batches.
-            count_before = len(events)
-            feed.heartbeat("600000.SH", closed=False)
-            deadline = intraday.monotonic() + 1.0
-            while (
-                not any(e[0] == "detail" for e in events[count_before:])
-                and intraday.monotonic() < deadline
-            ):
-                await asyncio.sleep(0.01)
-            assert any(e[0] == "detail" for e in events[count_before:])
-            for prev, curr in pairwise(events):
-                assert curr[3] - prev[3] >= clock_interval * 0.8
-
-            # Pausing when market closes stops further batch requests.
-            feed._session(True, False)
-            await asyncio.sleep(0.01)
-            paused_count = len(events)
-            await asyncio.sleep(clock_interval * 2.5)
-            assert len(events) == paused_count
+            feed._session(True)
+            paused_count = len(batch_calls)
+            detail_count = len(detail_calls)
+            await asyncio.sleep(clock_interval * 2)
+            assert len(batch_calls) == paused_count
+            assert len(detail_calls) > detail_count
         finally:
             await feed.close()
 
