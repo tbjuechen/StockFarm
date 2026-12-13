@@ -132,8 +132,21 @@ const valuation = computed(() => {
     ? b
     : undefined;
 });
+const peLabel = computed(() => {
+  const b = valuation.value;
+  if (!b) return "—";
+  if (b.pe_ttm != null) return b.pe_ttm < 0 ? "亏损" : price(b.pe_ttm);
+  // Tushare daily_basic leaves loss-making PE blank. Require same-day
+  // market cap and trailing sales to distinguish missing feature coverage.
+  return (b.total_mv ?? 0) > 0 && b.ps_ttm != null ? "亏损" : "—";
+});
+const lossHint = computed(() =>
+  valuation.value?.pe_ttm == null && peLabel.value === "亏损"
+    ? "按每日指标口径推断，市值和滚动市销率有值，滚动市盈率为空"
+    : undefined,
+);
 const ratios = computed(() => [
-  ["PE (TTM)", price(valuation.value?.pe_ttm)],
+  ["PE (TTM)", peLabel.value],
   ["PB (MRQ)", price(valuation.value?.pb_mrq)],
   ["PS (TTM)", price(valuation.value?.ps_ttm)],
   ["PCF (NCF TTM)", price(valuation.value?.pcf_ncf_ttm)],
@@ -212,7 +225,7 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
         value:
           b?.turnover_rate == null ? "—" : price(b.turnover_rate * 100) + "%",
       },
-      { name: "市盈率 (TTM)", value: price(valuation.value?.pe_ttm) },
+      { name: "市盈率 (TTM)", value: peLabel.value },
       { name: "总市值", value: amount(valuation.value?.total_mv) },
       { name: "流通市值", value: amount(valuation.value?.circ_mv) },
     ];
@@ -341,7 +354,10 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
               {{ valuation ? dateLabel(valuation.trade_date) : "待同步" }}</span
             >
             <span v-for="[label, value] in ratios" :key="label"
-              >{{ label }}　<b>{{ value }}</b></span
+              >{{ label }}　<b
+                :title="value === '亏损' ? lossHint : undefined"
+                >{{ value }}</b
+              ></span
             >
           </template>
           <div class="feed-meta">
@@ -427,7 +443,12 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
         </div>
         <div class="metrics" :class="{ index: isIndex }">
           <div v-for="m in metrics" :key="m.name">
-            {{ m.name }}<b :class="m.color">{{ m.value }}</b>
+            {{ m.name
+            }}<b
+              :class="m.color"
+              :title="m.value === '亏损' ? lossHint : undefined"
+              >{{ m.value }}</b
+            >
           </div>
         </div>
       </section>
