@@ -201,8 +201,8 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
           b?.turnover_rate == null ? "—" : price(b.turnover_rate * 100) + "%",
       },
       { name: "市盈率 (TTM)", value: price(valuation.value?.pe_ttm) },
-      { name: "总市值", value: "—" },
-      { name: "流通市值", value: "—" },
+      { name: "总市值", value: amount(valuation.value?.total_mv) },
+      { name: "流通市值", value: amount(valuation.value?.circ_mv) },
     ];
   },
 );
@@ -318,9 +318,10 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
           </div>
         </div>
         <div class="valuation">
+          <span v-if="quote?.factor_source === 'qlib'">复权参考 · Qlib</span>
           <template v-if="!isIndex">
             <span
-              >估值 ·
+              >估值与市值 ·
               {{ valuation ? dateLabel(valuation.trade_date) : "待同步" }}</span
             >
             <span v-for="[label, value] in ratios" :key="label"

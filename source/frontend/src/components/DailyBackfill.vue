@@ -18,7 +18,8 @@ const form = reactive({
   workers: 1,
   strategy: "day",
 });
-const archive = computed(() => form.source === "tdx");
+const qlib = computed(() => form.source === "qlib");
+const archive = computed(() => form.source !== "baostock");
 function payload() {
   const { source, start, end, mode } = form;
   return archive.value ? { source, start, end, mode } : form;
@@ -71,7 +72,8 @@ onMounted(async () => {
     last.value = dateText(bounds.last);
     range(0);
     const saved = localStorage.getItem(key)?.split(",");
-    if (saved?.[4] === "baostock") form.source = "baostock";
+    if (saved?.[4] === "baostock" || saved?.[4] === "qlib")
+      form.source = saved[4];
     if (
       saved &&
       saved.length >= 5 &&
@@ -93,9 +95,11 @@ async function submit() {
   if (
     form.mode === "full" &&
     !confirm(
-      archive.value
-        ? "更新所选区间内的通达信量价数据？已有 BaoStock 数据将保留。"
-        : "重新下载所选区间并覆盖已有数据？",
+      qlib.value
+        ? "重新校验配套全量包并替换区间内匹配的 Qlib 数据？"
+        : archive.value
+          ? "更新所选区间内的通达信量价数据？已有 BaoStock 数据将保留。"
+          : "重新下载所选区间并覆盖已有数据？",
     )
   )
     return;
@@ -143,7 +147,7 @@ async function submit() {
         <button
           type="button"
           :disabled="busy"
-          :aria-pressed="archive"
+          :aria-pressed="!qlib && archive"
           @click="form.source = 'tdx'"
         >
           通达信整包 <span>首次推荐</span>
@@ -157,6 +161,14 @@ async function submit() {
         >
           BaoStock
           <small>按日或按股 · 含复权因子和估值</small>
+        </button>
+        <button
+          type="button"
+          :disabled="busy"
+          :aria-pressed="qlib"
+          @click="form.source = 'qlib'"
+        >
+          Qlib 配套包<small>复权参考 · 估值与市值</small>
         </button>
       </div>
       <nav>
@@ -231,9 +243,13 @@ async function submit() {
               required
           /></label>
         </div>
-        <p v-if="archive">
+        <p v-if="qlib">
+          配套包只补因子和指标，保留现有日
+          K。首次或增量不匹配时需下载全量包。日期仅限制导入范围，各指标起始日期不同。
+        </p>
+        <p v-else-if="archive">
           下载通达信完整 ZIP，日期仅限制导入范围。每 10 只股票提交一次，保留已有
-          BaoStock 数据。复权因子、估值和停牌状态需另用 BaoStock 补齐。
+          BaoStock 数据。可用 Qlib 补充因子和估值，停牌状态需用 BaoStock 核对。
         </p>
         <p v-else>
           {{
@@ -261,7 +277,10 @@ async function submit() {
             {{ k }}<strong>{{ count(v) }}</strong>
           </div>
         </div>
-        <p class="summary" v-if="archive && info">
+        <p class="summary" v-if="qlib && info">
+          区间共 {{ count(info.trading_days) }} 个交易日 · 按股票独立记录进度
+        </p>
+        <p class="summary" v-else-if="archive && info">
           区间共 {{ count(info.trading_days) }} 个交易日 · 跳过已完整回补的
           {{ count(info.completed) }} 天 · 扫描 {{ count(info.pending) }} 天
         </p>
@@ -277,13 +296,15 @@ async function submit() {
         <footer>
           <div>
             {{
-              archive
-                ? form.mode === "full"
-                  ? "只更新通达信记录，保留其他来源。"
-                  : "仅插入缺失的量价记录，可重复导入。"
-                : form.mode === "full"
-                  ? "逐日重新下载并覆盖，未通过校验的日期保留原数据。"
-                  : "跳过已提交的交易日。中断后重新发起增量回补即可续传。"
+              qlib
+                ? "每 10 只股票提交一次，不改变全市场检查点。"
+                : archive
+                  ? form.mode === "full"
+                    ? "只更新通达信记录，保留其他来源。"
+                    : "仅插入缺失的量价记录，可重复导入。"
+                  : form.mode === "full"
+                    ? "逐日重新下载并覆盖，未通过校验的日期保留原数据。"
+                    : "跳过已提交的交易日。中断后重新发起增量回补即可续传。"
             }}
           </div>
           <button class="primary" :disabled="busy || !info?.pending">
@@ -292,9 +313,11 @@ async function submit() {
                 ? "启动中…"
                 : info?.pending === 0
                   ? "无需回补"
-                  : archive
-                    ? "开始整包回补"
-                    : "开始回补"
+                  : qlib
+                    ? "开始导入"
+                    : archive
+                      ? "开始整包回补"
+                      : "开始回补"
             }}
           </button>
         </footer>
@@ -303,7 +326,8 @@ async function submit() {
   </dialog>
 </template>
 <style scoped>
-.sources {
+.strategies.sources {
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
   margin: 20px 24px 0;
 }
 .sources span {

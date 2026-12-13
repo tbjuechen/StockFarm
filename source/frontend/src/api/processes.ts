@@ -21,7 +21,7 @@ export interface Run {
     start?: string;
     end?: string;
     mode?: string;
-    source?: "tdx" | "baostock";
+    source?: "tdx" | "baostock" | "qlib" | "bootstrap" | "update";
     strategy?: "day" | "stock" | "archive";
     workers?: number;
   };
@@ -53,6 +53,7 @@ export interface Transfer {
   rows: number;
   pages: number;
   unit?: "stock" | "bytes";
+  release?: string;
   missing?: number;
   active?: string[];
   requests?: number;

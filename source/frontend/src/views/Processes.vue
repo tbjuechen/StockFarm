@@ -101,12 +101,26 @@ async function refresh() {
     if (!stopped && seq === sequence) timer = window.setTimeout(refresh, 1000);
   }
 }
-async function cancel(id: string) {
-  if (!confirm("立即停止下载并丢弃本次未提交的数据？")) return;
+function cancel(id: string) {
+  return submitTask(
+    "processes/" + id + "/cancel",
+    "立即停止下载并丢弃本次未提交的数据？",
+  );
+}
+function pipeline(action: "bootstrap" | "update") {
+  return submitTask(
+    "daily/pipeline/" + action,
+    action === "bootstrap"
+      ? "同步元数据，导入通达信历史量价和 Qlib 因子、估值。首次需下载数 GB 文件，继续吗？"
+      : "更新最近一个已开放的交易日，并同步 Qlib。缺少匹配增量时会下载全量包，继续吗？",
+  );
+}
+async function submitTask(path: string, message: string) {
+  if (!confirm(message)) return;
   busy.value = true;
   error.value = "";
   try {
-    await request("processes/" + id + "/cancel", "POST");
+    await request(path, "POST");
   } catch (e) {
     error.value = e instanceof Error ? e.message : "请求失败";
   } finally {
@@ -139,6 +153,20 @@ onUnmounted(() => {
         >
       </div>
       <div class="actions">
+        <button
+          class="primary"
+          :disabled="!online || busy || active > 0"
+          @click="pipeline('bootstrap')"
+        >
+          一键初始化
+        </button>
+        <button
+          class="primary backfill"
+          :disabled="!online || busy || active > 0"
+          @click="pipeline('update')"
+        >
+          每日增量
+        </button>
         <button
           class="primary backfill"
           :disabled="!online || busy || active > 0"
@@ -210,13 +238,17 @@ onUnmounted(() => {
                   <span
                     ><b>{{ r.name }}</b
                     ><span class="scope">{{
-                      r.options?.start
-                        ? (r.options.mode === "full" ? "全量" : "增量") +
-                          " · " +
-                          r.options.start +
-                          " 至 " +
-                          r.options.end
-                        : r.stages.slice(1, -3).join("、")
+                      r.options?.source === "update"
+                        ? "最近交易日 · BaoStock + Qlib"
+                        : r.options?.source === "bootstrap"
+                          ? "历史量价 · 通达信 + Qlib"
+                          : r.options?.start
+                            ? (r.options.mode === "full" ? "全量" : "增量") +
+                              " · " +
+                              r.options.start +
+                              " 至 " +
+                              r.options.end
+                            : r.stages.slice(1, -3).join("、")
                     }}</span
                     ><span class="muted"
                       >{{ r.trigger }}　PID {{ r.pid ?? "—" }}</span
@@ -246,13 +278,11 @@ onUnmounted(() => {
                     >{{ r.transfers[r.step].pages }} /
                     {{ r.transfers[r.step].total }}
                     {{
-                      (r.options.strategy === "stock" ||
-                        r.options.source === "tdx") &&
-                      r.step === 1
-                        ? r.transfers[1]?.unit === "stock"
-                          ? "只"
-                          : "批"
-                        : "天"
+                      r.transfers[r.step].unit === "stock"
+                        ? "只"
+                        : r.options.strategy === "stock" && r.step === 1
+                          ? "批"
+                          : "天"
                     }}</span
                   ><span v-else-if="r.transfers[r.step]"
                     >{{ count(r.transfers[r.step].rows) }} 条 ·

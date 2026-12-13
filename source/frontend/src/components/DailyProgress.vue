@@ -2,6 +2,13 @@
 import { computed } from "vue";
 import { count, type Run, type Transfer } from "../api/processes";
 const props = defineProps<{ run: Run; clock: number }>();
+const source = computed(() => props.run.options?.source);
+const enrichment = computed(() =>
+  ["qlib", "update", "bootstrap"].includes(source.value ?? ""),
+);
+const enriched = computed(
+  () => props.run.transfers[props.run.stages.length - 2],
+);
 const archive = computed(() => props.run.options?.source === "tdx");
 const stock = computed(() => props.run.options?.strategy === "stock");
 const dl = computed(() => props.run.transfers[1]);
@@ -31,33 +38,39 @@ const qps = computed(() => {
   return ((1000 * t.requests) / elapsed).toFixed(2);
 });
 const tracks = computed(() =>
-  archive.value
-    ? [
-        { name: "整包下载", t: props.run.transfers[0], unit: "MiB" },
-        { name: "量价导入", t: dl.value, unit: "只" },
-      ]
-    : [
-        {
-          name: stock.value ? "股票下载" : "交易日回补",
-          t: dl.value,
-          unit: stock.value ? stockUnit.value : "天",
-        },
-        ...(batched.value && dl.value
-          ? [
-              {
-                name: "本次入库",
-                t: {
-                  ...dl.value,
-                  pages: dl.value.committed ?? 0,
-                  total: (dl.value.total ?? 0) - (dl.value.reused ?? 0),
+  enrichment.value
+    ? props.run.stages.flatMap((name, index) => {
+        const t = props.run.transfers[index];
+        if (!t && index !== props.run.stages.length - 2) return [];
+        return [{ name, t, unit: t?.unit === "stock" ? "只" : "天" }];
+      })
+    : archive.value
+      ? [
+          { name: "整包下载", t: props.run.transfers[0], unit: "MiB" },
+          { name: "量价导入", t: dl.value, unit: "只" },
+        ]
+      : [
+          {
+            name: stock.value ? "股票下载" : "交易日回补",
+            t: dl.value,
+            unit: stock.value ? stockUnit.value : "天",
+          },
+          ...(batched.value && dl.value
+            ? [
+                {
+                  name: "本次入库",
+                  t: {
+                    ...dl.value,
+                    pages: dl.value.committed ?? 0,
+                    total: (dl.value.total ?? 0) - (dl.value.reused ?? 0),
+                  },
+                  unit: "只",
                 },
-                unit: "只",
-              },
-            ]
-          : stock.value
-            ? [{ name: "逐日入库", t: saved.value, unit: "天" }]
-            : []),
-      ],
+              ]
+            : stock.value
+              ? [{ name: "逐日入库", t: saved.value, unit: "天" }]
+              : []),
+        ],
 );
 function percent(t?: Transfer) {
   if (!t) return "—";
@@ -90,9 +103,15 @@ const estimate = computed(() => {
     <header>
       <b>日 K 回补</b
       ><span class="tag">{{
-        archive ? "通达信整包" : stock ? "按股票" : "按交易日"
+        enrichment
+          ? (run.stages[run.step] ?? "完成")
+          : archive
+            ? "通达信整包"
+            : stock
+              ? "按股票"
+              : "按交易日"
       }}</span
-      ><span v-if="!archive"
+      ><span v-if="!archive && !enrichment"
         >BaoStock · {{ run.options?.workers ?? 1 }} Worker</span
       ><a href="#/calendar">查看交易日历 →</a>
     </header>
@@ -115,7 +134,23 @@ const estimate = computed(() => {
           :value="t?.total ? t.pages : t?.total === 0 ? 1 : 0"
         ></progress>
       </div>
-      <div v-if="archive" class="stats archive">
+      <div v-if="enrichment" class="stats archive">
+        <div>
+          <span>当前阶段预计剩余</span><b>{{ estimate }}</b>
+        </div>
+        <div>
+          <span>已写因子（条）</span><b>{{ count(enriched?.factors ?? 0) }}</b>
+        </div>
+        <div>
+          <span>已写指标（股日）</span
+          ><b>{{ count(enriched?.records ?? 0) }}</b>
+        </div>
+        <div>
+          <span>复用 / 未匹配（只）</span
+          ><b>{{ enriched?.reused ?? 0 }} / {{ enriched?.missing ?? 0 }}</b>
+        </div>
+      </div>
+      <div v-else-if="archive" class="stats archive">
         <div>
           <span>当前阶段预计剩余</span><b>{{ estimate }}</b>
         </div>
@@ -166,7 +201,16 @@ const estimate = computed(() => {
         </div>
       </div>
     </div>
-    <footer>
+    <footer v-if="enrichment">
+      <span v-if="enriched"
+        >Qlib {{ enriched.release }} · {{ enriched.range }}</span
+      >
+      <span v-if="source === 'bootstrap' && run.transfers[2]"
+        >通达信写入 {{ count(run.transfers[2].bars ?? 0) }} 条</span
+      >
+      <span>{{ run.last }}</span>
+    </footer>
+    <footer v-else>
       <span v-if="batched"
         >每批 {{ dl?.batch_size }} 只 · 写入
         {{ ((dl?.write_ms ?? 0) / 1000).toFixed(2) }} 秒</span

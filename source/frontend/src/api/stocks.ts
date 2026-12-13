@@ -16,11 +16,14 @@ export interface Bar {
   pb_mrq?: number | null;
   ps_ttm?: number | null;
   pcf_ncf_ttm?: number | null;
+  total_mv?: number | null;
+  circ_mv?: number | null;
   adjust_flag?: number | null;
 }
 export interface Quote extends Stock {
   asset_type: "INDEX" | "STOCK";
   bars: Bar[];
+  factor_source?: "baostock" | "qlib" | null;
   adjustment_ready: boolean;
   factors: Factor[];
   exchange: string;

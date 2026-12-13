@@ -243,7 +243,7 @@ watch([start, exchange], load, { immediate: true });
           <div v-if="coverage && active?.is_open">
             <b>日 K 覆盖</b>
             <div v-if="active.archive_bars">
-              通达信量价 {{ count(active.archive_bars) }} 只 · 复权因子待补
+              通达信量价 {{ count(active.archive_bars) }} 只 · 仅统计量价
             </div>
             <div v-if="active.expected === null">
               缺少当日证券交易状态，暂无法核对。
