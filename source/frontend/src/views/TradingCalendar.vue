@@ -7,6 +7,7 @@ interface Day {
   is_open: number;
   prev_trade_date: number | null;
   next_trade_date: number | null;
+  archive_bars: number;
   known_status: number;
   unknown_status: number;
   expected: number | null;
@@ -64,6 +65,7 @@ function label(day?: Day) {
   if (!day) return "未覆盖";
   if (!day.is_open) return "休市";
   if (!coverage.value) return "开市";
+  if (day.archive_bars) return "有量价";
   if (day.expected === null) return "待补";
   if (day.unknown_status)
     return (
@@ -240,6 +242,9 @@ watch([start, exchange], load, { immediate: true });
           </div>
           <div v-if="coverage && active?.is_open">
             <b>日 K 覆盖</b>
+            <div v-if="active.archive_bars">
+              通达信量价 {{ count(active.archive_bars) }} 只 · 复权因子待补
+            </div>
             <div v-if="active.expected === null">
               缺少当日证券交易状态，暂无法核对。
             </div>
@@ -259,7 +264,7 @@ watch([start, exchange], load, { immediate: true });
     </section>
     <p v-if="coverage" class="note">
       <a href="#/daily">日 K 回补</a> · 日 K
-      覆盖仅统计本地有当日交易状态且正常交易的股票，未收盘的日线不计入。
+      覆盖仅统计已确认正常交易的股票。通达信量价单独计数，与已确认的股票可能重叠。
     </p>
   </main>
 </template>

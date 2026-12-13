@@ -157,3 +157,9 @@ def test_archive_job_offline(tmp_path, monkeypatch):
             ]
             == 2
         )
+
+        url = "/api/metadata/calendar?year=2026&month=12"
+        first, second, _ = client.get(url + "&exchange=SH").json()["days"]
+        assert first["archive_bars"] == 1 and first["expected"] is None
+        assert second["archive_bars"] == 1 and second["received"] == 1
+        assert client.get(url + "&exchange=SZ").json()["days"][1]["archive_bars"] == 0

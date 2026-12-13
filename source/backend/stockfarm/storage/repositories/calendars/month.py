@@ -27,6 +27,10 @@ def read_month(path: Path, year: int, month: int, exchange: str) -> dict[str, ob
                    (SELECT COUNT(*) FROM instruments a WHERE a.asset_type = 'STOCK'
                      AND a.exchange = c.exchange AND a.list_date<=c.trade_date
                      AND (a.delist_date IS NULL OR a.delist_date>c.trade_date)) AS listed,
+                   (SELECT COUNT(*) FROM daily.bars_1d AS q
+                    JOIN instruments AS a ON a.id = q.instrument_id
+                    WHERE q.trade_date = c.trade_date AND q.source = 'tdx' AND q.is_final = 1
+                      AND a.exchange = c.exchange AND a.asset_type = 'STOCK') AS archive_bars,
                    COUNT(i.id) AS known_status,
                    COUNT(CASE WHEN i.id IS NOT NULL AND s.is_trading = 1 THEN 1 END) AS expected,
                    COUNT(b.instrument_id) AS received
