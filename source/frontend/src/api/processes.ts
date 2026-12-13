@@ -21,7 +21,8 @@ export interface Run {
     start?: string;
     end?: string;
     mode?: string;
-    strategy?: "day" | "stock";
+    source?: "tdx" | "baostock";
+    strategy?: "day" | "stock" | "archive";
     workers?: number;
   };
   last: string;
@@ -51,7 +52,8 @@ export async function request<T>(
 export interface Transfer {
   rows: number;
   pages: number;
-  unit?: "stock";
+  unit?: "stock" | "bytes";
+  missing?: number;
   active?: string[];
   requests?: number;
   download_ms?: number;

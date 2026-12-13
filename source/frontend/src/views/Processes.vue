@@ -232,11 +232,23 @@ onUnmounted(() => {
               <td>
                 <div class="meter">
                   {{ r.stages[r.step] ?? "完成" }}
-                  <span v-if="r.options?.start && r.transfers[r.step]"
+                  <span v-if="r.transfers[r.step]?.unit === 'bytes'">
+                    {{ (r.transfers[r.step].rows / 1048576).toFixed(1) }}
+                    <template v-if="r.transfers[r.step].total">
+                      /
+                      {{
+                        ((r.transfers[r.step].total ?? 0) / 1048576).toFixed(1)
+                      }}</template
+                    >
+                    MiB</span
+                  >
+                  <span v-else-if="r.options?.start && r.transfers[r.step]"
                     >{{ r.transfers[r.step].pages }} /
                     {{ r.transfers[r.step].total }}
                     {{
-                      r.options.strategy === "stock" && r.step === 1
+                      (r.options.strategy === "stock" ||
+                        r.options.source === "tdx") &&
+                      r.step === 1
                         ? r.transfers[1]?.unit === "stock"
                           ? "只"
                           : "批"

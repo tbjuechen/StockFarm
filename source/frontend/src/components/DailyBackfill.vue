@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, onMounted, watch } from "vue";
+import { computed, ref, reactive, onMounted, watch } from "vue";
 import { request, count } from "../api/processes";
 const emit = defineEmits<{ close: []; started: [] }>();
 const dialog = ref<HTMLDialogElement>();
@@ -11,12 +11,18 @@ interface Plan {
   suspended: number;
 }
 const form = reactive({
+  source: "tdx",
   start: "",
   end: "",
   mode: "incremental",
   workers: 1,
   strategy: "day",
 });
+const archive = computed(() => form.source === "tdx");
+function payload() {
+  const { source, start, end, mode } = form;
+  return archive.value ? { source, start, end, mode } : form;
+}
 const first = ref(""),
   last = ref(""),
   info = ref<Plan>(),
@@ -34,11 +40,11 @@ async function preview() {
   if (
     !form.start ||
     !form.end ||
-    !(Number.isInteger(form.workers) && form.workers > 0)
+    (!archive.value && !(Number.isInteger(form.workers) && form.workers > 0))
   )
     return;
   try {
-    const result = await request<Plan>("daily/plan", "POST", form);
+    const result = await request<Plan>("daily/plan", "POST", payload());
     if (id === seq) info.value = result;
   } catch (e) {
     if (id === seq) error.value = (e as Error).message;
@@ -65,13 +71,17 @@ onMounted(async () => {
     last.value = dateText(bounds.last);
     range(0);
     const saved = localStorage.getItem(key)?.split(",");
-    if (saved && saved[0] >= first.value && saved[1] <= last.value) {
+    if (saved?.[4] === "baostock") form.source = "baostock";
+    if (
+      saved &&
+      saved.length >= 5 &&
+      saved[0] >= first.value &&
+      saved[1] <= last.value
+    ) {
       form.start = saved[0];
       form.end = saved[1];
-      if (saved.length === 4) {
-        form.workers = Number(saved[2]) || 1;
-        form.strategy = saved[3] === "stock" ? "stock" : "day";
-      }
+      form.workers = Number(saved[2]) || 1;
+      form.strategy = saved[3] === "stock" ? "stock" : "day";
     }
   } catch (e) {
     error.value = (e as Error).message;
@@ -80,14 +90,23 @@ onMounted(async () => {
 watch(form, preview);
 async function submit() {
   if (!info.value?.pending || busy.value) return;
-  if (form.mode === "full" && !confirm("重新下载所选区间，按日覆盖已有数据？"))
+  if (
+    form.mode === "full" &&
+    !confirm(
+      archive.value
+        ? "更新所选区间内的通达信量价数据？已有 BaoStock 数据将保留。"
+        : "重新下载所选区间并覆盖已有数据？",
+    )
+  )
     return;
   busy.value = true;
   try {
-    await request("daily/backfill", "POST", form);
+    await request("daily/backfill", "POST", payload());
     localStorage.setItem(
       key,
-      [form.start, form.end, form.workers, form.strategy].join(","),
+      [form.start, form.end, form.workers, form.strategy, form.source].join(
+        ",",
+      ),
     );
     emit("started");
   } catch (e) {
@@ -109,7 +128,7 @@ async function submit() {
       <header>
         <div>
           <h2 id="daily-title">日 K 回补</h2>
-          沪深 A 股 · BaoStock · 不复权日 K + 复权因子
+          沪深 A 股 · 不复权日线
         </div>
         <button
           type="button"
@@ -120,6 +139,26 @@ async function submit() {
           ×
         </button>
       </header>
+      <div class="strategies sources" role="group" aria-label="数据源">
+        <button
+          type="button"
+          :disabled="busy"
+          :aria-pressed="archive"
+          @click="form.source = 'tdx'"
+        >
+          通达信整包 <span>首次推荐</span>
+          <small>一次下载全市场 · 仅量价</small>
+        </button>
+        <button
+          type="button"
+          :disabled="busy"
+          :aria-pressed="!archive"
+          @click="form.source = 'baostock'"
+        >
+          BaoStock
+          <small>按日或按股 · 含复权因子和估值</small>
+        </button>
+      </div>
       <nav>
         <button
           v-for="(name, mode) in { incremental: '增量回补', full: '全量回补' }"
@@ -132,7 +171,7 @@ async function submit() {
         </button>
       </nav>
       <form @submit.prevent="submit">
-        <div class="strategies">
+        <div v-if="!archive" class="strategies">
           <button
             type="button"
             v-for="(label, k) in { day: '按交易日', stock: '按股票' }"
@@ -182,7 +221,7 @@ async function submit() {
               :min="form.start"
               :max="last"
           /></label>
-          <label
+          <label v-if="!archive"
             >下载 Worker 数<input
               v-model.number="form.workers"
               type="number"
@@ -192,7 +231,11 @@ async function submit() {
               required
           /></label>
         </div>
-        <p>
+        <p v-if="archive">
+          下载通达信完整 ZIP，日期仅限制导入范围。每 10 只股票提交一次，保留已有
+          BaoStock 数据。复权因子、估值和停牌状态需另用 BaoStock 补齐。
+        </p>
+        <p v-else>
           {{
             form.strategy === "stock"
               ? "每 10 只股票提交一次，最后不足 10 只也会提交。下载完成后核对交易日覆盖。"
@@ -204,7 +247,7 @@ async function submit() {
             >仅在数据源授权并发连接时使用多个 Worker。</span
           >
         </p>
-        <div class="stats" v-if="info">
+        <div class="stats" v-if="info && !archive">
           <div
             v-for="(v, k) in {
               交易日: info.trading_days,
@@ -218,8 +261,14 @@ async function submit() {
             {{ k }}<strong>{{ count(v) }}</strong>
           </div>
         </div>
+        <p class="summary" v-if="archive && info">
+          区间共 {{ count(info.trading_days) }} 个交易日 · 跳过已完整回补的
+          {{ count(info.completed) }} 天 · 扫描 {{ count(info.pending) }} 天
+        </p>
         <p
-          v-if="!(Number.isInteger(form.workers) && form.workers > 0)"
+          v-if="
+            !archive && !(Number.isInteger(form.workers) && form.workers > 0)
+          "
           role="alert"
         >
           Worker 数必须为正整数
@@ -228,14 +277,24 @@ async function submit() {
         <footer>
           <div>
             {{
-              form.mode === "full"
-                ? "逐日重新下载并覆盖，未通过校验的日期保留原数据。"
-                : "跳过已提交的交易日。中断后重新发起增量回补即可续传。"
+              archive
+                ? form.mode === "full"
+                  ? "只更新通达信记录，保留其他来源。"
+                  : "仅插入缺失的量价记录，可重复导入。"
+                : form.mode === "full"
+                  ? "逐日重新下载并覆盖，未通过校验的日期保留原数据。"
+                  : "跳过已提交的交易日。中断后重新发起增量回补即可续传。"
             }}
           </div>
           <button class="primary" :disabled="busy || !info?.pending">
             {{
-              busy ? "启动中…" : info?.pending === 0 ? "无需回补" : "开始回补"
+              busy
+                ? "启动中…"
+                : info?.pending === 0
+                  ? "无需回补"
+                  : archive
+                    ? "开始整包回补"
+                    : "开始回补"
             }}
           </button>
         </footer>
@@ -244,9 +303,24 @@ async function submit() {
   </dialog>
 </template>
 <style scoped>
+.sources {
+  margin: 20px 24px 0;
+}
+.sources span {
+  font-size: 11px;
+  color: #08775f;
+  background: #dcf3ea;
+  border-radius: 4px;
+  padding: 2px 5px;
+}
+.summary {
+  background: #f3f9f7;
+  padding: 12px;
+  border-radius: 8px;
+}
 .strategies {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 20px;
 }

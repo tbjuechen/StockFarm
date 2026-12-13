@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { count, type Run, type Transfer } from "../api/processes";
 const props = defineProps<{ run: Run; clock: number }>();
+const archive = computed(() => props.run.options?.source === "tdx");
 const stock = computed(() => props.run.options?.strategy === "stock");
 const dl = computed(() => props.run.transfers[1]);
 const stockUnit = computed(() =>
@@ -29,30 +30,38 @@ const qps = computed(() => {
       : 0);
   return ((1000 * t.requests) / elapsed).toFixed(2);
 });
-const tracks = computed(() => [
-  {
-    name: stock.value ? "股票下载" : "交易日回补",
-    t: dl.value,
-    unit: stock.value ? stockUnit.value : "天",
-  },
-  ...(batched.value && dl.value
+const tracks = computed(() =>
+  archive.value
     ? [
-        {
-          name: "本次入库",
-          t: {
-            ...dl.value,
-            pages: dl.value.committed ?? 0,
-            total: (dl.value.total ?? 0) - (dl.value.reused ?? 0),
-          },
-          unit: "只",
-        },
+        { name: "整包下载", t: props.run.transfers[0], unit: "MiB" },
+        { name: "量价导入", t: dl.value, unit: "只" },
       ]
-    : stock.value
-      ? [{ name: "逐日入库", t: saved.value, unit: "天" }]
-      : []),
-]);
+    : [
+        {
+          name: stock.value ? "股票下载" : "交易日回补",
+          t: dl.value,
+          unit: stock.value ? stockUnit.value : "天",
+        },
+        ...(batched.value && dl.value
+          ? [
+              {
+                name: "本次入库",
+                t: {
+                  ...dl.value,
+                  pages: dl.value.committed ?? 0,
+                  total: (dl.value.total ?? 0) - (dl.value.reused ?? 0),
+                },
+                unit: "只",
+              },
+            ]
+          : stock.value
+            ? [{ name: "逐日入库", t: saved.value, unit: "天" }]
+            : []),
+      ],
+);
 function percent(t?: Transfer) {
   if (!t) return "—";
+  if (t.total == null) return "—";
   if (!t.total || t.pages === t.total) return "100%";
   return Math.min(9999, Math.round((t.pages * 10000) / t.total)) / 100 + "%";
 }
@@ -80,24 +89,47 @@ const estimate = computed(() => {
   <section class="daily">
     <header>
       <b>日 K 回补</b
-      ><span class="tag">{{ stock ? "按股票" : "按交易日" }}</span
-      ><span>BaoStock · {{ run.options?.workers ?? 1 }} Worker</span
+      ><span class="tag">{{
+        archive ? "通达信整包" : stock ? "按股票" : "按交易日"
+      }}</span
+      ><span v-if="!archive"
+        >BaoStock · {{ run.options?.workers ?? 1 }} Worker</span
       ><a href="#/calendar">查看交易日历 →</a>
     </header>
     <div class="body">
       <div v-for="{ name, t, unit } in tracks" :key="name" class="track">
         <div class="line">
-          <b>{{ name }}</b><span v-if="t"
+          <b>{{ name }}</b><span v-if="t?.unit === 'bytes'"
+            >{{ (t.rows / 1048576).toFixed(1) }}
+            <template v-if="t.total"
+              >/ {{ (t.total / 1048576).toFixed(1) }}</template
+            >
+            MiB</span
+          ><span v-else-if="t"
             >{{ count(t.pages) }} / {{ count(t.total ?? 0) }} {{ unit }}</span
           ><span v-else>等待开始</span><strong>{{ percent(t) }}</strong>
         </div>
         <progress
           :aria-label="name"
           :max="t?.total || 1"
-          :value="t?.total ? t.pages : t ? 1 : 0"
+          :value="t?.total ? t.pages : t?.total === 0 ? 1 : 0"
         ></progress>
       </div>
-      <div class="stats">
+      <div v-if="archive" class="stats archive">
+        <div>
+          <span>当前阶段预计剩余</span><b>{{ estimate }}</b>
+        </div>
+        <div>
+          <span>已读取日 K</span><b>{{ count(dl?.records ?? 0) }}</b>
+        </div>
+        <div>
+          <span>已写入日 K</span><b>{{ count(dl?.bars ?? 0) }}</b>
+        </div>
+        <div>
+          <span>未匹配股票</span><b>{{ dl ? count(dl.missing ?? 0) : "—" }}</b>
+        </div>
+      </div>
+      <div v-else class="stats">
         <div>
           <span>{{
             stock
@@ -211,6 +243,9 @@ progress::-webkit-progress-value {
   display: grid;
   grid-template-columns: 1.6fr repeat(5, 1fr);
   gap: 12px;
+}
+.stats.archive {
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
 }
 .stats b {
   display: block;
