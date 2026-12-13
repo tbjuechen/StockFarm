@@ -61,7 +61,7 @@ async def backfill(request: Request, body: Backfill):
         raise HTTPException(409, "所选区间没有需要回补的交易日")
     run_id = request.app.state.metadata.request_daily(body)
     if not run_id:
-        raise HTTPException(409, "已有数据任务正在执行")
+        raise HTTPException(409, "同一数据源或互斥任务正在执行")
     return {"id": run_id, **info}
 
 
@@ -69,7 +69,7 @@ async def backfill(request: Request, body: Backfill):
 async def pipeline(request: Request, action: Literal["bootstrap", "update"]):
     run_id = request.app.state.metadata.request_pipeline(action, cutoff().isoformat())
     if not run_id:
-        raise HTTPException(409, "已有数据任务正在执行")
+        raise HTTPException(409, "同一数据源或互斥任务正在执行")
     return {"id": run_id}
 
 
@@ -105,5 +105,5 @@ async def sync_stock(request: Request, symbol: str):
     )
     run_id = scheduler.request_daily(options, symbol=symbol)
     if not run_id:
-        raise HTTPException(409, "已有数据任务正在执行，请稍后再试")
+        raise HTTPException(409, "同一数据源或互斥任务正在执行，请稍后再试")
     return {"id": run_id, "symbol": symbol}

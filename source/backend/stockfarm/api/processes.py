@@ -20,6 +20,10 @@ def history(
 ):
     manager = request.app.state.processes
     page = manager.history.page(scope, limit, offset)
+    scheduler = request.app.state.metadata
+    page["busy_sources"] = [
+        source for source in ("tdx", "qlib", "baostock") if scheduler.blocked(source)
+    ]
     if performance:
         page["performance"] = manager.performance.snapshot()
     return page

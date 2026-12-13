@@ -1,4 +1,4 @@
-"""One API process owns one data download at a time."""
+"""Independent backfills share a writer. Metadata changes require an idle market."""
 
 import asyncio
 import logging
@@ -56,9 +56,30 @@ class MetadataScheduler:
         self.running = False
         self.error = None
         self.requested = asyncio.Event()
+        self.jobs: dict[str, asyncio.Task] = {}
+        self.idle = asyncio.Event()
+        self.idle.set()
+
+    def blocked(self, source: str) -> bool:
+        if self.running or self.requested.is_set():
+            return True
+        # Composite tasks refresh mappings and use multiple providers.
+        if not self.jobs:
+            return False
+        return (
+            source in self.jobs
+            or source in ("bootstrap", "update", "metadata")
+            or bool(self.jobs.keys() & {"bootstrap", "update"})
+        )
+
+    def launch(self, run):
+        source = run.options["source"]
+        self.idle.clear()
+        self.jobs[source] = asyncio.create_task(self.backfill(run))
+        return run.id
 
     def request(self, datasets=ALL):
-        if self.running or self.requested.is_set():
+        if self.blocked("metadata"):
             return False
         self.pending = self.manager.register(
             "沪深 A 股元数据", "手动", stages(datasets), datasets
@@ -73,7 +94,7 @@ class MetadataScheduler:
         start: str = "1990-12-19",
         mode: str = "incremental",
     ):
-        if self.running or self.requested.is_set():
+        if self.blocked(source):
             return False
         stages = ["Qlib 下载与校验", "导入因子与估值", "完成"]
         if source == "bootstrap":
@@ -95,12 +116,10 @@ class MetadataScheduler:
             "workers": 1,
         }
         run.log(f"{name} · {start} 至 {end} · {mode}")
-        self.pending = run
-        self.requested.set()
-        return run.id
+        return self.launch(run)
 
     def request_daily(self, options, symbol=None):
-        if self.running or self.requested.is_set():
+        if self.blocked(options.source):
             return False
         if options.source == "qlib":
             return self.request_pipeline(
@@ -133,9 +152,7 @@ class MetadataScheduler:
             if archive
             else f"{options.start} 至 {options.end} · {options.mode} · {options.strategy} · {options.workers} 个下载进程"
         )
-        self.pending = run
-        self.requested.set()
-        return run.id
+        return self.launch(run)
 
     async def status(self):
         return {
@@ -144,7 +161,63 @@ class MetadataScheduler:
             "snapshot": await asyncio.to_thread(current, self.path),
         }
 
+    async def backfill(self, run):
+        try:
+            if run.stop.is_set():
+                run.finish("cancelled", "已取消，未启动下载")
+                return
+            opts = run.options
+            archive = opts.get("source") == "tdx"
+            module = (
+                "qlib"
+                if opts.get("source") in ("bootstrap", "update", "qlib")
+                else "archive"
+                if archive
+                else "daily"
+            )
+            command = [
+                sys.executable,
+                "-u",
+                "-m",
+                f"stockfarm.workers.backfill.{module}",
+                opts["start"],
+                opts["end"],
+                opts["mode"],
+            ]
+            if module == "qlib":
+                command.append(opts["source"])
+            elif not archive:
+                command.extend([opts["strategy"], str(opts["workers"])])
+                if opts.get("symbol"):
+                    command.append(opts["symbol"])
+            await self.manager.execute(
+                run,
+                command,
+                {
+                    **os.environ,
+                    "STOCKFARM_DATA_DIR": str(self.path.parent),
+                    "STOCKFARM_RUN_ID": run.id,
+                    "STOCKFARM_WRITER_PIPE": "1",
+                },
+                timeout=None,
+            )
+        except Exception:
+            logger.exception("Daily backfill interrupted")
+        finally:
+            self.jobs.pop(run.options["source"])
+            if not self.jobs:
+                self.idle.set()
+
     async def run(self):
+        try:
+            await self.metadata_loop()
+        finally:
+            jobs = list(self.jobs.values())
+            for task in jobs:
+                task.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+
+    async def metadata_loop(self):
         auto = os.getenv("STOCKFARM_METADATA_AUTO", "1") != "0"
         cancelled_at = None
         while True:
@@ -168,64 +241,25 @@ class MetadataScheduler:
                     await asyncio.wait_for(self.requested.wait(), timeout=delay)
                 except TimeoutError:
                     pass
+            if self.jobs:
+                await self.idle.wait()
+                # A pipeline may have refreshed the snapshot while we waited.
+                continue
             run = self.pending or self.manager.register(
                 "沪深 A 股元数据", "自动", stages(ALL), ALL
             )
             self.pending = None
             self.requested.clear()
             self.running = True
-            daily = run.datasets == ("bars_1d",)
-            if not daily:
-                self.error = None
+            self.error = None
             try:
                 if run.stop.is_set():
                     run.finish("cancelled", "已取消，未启动下载")
-                elif daily:
-                    opts = run.options
-                    archive = opts.get("source") == "tdx"
-                    module = (
-                        "qlib"
-                        if opts.get("source") in ("bootstrap", "update", "qlib")
-                        else "archive"
-                        if archive
-                        else "daily"
-                    )
-                    command = [
-                        sys.executable,
-                        "-u",
-                        "-m",
-                        f"stockfarm.workers.backfill.{module}",
-                        opts["start"],
-                        opts["end"],
-                        opts["mode"],
-                    ]
-                    if module == "qlib":
-                        command.append(opts["source"])
-                    elif not archive:
-                        command.extend([opts["strategy"], str(opts["workers"])])
-                        if opts.get("symbol"):
-                            command.append(opts["symbol"])
-                    await self.manager.execute(
-                        run,
-                        command,
-                        {
-                            **os.environ,
-                            "STOCKFARM_DATA_DIR": str(self.path.parent),
-                            "STOCKFARM_RUN_ID": run.id,
-                            "STOCKFARM_WRITER_PIPE": "1",
-                        },
-                        timeout=None,
-                    )
                 else:
                     await run_download(self.path, self.manager, run)
-                if daily:
-                    continue
                 cancelled_at = run.finished_at if run.state == "cancelled" else None
                 logger.info("Metadata refresh: %s", run.state)
             except Exception as exc:
-                if daily:
-                    logger.exception("Daily backfill interrupted")
-                    continue
                 self.error = str(exc)
                 logger.exception("Metadata refresh failed, retaining cached data")
             finally:

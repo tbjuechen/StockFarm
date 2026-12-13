@@ -32,7 +32,7 @@ async def refresh(request: Request, body: Refresh | None = None):
         raise HTTPException(422, "请同时选择" + "、".join(missing))
     run_id = scheduler.request(selected)
     if not run_id:
-        raise HTTPException(409, "已有元数据同步任务正在执行")
+        raise HTTPException(409, "请等待当前数据任务结束后再同步元数据")
     return {"status": "queued", "id": run_id, "datasets": selected}
 
 
