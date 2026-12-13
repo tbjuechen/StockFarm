@@ -20,9 +20,9 @@ async def heartbeat(request: Request, symbol: str, version: str = ""):
 
 @router.post("/override")
 async def override(request: Request, enabled: bool):
-    feed = request.app.state.feed
-    await feed.update_session()
-    if enabled and not feed.closed:
-        raise HTTPException(409, "交易时段已自动开启分时同步")
-    feed.set_manual(enabled)
-    return feed.summary()
+    state = request.app.state
+    await state.feed.update_session()
+    if enabled and not state.feed.closed:
+        raise HTTPException(409, "交易时段已自动开启全市场采集")
+    state.market.set_manual(enabled)
+    return state.market.summary()

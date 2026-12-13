@@ -19,6 +19,8 @@ interface IntradayStatus {
   manual: boolean;
   paused: boolean;
   interval: number | null;
+  pid: number | null;
+  alive: boolean;
   market: {
     size: number;
     cached: number;
@@ -30,7 +32,7 @@ interface IntradayStatus {
     last_success_at: number | null;
     error: string;
     qps: number;
-  };
+  } | null;
 }
 const intraday = ref<IntradayStatus>();
 const intradayBusy = ref(false);
@@ -102,14 +104,14 @@ async function refresh() {
       busy_sources?: string[];
       items: Run[];
       performance: PerformanceSample | null;
-      resident?: { intraday?: IntradayStatus };
+      resident?: { market?: IntradayStatus };
     }>(
       `processes/history?performance=true&scope=${scope}&limit=${limit}&offset=${offset.value}`,
     );
     const data = result.items;
     if (seq !== sequence) return;
     sample.value = result.performance;
-    if (!intradayBusy.value) intraday.value = result.resident?.intraday;
+    if (!intradayBusy.value) intraday.value = result.resident?.market;
     total.value = result.total;
     active.value = result.active;
     busySources.value = result.busy_sources ?? [];
@@ -232,10 +234,10 @@ onUnmounted(() => {
       <div class="resident-header">
         <div>
           <h2 id="market-heading">全市场分时采集</h2>
-          <span class="muted">置顶 · 常驻任务</span>
+          <span class="muted">置顶 · 独立进程{{ intraday?.pid ? ` · PID ${intraday.pid}` : '' }}，不占用 API 进程与个股秒级更新</span>
         </div>
-        <span class="badge" :class="online && intraday && !intraday.paused ? 'running' : ''">
-          {{ !online ? '未连接' : !intraday ? '状态不可用' : intraday.paused ? '休市暂停' : intraday.manual ? '休市手动采集' : '交易时段自动采集' }}
+        <span class="badge" :class="online && intraday?.alive && !intraday.paused ? 'running' : ''">
+          {{ !online ? '未连接' : !intraday ? '状态不可用' : !intraday.alive ? '进程未运行' : intraday.paused ? '休市暂停' : intraday.manual ? '休市手动采集' : '交易时段自动采集' }}
         </span>
         <label class="resident-toggle">
           <input

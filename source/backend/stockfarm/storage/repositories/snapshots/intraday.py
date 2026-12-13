@@ -1,4 +1,4 @@
-"""Local cache of the latest validated minute snapshot per symbol."""
+"""Minute series per symbol and trading day, written by the foreground feed."""
 
 import json
 from pathlib import Path
@@ -6,26 +6,35 @@ from pathlib import Path
 from stockfarm.storage.backends.sqlite import connection
 
 
-def load(path: Path, symbol: str) -> dict | None:
+def load(path: Path, symbol: str, trade_date: int | None = None) -> dict | None:
+    """Return the given day's series, or the most recent stored day."""
     with connection(path) as db:
-        row = db.execute(
-            "SELECT payload FROM intraday_latest WHERE symbol = ?", (symbol,)
-        ).fetchone()
+        if trade_date is None:
+            row = db.execute(
+                "SELECT payload FROM intraday_days WHERE symbol = ?"
+                " ORDER BY trade_date DESC LIMIT 1",
+                (symbol,),
+            ).fetchone()
+        else:
+            row = db.execute(
+                "SELECT payload FROM intraday_days WHERE symbol = ? AND trade_date = ?",
+                (symbol, trade_date),
+            ).fetchone()
     return json.loads(row[0]) if row else None
 
 
 def save(path: Path, entries: dict[str, tuple[dict, int]]) -> None:
     with connection(path) as db, db:
         db.executemany(
-            """INSERT INTO intraday_latest
+            """INSERT INTO intraday_days
                (symbol, trade_date, quote_time, updated_at, payload)
                VALUES (?, ?, ?, ?, ?)
-               ON CONFLICT(symbol) DO UPDATE SET trade_date = excluded.trade_date,
-                   quote_time = excluded.quote_time, updated_at = excluded.updated_at,
+               ON CONFLICT(symbol, trade_date) DO UPDATE SET
+                   quote_time = excluded.quote_time,
+                   updated_at = excluded.updated_at,
                    payload = excluded.payload
-               WHERE (excluded.trade_date, excluded.quote_time, excluded.updated_at) >=
-                     (intraday_latest.trade_date, intraday_latest.quote_time,
-                      intraday_latest.updated_at)""",
+               WHERE (excluded.quote_time, excluded.updated_at) >=
+                     (intraday_days.quote_time, intraday_days.updated_at)""",
             (
                 (
                     symbol,

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from stockfarm.main import app
 from stockfarm.providers.tencent.intraday import parse
-from stockfarm.services.realtime import intraday
+from stockfarm.services.realtime import collector, intraday
 
 
 def http_error(status_code, url):
@@ -126,7 +126,7 @@ def test_heartbeat_restores_local_snapshot_after_api_restart(tmp_path, monkeypat
     with TestClient(app) as client:
         monkeypatch.setattr(app.state.market_hours, "is_open", closed)
         assert client.get("/api/processes/history?performance=true").json()["resident"][
-            "intraday"
+            "market"
         ]["paused"]
         first = await_source(client, "tencent")
         assert first["snapshot"] == snapshot
@@ -319,36 +319,27 @@ def test_shanghai_sessions_and_calendar_refresh(tmp_path):
     asyncio.run(run())
 
 
-def test_detail_polls_during_closed_session_regardless_of_batch_override(monkeypatch):
+def test_detail_polls_during_closed_session(monkeypatch):
     async def run():
         feed = intraday.IntradayFeed(interval=0.05, ttl=0.25, jitter=0.0)
         fetched = asyncio.Queue()
 
         async def fake(*args):
-            fetched.put_nowait((feed.closed, feed.manual))
+            fetched.put_nowait(feed.closed)
             return {"bar": {"trade_date": 20261211}, "time": "15:00:00"}
 
         monkeypatch.setattr(intraday, "fetch", fake)
         symbol = "000001.SH"
         try:
-            feed._session(True)
+            feed.closed = True
             state = feed.heartbeat(symbol)
-            assert feed.paused and state["status"]["state"] == "connecting"
-            assert await asyncio.wait_for(fetched.get(), timeout=0.5) == (True, False)
+            assert state["status"]["state"] == "connecting"
+            assert await asyncio.wait_for(fetched.get(), timeout=0.5) is True
             state = feed.heartbeat(symbol)
             assert state["source"] == "tencent"
             assert state["snapshot"]["time"] == "15:00:00"
             sub = feed.active[symbol]
-            deadline = sub.next_attempt
-            assert 0 < deadline - intraday.monotonic() <= feed.interval
-
-            feed.set_manual(True)
-            assert sub.next_attempt == deadline
-            assert await asyncio.wait_for(fetched.get(), timeout=0.5) == (True, True)
-            feed.set_manual(False)
-            assert feed.paused
-            assert await asyncio.wait_for(fetched.get(), timeout=0.5) == (True, False)
-
+            assert 0 < sub.next_attempt - intraday.monotonic() <= feed.interval
             await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=0.5)
             assert not feed.active
         finally:
@@ -357,7 +348,21 @@ def test_detail_polls_during_closed_session_regardless_of_batch_override(monkeyp
     asyncio.run(run())
 
 
-def test_batch_override_resets_at_open(tmp_path, monkeypatch):
+class FakeMarket:
+    def __init__(self):
+        self.manual = False
+
+    async def close(self):
+        pass
+
+    def set_manual(self, enabled):
+        self.manual = enabled
+
+    def summary(self):
+        return {"manual": self.manual, "paused": not self.manual, "alive": True}
+
+
+def test_override_controls_market_process_only_when_closed(tmp_path, monkeypatch):
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
     opened = False
 
@@ -367,30 +372,31 @@ def test_batch_override_resets_at_open(tmp_path, monkeypatch):
     override = "/api/intraday/override?enabled="
     with TestClient(app) as client:
         monkeypatch.setattr(app.state.market_hours, "is_open", session)
-
-        def resident():
-            return client.get("/api/processes/history?performance=true").json()[
-                "resident"
-            ]
-
-        state = resident()
-        assert state["writer"]["pid"] != state["api_pid"]
-        assert state["intraday"]["paused"]
-
+        app.state.market = fake = FakeMarket()
         state = client.post(override + "true").json()
-        assert state["manual"] and not state["paused"]
-        assert state["interval"] == 10
-        state = client.post(override + "false").json()
-        assert not state["manual"] and state["paused"]
-        assert client.post(override + "true").json()["manual"]
-
+        assert state["manual"] and not state["paused"] and fake.manual
+        assert not client.post(override + "false").json()["manual"]
         opened = True
-        state = resident()["intraday"]
-        assert not state["manual"] and not state["paused"]
-        assert state["interval"] == 1
         assert client.post(override + "true").status_code == 409
-        opened = False
-        assert resident()["intraday"]["paused"]
+        resident = client.get("/api/processes/history?performance=true").json()
+        assert resident["resident"]["market"]["alive"]
+        assert resident["resident"]["intraday"]["closed"] is False
+
+
+def test_collector_manual_override_resets_at_open():
+    async def run():
+        c = collector.MarketCollector()
+        c._session(True)
+        assert c.paused
+        c.set_manual(True)
+        assert c.manual and not c.paused
+        c._session(False)
+        assert not c.manual and not c.paused
+        c.set_manual(True)
+        assert not c.manual
+        await c.close()
+
+    asyncio.run(run())
 
 
 def test_fetch_batch_parses_quotes_and_skips_suspended():
@@ -468,6 +474,10 @@ def test_market_batch_qps_and_detail_isolation(monkeypatch):
             interval=0.01,
             ttl=0.5,
             endpoints=(("node-a", "https://node-a"), ("node-b", "https://node-b")),
+            jitter=0.0,
+            rate_limit_cooldown=10.0,
+        )
+        market = collector.MarketCollector(
             batch_endpoints=("node-a", "node-b"),
             batch_size=2,
             clock_interval=clock_interval,
@@ -475,7 +485,7 @@ def test_market_batch_qps_and_detail_isolation(monkeypatch):
             rate_limit_cooldown=10.0,
         )
         symbol = "600000.SH"
-        feed.market.reload([symbol, "600004.SH", "600006.SH"])
+        market.market.reload([symbol, "600004.SH", "600006.SH"])
         batch_calls = []
         detail_calls = []
         batch_snapshot = {
@@ -489,7 +499,7 @@ def test_market_batch_qps_and_detail_isolation(monkeypatch):
         }
 
         async def fake_batch(client, symbols, host):
-            batch_calls.append((host, intraday.monotonic()))
+            batch_calls.append((host, collector.monotonic()))
             if host == "node-b":
                 raise http_error(501, f"https://{host}/q=...")
             return {s: batch_snapshot for s in symbols}
@@ -507,10 +517,10 @@ def test_market_batch_qps_and_detail_isolation(monkeypatch):
                     await asyncio.sleep(0.005)
 
         monkeypatch.setattr(intraday.random, "shuffle", lambda items: None)
-        monkeypatch.setattr(intraday, "fetch_batch", fake_batch)
+        monkeypatch.setattr(collector, "fetch_batch", fake_batch)
         monkeypatch.setattr(intraday, "fetch", fake_detail)
         try:
-            await feed.start_market()
+            market.start()
             await wait_for_count(batch_calls, 4)
             assert [host for host, _ in batch_calls[:4]] == [
                 "node-a",
@@ -518,14 +528,14 @@ def test_market_batch_qps_and_detail_isolation(monkeypatch):
                 "node-a",
                 "node-a",
             ]
-            assert feed.market.snapshots[symbol] == batch_snapshot
+            assert market.market.snapshots[symbol] == batch_snapshot
             initial = feed.heartbeat(symbol)
             assert initial["snapshot"] is None and initial["source"] is None
 
             await wait_for_count(detail_calls, 4)
             state = feed.heartbeat(symbol)
             assert state["snapshot"] == detail_snapshot
-            assert feed.market.snapshots[symbol] == batch_snapshot
+            assert market.market.snapshots[symbol] == batch_snapshot
             assert [url for url, _ in detail_calls[:4]] == [
                 "https://node-a",
                 "https://node-b",
@@ -543,7 +553,7 @@ def test_market_batch_qps_and_detail_isolation(monkeypatch):
             assert batch_calls[4][0] == "node-a"
             for (_, prev), (_, curr) in pairwise(batch_calls):
                 assert curr - prev >= clock_interval * 0.8
-            summary = feed.summary()["market"]
+            summary = market.summary()["market"]
             assert summary["qps"] == 1
             assert summary["batch_size"] == 2
             assert summary["size"] == summary["cached"] == 3
@@ -554,13 +564,67 @@ def test_market_batch_qps_and_detail_isolation(monkeypatch):
             assert nodes["node-b"]["state"] == "cooldown"
             assert "501" in nodes["node-b"]["error"]
 
-            feed._session(True)
+            market._session(True)
             paused_count = len(batch_calls)
             detail_count = len(detail_calls)
             await asyncio.sleep(clock_interval * 2)
             assert len(batch_calls) == paused_count
             assert len(detail_calls) > detail_count
         finally:
+            await market.close()
             await feed.close()
 
     asyncio.run(run())
+
+
+def test_market_process_runs_separately_and_stops(tmp_path, monkeypatch):
+    import os
+
+    from stockfarm.services.realtime.process import MarketProcess
+    from stockfarm.storage.backends.sqlite import initialize_databases
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    initialize_databases()
+
+    async def run():
+        handle = MarketProcess()
+        await handle.start()
+        try:
+            async with asyncio.timeout(15):
+                while not handle.summary()["alive"]:
+                    await asyncio.sleep(0.05)
+            state = handle.summary()
+            assert state["pid"] not in (None, os.getpid())
+            assert {"closed", "manual", "paused", "market"} <= state.keys()
+            process = handle.process
+        finally:
+            await handle.close()
+        assert process.returncode is not None
+        assert not handle.summary()["alive"]
+
+    asyncio.run(run())
+
+
+def test_snapshots_are_stored_per_trading_day(tmp_path):
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories.snapshots import intraday as store
+
+    initialize_databases(tmp_path)
+    path = tmp_path / "snapshots.db"
+
+    def snap(day, time, price):
+        return {
+            "time": time,
+            "bar": {"trade_date": day},
+            "points": [{"time": time, "price": price}],
+        }
+
+    store.save(path, {"000001.SZ": (snap(20261210, "15:00:00", 1), 1)})
+    store.save(path, {"000001.SZ": (snap(20261211, "10:00:00", 2), 2)})
+    store.save(path, {"000001.SZ": (snap(20261211, "10:01:00", 3), 3)})
+    # An older write must not replace a newer minute on the same day.
+    store.save(path, {"000001.SZ": (snap(20261211, "09:59:00", 9), 4)})
+    assert store.load(path, "000001.SZ", 20261210)["points"][0]["price"] == 1
+    assert store.load(path, "000001.SZ", 20261211)["points"][0]["price"] == 3
+    assert store.load(path, "000001.SZ")["bar"]["trade_date"] == 20261211
+    assert store.load(path, "000002.SZ") is None

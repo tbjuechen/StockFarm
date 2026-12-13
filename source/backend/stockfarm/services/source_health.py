@@ -13,7 +13,7 @@ import httpx
 from stockfarm.providers.qlib.releases import PACKS, REPO
 from stockfarm.providers.tdx.archive import URL
 from stockfarm.providers.tencent.intraday import ENDPOINTS, fetch
-from stockfarm.services.realtime.intraday import FETCH_ERRORS, describe_error
+from stockfarm.services.realtime.nodes import FETCH_ERRORS, describe_error
 from stockfarm.storage.repositories.processes import History
 
 TTL = 5 * 60

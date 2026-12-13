@@ -11,7 +11,7 @@ from .activity import MeasuredConnection
 STORAGE = Path(__file__).resolve().parents[2]
 ROOT = STORAGE.parents[3]
 MIGRATIONS = STORAGE / "migrations"
-VERSION = 7
+VERSION = 8
 FIRST_VERSION = {"snapshots": 7}
 TABLES = {
     "metadata": {
@@ -40,7 +40,7 @@ TABLES = {
         "sync_errors",
     },
     "user": {"watchlist_groups", "watchlist_items"},
-    "snapshots": {"intraday_latest"},
+    "snapshots": {"intraday_days"},
 }
 
 

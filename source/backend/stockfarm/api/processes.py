@@ -34,6 +34,7 @@ async def history(
             "api_pid": os.getpid(),
             "writer": manager.writes.status(),
             "intraday": feed.summary(),
+            "market": request.app.state.market.summary(),
         }
     return page
 

@@ -12,6 +12,7 @@ from .api.metadata import router
 from .api.processes import router as process_router
 from .services.processes.manager import ProcessManager
 from .services.realtime.intraday import IntradayFeed
+from .services.realtime.process import MarketProcess
 from .services.realtime.session import MarketHours
 from .services.source_health import SourceHealth
 from .storage.backends.sqlite import data_directory, initialize_databases
@@ -35,14 +36,16 @@ async def lifespan(app: FastAPI):
         market_hours=app.state.market_hours,
         snapshot_path=data_directory() / "snapshots.db",
     )
+    app.state.market = MarketProcess()
     await app.state.processes.writes.start()
     if os.getenv("STOCKFARM_MARKET_AUTO", "1") != "0":
-        await app.state.feed.start_market()
+        await app.state.market.start()
     worker = create_task(app.state.metadata.run())
     try:
         yield
     finally:
         worker.cancel()
+        await app.state.market.close()
         await app.state.feed.close()
         with suppress(CancelledError):
             await worker
