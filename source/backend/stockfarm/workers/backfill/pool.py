@@ -21,6 +21,7 @@ from stockfarm.providers.baostock.daily import (
 )
 from stockfarm.providers.baostock.metadata import check
 from stockfarm.services.backfill.daily import INDEX_CODE
+from stockfarm.services.processes.progress import DOWNLOAD, TransferMetrics
 from stockfarm.workers.metadata.download import progress
 
 FETCH_ATTEMPTS = 3
@@ -98,7 +99,7 @@ def _retry(
 
 
 def download(
-    jobs: Sequence[DownloadJob], workers: int, metrics
+    jobs: Sequence[DownloadJob], workers: int, metrics: TransferMetrics
 ) -> Iterator[tuple[str, DownloadResult]]:
     """Bound outstanding results to one batch per worker, consume in completion order."""
     if not jobs:
@@ -119,7 +120,7 @@ def download(
             requests=counter.value,
             download_ms=round((monotonic() - started) * 1000),
         )
-        progress(1, message, transfer=metrics)
+        progress(DOWNLOAD, message, transfer=metrics)
 
     with ProcessPoolExecutor(
         size, mp_context=ctx, initializer=connect, initargs=(counter,)

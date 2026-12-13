@@ -11,6 +11,7 @@ from uuid import uuid4
 from stockfarm.storage.backends.sqlite import activity
 
 from .performance import Performance
+from .progress import DIRECT_DONE, DOWNLOAD, RECONCILE, RECONCILED_DONE, TransferMetrics
 
 TERMINAL = {"succeeded", "cancelled", "failed", "unknown"}
 
@@ -33,7 +34,7 @@ class Run:
         self.pid = None
         self.state = "starting"
         self.step = 0
-        self.transfers = {}
+        self.transfers: dict[int, TransferMetrics] = {}
         self.logs = deque(maxlen=500)
         self.stop = asyncio.Event()
         self.log("任务已创建")
@@ -132,10 +133,13 @@ class ProcessManager:
                     else "进程已停止，未提交本次数据",
                 )
             elif daily:
-                metric = run.transfers.get(len(run.stages) - 2, {})
+                reconcile = run.options.get(
+                    "strategy"
+                ) == "stock" and not run.options.get("symbol")
+                metric = run.transfers.get(RECONCILE if reconcile else DOWNLOAD, {})
                 if (
                     process.returncode
-                    or run.step != len(run.stages) - 1
+                    or run.step != (RECONCILED_DONE if reconcile else DIRECT_DONE)
                     or metric.get("rows") != metric.get("total")
                 ):
                     raise RuntimeError("回补未完成，已提交的数据保留，请查看日志")

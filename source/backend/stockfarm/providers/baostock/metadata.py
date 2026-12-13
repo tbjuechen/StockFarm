@@ -1,6 +1,18 @@
 """BaoStock transport. Run in a dedicated process: the SDK owns global socket state."""
 
+from collections.abc import Sequence
 from datetime import date, timedelta
+from typing import NamedTuple
+
+from stockfarm.services.metadata.selection import Dataset, MetadataStep
+
+
+class MetadataRows(NamedTuple):
+    calendar: list[tuple[str, ...]]
+    basics: list[tuple[str, ...]]
+    day: str
+    stocks: list[tuple[str, ...]]
+    industries: list[tuple[str, ...]]
 
 
 def check(result):
@@ -24,7 +36,8 @@ def read_rows(result, fields: str, on_page=None) -> list[tuple[str, ...]]:
         # Report before next() blocks waiting for the next network page.
         if on_page and result.cur_row_num == len(result.data):
             page += 1
-            on_page(page, len(rows), rows[-1][0])
+            cursor, *_ = rows[-1]
+            on_page(page, len(rows), cursor)
     check(result)
     # The SDK can return False on a socket failure without setting error_code.
     if result.data and len(result.data) == int(result.per_page_count):
@@ -50,7 +63,9 @@ def fetch_pages(query, fields, progress, step, label, total=None):
     return rows
 
 
-def download(today: date, progress, selected, calendar, basics):
+def download(
+    today: date, progress, selected: Sequence[Dataset], calendar, basics
+) -> MetadataRows:
     import socket
 
     import baostock as bs
@@ -58,7 +73,7 @@ def download(today: date, progress, selected, calendar, basics):
 
     socket.setdefaulttimeout(40)
     settings.BAOSTOCK_PER_PAGE_COUNT = 500
-    progress(0, "正在连接 BaoStock")
+    progress(MetadataStep.LOGIN, "正在连接 BaoStock")
     check(bs.login())
     try:
         stocks, industries, day = [], [], today.isoformat()
@@ -70,18 +85,19 @@ def download(today: date, progress, selected, calendar, basics):
                 ),
                 "calendar_date is_trading_day",
                 progress,
-                1,
+                MetadataStep.CALENDAR,
                 "交易日历",
                 (today - start).days + 1,
             )
-            if not calendar or calendar[-1][0] != today.isoformat():
+            last_day, _ = calendar[-1] if calendar else (None, None)
+            if last_day != today.isoformat():
                 raise ValueError("Trading calendar does not cover today")
         if "instruments" in selected:
             basics = fetch_pages(
                 bs.query_stock_basic,
                 "code code_name ipoDate outDate type status",
                 progress,
-                2,
+                MetadataStep.INSTRUMENTS,
                 "证券资料",
             )
         if "instrument_status" in selected:
@@ -93,7 +109,7 @@ def download(today: date, progress, selected, calendar, basics):
                     lambda day=day: bs.query_all_stock(day=day),
                     "code tradeStatus",
                     progress,
-                    3,
+                    MetadataStep.STATUS,
                     f"交易状态 {day}",
                 )
                 if stocks:
@@ -102,8 +118,12 @@ def download(today: date, progress, selected, calendar, basics):
                 raise ValueError("No published trading status")
         if "industries" in selected:
             industries = fetch_pages(
-                bs.query_stock_industry, "code industry", progress, 4, "行业分类"
+                bs.query_stock_industry,
+                "code industry",
+                progress,
+                MetadataStep.INDUSTRIES,
+                "行业分类",
             )
-        return calendar, basics, day, stocks, industries
+        return MetadataRows(calendar, basics, day, stocks, industries)
     finally:
         bs.logout()

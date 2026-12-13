@@ -134,3 +134,23 @@ def test_reports_each_page_before_requesting_next():
     assert stats["rows"] == stats["total"] == 3
     assert stats["cursor"] == "sz.000001"
     assert stats["finished_at"] >= stats["received_at"]
+
+
+def test_partial_sync_keeps_dense_event_positions():
+    from stockfarm.services.metadata.selection import (
+        MetadataStep,
+        selected_steps,
+        stages,
+    )
+
+    selected = ("instruments", "industries")
+    steps = selected_steps(selected)
+    assert steps == [
+        MetadataStep.LOGIN,
+        MetadataStep.INSTRUMENTS,
+        MetadataStep.INDUSTRIES,
+        MetadataStep.VALIDATE,
+        MetadataStep.WRITE,
+        MetadataStep.COMMIT,
+    ]
+    assert stages(selected) == ["登录", "证券资料", "行业分类", "校验", "写入", "提交"]

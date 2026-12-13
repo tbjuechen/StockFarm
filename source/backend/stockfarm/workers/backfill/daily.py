@@ -2,18 +2,28 @@
 
 import os
 import sys
-from sqlite3 import IntegrityError
+from collections.abc import Sequence
+from sqlite3 import Connection, IntegrityError
 from time import monotonic
 
-from stockfarm.providers.baostock.daily import DownloadJob
+from stockfarm.providers.baostock.daily import DownloadJob, DownloadResult
 from stockfarm.services.backfill.daily import (
     INDEX_SYMBOL,
+    Quotes,
+    StockSpec,
     normalize,
     normalize_index,
     normalize_stock,
 )
 from stockfarm.services.backfill.factors import FactorSet, normalize_factors
 from stockfarm.services.metadata.snapshot import day_number
+from stockfarm.services.processes.progress import (
+    DIRECT_DONE,
+    DOWNLOAD,
+    RECONCILE,
+    RECONCILED_DONE,
+    TransferMetrics,
+)
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.bars.daily import (
     open_dates,
@@ -37,7 +47,7 @@ def authorize():
         raise RuntimeError("未获当日提交许可")
 
 
-def stats(total):
+def stats(total: int) -> TransferMetrics:
     return {
         "rows": 0,
         "pages": 0,
@@ -49,7 +59,13 @@ def stats(total):
     }
 
 
-def publish(db, day, result, stocks, metrics):
+def publish(
+    db: Connection,
+    day: int,
+    result: DownloadResult,
+    stocks: Sequence[StockSpec],
+    metrics: TransferMetrics,
+) -> str:
     rows, raw = result
     metrics["pages"] += 1
     try:
@@ -77,7 +93,7 @@ def publish(db, day, result, stocks, metrics):
     return f"{iso(day)} 已提交 · 日 K {len(bars):,} 条 · 停牌 {suspended:,} 只 · 因子 {len(factors)} 条"
 
 
-def verify(metrics):
+def verify(metrics: TransferMetrics) -> None:
     if metrics["failed"]:
         raise RuntimeError(f"{metrics['failed']} 项未完成，请查看日志后重试")
 
@@ -85,7 +101,14 @@ def verify(metrics):
 BATCH_SIZE = 10
 
 
-def by_stock(db, full, days, stocks, workers, single=False):
+def by_stock(
+    db: Connection,
+    full: bool,
+    days: list[int],
+    stocks: Sequence[StockSpec],
+    workers: int,
+    single: bool = False,
+) -> None:
     db.execute("PRAGMA main.cache_size=-65536")
     db.execute("PRAGMA meta.cache_size=-65536")
     planned, specs, coverage = stock_plan(db, days, stocks, full)
@@ -104,8 +127,8 @@ def by_stock(db, full, days, stocks, workers, single=False):
     )
     dates = set(days)
     invalidate = set(days) if full else set()
-    batch = []
-    factor_sets = []
+    batch: list[Quotes] = []
+    factor_sets: list[FactorSet] = []
 
     def flush():
         if not batch:
@@ -136,14 +159,14 @@ def by_stock(db, full, days, stocks, workers, single=False):
             coverage.record((s.day, s.trading) for s in statuses)
         metrics["committed"] += len(batch)
         progress(
-            1,
+            DOWNLOAD,
             f"已入库 {len(batch)} 只 · {elapsed} ms · 累计 {metrics['committed']} 只",
             transfer=metrics,
         )
         batch.clear()
 
     progress(
-        1,
+        DOWNLOAD,
         f"待下载 {len(jobs)} 只 · 每 {metrics['batch_size']} 只提交",
         transfer=metrics,
     )
@@ -174,7 +197,7 @@ def by_stock(db, full, days, stocks, workers, single=False):
     if single:
         verify(metrics)
         return
-    progress(2, "核对交易日覆盖")
+    progress(RECONCILE, "核对交易日覆盖")
     complete = coverage.finish(db, os.environ["STOCKFARM_RUN_ID"], authorize)
     summary = stats(len(days))
     summary.update(
@@ -184,12 +207,12 @@ def by_stock(db, full, days, stocks, workers, single=False):
         bars=metrics["bars"],
         suspended=metrics["suspended"],
     )
-    progress(2, f"已核对 {complete} / {len(days)} 个交易日", transfer=summary)
+    progress(RECONCILE, f"已核对 {complete} / {len(days)} 个交易日", transfer=summary)
     verify(metrics)
     verify(summary)
 
 
-def sync_index(db, start, end):
+def sync_index(db: Connection, start: str, end: str) -> None:
     stock = target_stock(db, INDEX_SYMBOL)
     if not stock:
         raise ValueError("未找到上证指数")
@@ -204,10 +227,11 @@ def sync_index(db, start, end):
         bars, skipped = normalize_index(pk, rows, dates)
         if skipped:
             progress(
-                1, f"跳过 {len(skipped)} 条高低点异常的指数日 K · {', '.join(skipped)}"
+                DOWNLOAD,
+                f"跳过 {len(skipped)} 条高低点异常的指数日 K · {', '.join(skipped)}",
             )
         began = monotonic()
-        save_batch(db, [(bars, [])], authorize, factor_sets=[])
+        save_batch(db, [Quotes(bars, [])], authorize, factor_sets=[])
         metrics.update(
             rows=1,
             pages=1,
@@ -227,7 +251,7 @@ def main(start, end, mode, strategy, workers, symbol=None):
     with store(root) as db:
         if symbol == INDEX_SYMBOL:
             sync_index(db, start, end)
-            progress(2, "上证指数已同步")
+            progress(DIRECT_DONE, "上证指数已同步")
             return
         days, _ = plan(db, day_number(start), day_number(end), mode == "full")
         if symbol:
@@ -235,21 +259,21 @@ def main(start, end, mode, strategy, workers, symbol=None):
             if not stock or not days:
                 raise ValueError("未找到可同步的股票或交易日")
             by_stock(db, True, days, [stock], 1, single=True)
-            progress(2, f"{symbol} 已同步")
+            progress(DIRECT_DONE, f"{symbol} 已同步")
             return
         stocks = universe(db)
         if strategy == "stock":
             by_stock(db, mode == "full", days, stocks, workers)
-            progress(3, "已完成全部交易日")
+            progress(RECONCILED_DONE, "已完成全部交易日")
         else:
             metrics = stats(len(days))
-            progress(1, f"计划回补 {len(days)} 个交易日", transfer=metrics)
+            progress(DOWNLOAD, f"计划回补 {len(days)} 个交易日", transfer=metrics)
             for dt, rows in download(
                 [DownloadJob(iso(day)) for day in days], workers, metrics
             ):
                 metrics["message"] = publish(db, day_number(dt), rows, stocks, metrics)
             verify(metrics)
-            progress(2, "已完成全部交易日")
+            progress(DIRECT_DONE, "已完成全部交易日")
 
 
 if __name__ == "__main__":
