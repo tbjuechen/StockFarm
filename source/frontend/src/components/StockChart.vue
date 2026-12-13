@@ -11,6 +11,9 @@ import {
 import {
   amount,
   candles,
+  adjustBars,
+  type Adjustment,
+  type Factor,
   dateLabel,
   price,
   tone,
@@ -21,6 +24,8 @@ import Intraday from "./Intraday.vue";
 import type { Snapshot } from "../api/intraday";
 const props = defineProps<{
   bars: Bar[];
+  factors?: Factor[];
+  adjustmentReady: boolean;
   snapshot?: Snapshot;
   status: string;
   syncLabel: string;
@@ -30,7 +35,21 @@ const host = ref<HTMLDivElement>();
 const period = ref<Period>("日K");
 const periods: Period[] = ["日K", "周K", "月K", "年K"];
 const ma = ref(true);
-const data = computed(() => candles(props.bars, period.value));
+const adjustment = ref<Adjustment>("不复权");
+watch(
+  () => props.adjustmentReady,
+  (ready) => {
+    if (!ready) adjustment.value = "不复权";
+  },
+);
+const daily = computed(() =>
+  adjustBars(
+    props.bars,
+    props.factors ?? [],
+    props.adjustmentReady ? adjustment.value : "不复权",
+  ),
+);
+const data = computed(() => candles(daily.value, period.value));
 const averages = computed(() =>
   [5, 10, 20, 60].filter((n) => data.value.length >= n),
 );
@@ -180,7 +199,17 @@ onBeforeUnmount(() => {
       >
         {{ p }}
       </button>
-      <span v-if="!minute" class="raw">不复权</span>
+      <select
+        v-if="!minute && factors"
+        v-model="adjustment"
+        aria-label="复权方式"
+        :disabled="!adjustmentReady"
+      >
+        <option>不复权</option>
+        <option>前复权</option>
+        <option>后复权</option>
+      </select>
+      <span v-else-if="!minute" class="raw">不复权</span>
       <div v-if="!minute && bars.length" class="tools">
         <button
           :disabled="!averages.length"
@@ -239,6 +268,10 @@ onBeforeUnmount(() => {
         @mouseleave="hover = undefined"
       ></div>
       <footer v-if="bars.length">
+        <span v-if="factors && !adjustmentReady"
+          >复权数据未齐，请同步该股 ·
+        </span>
+        <span v-if="adjustment === '前复权'">以本地末日收盘为基准 · </span>
         本地日线 {{ dateLabel(bars[0].trade_date) }} 至
         {{ dateLabel(bars[bars.length - 1].trade_date) }} · {{ bars.length }} 条
         <span v-if="period !== '日K'"> · 按已有日线聚合，周期可能不完整</span>
@@ -249,6 +282,18 @@ onBeforeUnmount(() => {
 <style scoped>
 .plot {
   container-type: inline-size;
+}
+select {
+  font: inherit;
+  font-size: 12px;
+  color: #46616c;
+  background: white;
+  border: 1px solid #dce4e7;
+  border-radius: 6px;
+  padding: 4px;
+}
+select:disabled {
+  opacity: 0.65;
 }
 .toolbar,
 .legend,

@@ -109,7 +109,7 @@ async function submit() {
       <header>
         <div>
           <h2 id="daily-title">日 K 回补</h2>
-          沪深 A 股 · BaoStock · 不复权
+          沪深 A 股 · BaoStock · 不复权日 K + 复权因子
         </div>
         <button
           type="button"

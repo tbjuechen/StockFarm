@@ -117,6 +117,15 @@ const syncLabel = computed(() => (isIndex.value ? "同步指数" : "同步该股
 const { snapshot, failed, feed } = useIntraday(quote);
 const showNodes = ref(false);
 const latest = computed(() => quote.value?.bars.at(-1));
+const valuation = computed(() =>
+  latest.value?.adjust_flag === 3 ? latest.value : undefined,
+);
+const ratios = computed(() => [
+  ["PE (TTM)", price(valuation.value?.pe_ttm)],
+  ["PB (MRQ)", price(valuation.value?.pb_mrq)],
+  ["PS (TTM)", price(valuation.value?.ps_ttm)],
+  ["PCF (NCF TTM)", price(valuation.value?.pcf_ncf_ttm)],
+]);
 const live = computed(() =>
   snapshot.value &&
   snapshot.value.bar.trade_date >= (latest.value?.trade_date ?? 0)
@@ -191,7 +200,7 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
         value:
           b?.turnover_rate == null ? "—" : price(b.turnover_rate * 100) + "%",
       },
-      { name: "市盈率", value: "—" },
+      { name: "市盈率 (TTM)", value: price(valuation.value?.pe_ttm) },
       { name: "总市值", value: "—" },
       { name: "流通市值", value: "—" },
     ];
@@ -309,13 +318,15 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
           </div>
         </div>
         <div class="valuation">
-          <span
-            v-for="v in isIndex
-              ? []
-              : ['PE (TTM)', 'PE (MRQ)', 'PB (MRQ)', 'PS (TTM)', 'PCF (TTM)']"
-            :key="v"
-            >{{ v }}　—</span
-          >
+          <template v-if="!isIndex">
+            <span
+              >估值 ·
+              {{ valuation ? dateLabel(valuation.trade_date) : "待同步" }}</span
+            >
+            <span v-for="[label, value] in ratios" :key="label"
+              >{{ label }}　<b>{{ value }}</b></span
+            >
+          </template>
           <div class="feed-meta">
             <span
               v-if="quote.status !== 'DELISTED'"
@@ -405,6 +416,8 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
       </section>
       <StockChart
         :bars="quote.bars"
+        :factors="isIndex ? undefined : quote.factors"
+        :adjustment-ready="quote.adjustment_ready"
         :snapshot="live"
         :status="status"
         :sync-label="syncLabel"
@@ -732,8 +745,8 @@ i {
   .feed-meta {
     margin: 0;
   }
-  .valuation > span {
-    display: none;
+  .valuation {
+    gap: 8px 12px;
   }
   .price {
     font-size: 34px;

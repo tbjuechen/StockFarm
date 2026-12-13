@@ -12,10 +12,17 @@ export interface Bar {
   volume: number;
   turnover: number | null;
   turnover_rate: number | null;
+  pe_ttm?: number | null;
+  pb_mrq?: number | null;
+  ps_ttm?: number | null;
+  pcf_ncf_ttm?: number | null;
+  adjust_flag?: number | null;
 }
 export interface Quote extends Stock {
   asset_type: "INDEX" | "STOCK";
   bars: Bar[];
+  adjustment_ready: boolean;
+  factors: Factor[];
   exchange: string;
   status: string;
 }
@@ -69,4 +76,36 @@ export function candles(bars: Bar[], period: Period) {
     prev.timestamp = timestamp;
   }
   return result;
+}
+
+export interface Factor {
+  ex_date: number;
+  back_adjust_factor: number;
+}
+export type Adjustment = "不复权" | "前复权" | "后复权";
+
+// Use one consistent basis even when the events were downloaded on different days.
+export function adjustBars(bars: Bar[], factors: Factor[], mode: Adjustment) {
+  if (mode === "不复权" || !bars.length || !factors.length) return bars;
+  const last = bars[bars.length - 1].trade_date;
+  const anchor =
+    mode === "前复权"
+      ? (factors.filter((f) => f.ex_date <= last).at(-1)?.back_adjust_factor ??
+        1)
+      : 1;
+  let next = 0,
+    multiplier = 1;
+  return bars.map((b) => {
+    while (next < factors.length && factors[next].ex_date <= b.trade_date)
+      multiplier = factors[next++].back_adjust_factor;
+    const scale = multiplier / anchor;
+    return {
+      ...b,
+      open: b.open * scale,
+      high: b.high * scale,
+      low: b.low * scale,
+      close: b.close * scale,
+      prev_close: b.prev_close == null ? null : b.prev_close * scale,
+    };
+  });
 }

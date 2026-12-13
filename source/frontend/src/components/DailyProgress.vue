@@ -139,6 +139,9 @@ const estimate = computed(() => {
         >每批 {{ dl?.batch_size }} 只 · 写入
         {{ ((dl?.write_ms ?? 0) / 1000).toFixed(2) }} 秒</span
       >
+      <span v-if="dl?.factors != null"
+        >复权因子 {{ count(dl.factors) }} 条</span
+      >
       <span v-if="dl?.range">{{ dl.range }}</span>
       <span v-if="stock && dl?.records">已接收 {{ count(dl.records) }} 条</span
       ><span v-if="dl?.reused"

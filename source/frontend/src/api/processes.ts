@@ -62,6 +62,7 @@ export interface Transfer {
   committed?: number;
   batch_size?: number;
   bars?: number;
+  factors?: number;
   suspended?: number;
   failed?: number;
   total: number | null;
