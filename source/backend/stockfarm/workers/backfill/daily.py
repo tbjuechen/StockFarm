@@ -122,7 +122,9 @@ def by_stock(db, full, days, stocks, workers, single=False):
                 )
             )
             affected = {s.day for s in batch[0][1] if old.get(s.day) != s.trading}
-        save_batch(db, batch, authorize, affected, factor_sets=factor_sets)
+        save_batch(
+            db, batch, authorize, affected, factor_sets=factor_sets, selected=dates
+        )
         metrics["factors"] += sum(len(item[3]) for item in factor_sets)
         factor_sets.clear()
         invalidate.difference_update(affected)
@@ -156,7 +158,9 @@ def by_stock(db, full, days, stocks, workers, single=False):
             metrics["message"] = f"{key} 未入库 · {exc}"
         else:
             batch.append(data)
-            factor_sets.append((pk, first, last, factors))
+            factor_sets.append(
+                (pk, first, last, [row for row in factors if row[1] in dates])
+            )
             metrics["rows"] += 1
             metrics["records"] = metrics.get("records", 0) + len(rows)
             metrics["message"] = (
@@ -196,6 +200,7 @@ def sync_index(db, start, end):
     if not dates:
         raise ValueError("请先同步交易日历")
     metrics = stats(1)
+    metrics.pop("factors")
     metrics.update(unit="stock", batch_size=1, range=f"{start} 至 {end}")
     for _, (rows, _) in download([(code, start, end)], 1, metrics):
         bars, skipped = normalize_index(pk, rows, dates)

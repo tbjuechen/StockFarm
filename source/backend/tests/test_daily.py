@@ -187,6 +187,11 @@ def query_history_k_data_plus(code,fields,start,end,freq,adjust):
         result = wait_state(client, "succeeded")
         assert result["transfers"]["1"]["requests"] == 4
         assert result["transfers"]["1"]["factors"] == 1
+        with store(tmp_path) as db, db:
+            db.execute(
+                "UPDATE meta.instruments SET list_date=20261210 WHERE symbol='600000.SH'"
+            )
+        assert client.get("/api/daily/bars/600000.SH").json()["adjustment_ready"]
         assert (
             client.get("/api/daily/bars/600000.SH").json()["factors"][0][
                 "back_adjust_factor"
@@ -708,3 +713,42 @@ def test_factor_validation_and_paired_rollback(tmp_path):
         save_day(db, day, "next", *data, lambda: None, factors=[])
         assert not db.execute("SELECT 1 FROM adjustment_factors").fetchone()
         assert not stock_plan(db, [day], [stock], False)[0]
+
+
+def test_stock_incremental_preserves_factors_between_missing_dates(
+    tmp_path, monkeypatch
+):
+    from stockfarm.workers.backfill import daily
+
+    seed(tmp_path)
+    with store(tmp_path) as db:
+        stock = next(s for s in universe(db) if s[0] == "sh.600000")
+        code, pk = stock[:2]
+        with db:
+            db.execute(
+                "INSERT INTO adjustment_factors VALUES(?,20261210,1,1.2,1,1)", (pk,)
+            )
+
+        def stream(*args):
+            rows = [
+                (date, *ROWS[0][1:])
+                for date in ["2026-12-09", "2026-12-10", "2026-12-11"]
+            ]
+            yield (
+                code,
+                (
+                    rows,
+                    [
+                        (code, "2026-12-10", "1", "99", "1"),
+                        (code, "2026-12-11", "1", "2", "1"),
+                    ],
+                ),
+            )
+
+        monkeypatch.setattr(daily, "download", stream)
+        monkeypatch.setattr(daily, "authorize", lambda: None)
+        monkeypatch.setenv("STOCKFARM_RUN_ID", "sparse")
+        daily.by_stock(db, False, [20261211, 20261209], [stock], 1)
+        assert db.execute(
+            "SELECT ex_date,back_adjust_factor FROM adjustment_factors ORDER BY ex_date"
+        ).fetchall() == [(20261210, 1.2), (20261211, 2)]

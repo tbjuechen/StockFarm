@@ -119,7 +119,7 @@ def write_quotes(db, bars, statuses, stamp):
     )
 
 
-def save_batch(db, batch, authorize, invalidate=(), *, factor_sets):
+def save_batch(db, batch, authorize, invalidate=(), *, factor_sets, selected=None):
     """Publish a bounded group of validated stocks, including suspension corrections."""
     from itertools import chain
 
@@ -127,9 +127,14 @@ def save_batch(db, batch, authorize, invalidate=(), *, factor_sets):
     with db:
         db.execute("BEGIN IMMEDIATE")
         for pk, first, last, factors in factor_sets:
-            db.execute(
-                "DELETE FROM adjustment_factors WHERE instrument_id=? AND ex_date BETWEEN ? AND ?",
+            # A stock query can span already-complete days between two missing dates.
+            old = db.execute(
+                "SELECT ex_date FROM adjustment_factors WHERE instrument_id=? AND ex_date BETWEEN ? AND ?",
                 (pk, first, last),
+            ).fetchall()
+            db.executemany(
+                "DELETE FROM adjustment_factors WHERE instrument_id=? AND ex_date=?",
+                ((pk, d) for (d,) in old if selected is None or d in selected),
             )
             write_factors(db, factors, stamp)
         if invalidate:
