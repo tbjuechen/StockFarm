@@ -96,6 +96,10 @@ sequenceDiagram
 
 使用证券代码映射和上市、退市日期校验应有证券集合。非交易证券写入交易状态，停牌时不生成占位行情；BaoStock 偶发将无成交日标为交易但成交量与成交额均为空时，按停牌处理。行情为不复权价格，换手率由百分数转成小数，成交额四舍五入至分。available_at 暂记实际采集时间，不能用于推断历史盘后发布时间。
 
+每个 Worker 在同一会话串行执行两个查询。按天使用 `query_daily_history_k_AStock` 和 `query_daily_adjust_factor`，按股使用 `query_history_k_data_plus` 和 `query_adjust_factor`。两个接口分别重试，因子查询失败不会重新拉取已成功的日 K。按股增量查询跨过已完成日期时只写入待补日期。持久化的沪深 A 股因子由证券 ID 和除权日唯一确定，同日 ETF 不入库。
+
+`adjustment_factors` 记录下载时的前复权、后复权和供应商复权因子。按日新增事件时，旧记录的前复权基准可能已过期。图表使用截至交易日生效的后复权因子计算。后复权价为原价乘当日后复权因子，前复权价再除以本地最后一根日 K 的后复权因子。日线换算完成后才计算周、月、年线与均线。参考 [BaoStock 复权因子简介](https://www.baostock.com/helpdocs/pdf/BaoStock%E5%A4%8D%E6%9D%83%E5%9B%A0%E5%AD%90%E7%AE%80%E4%BB%8B.pdf)。当前只保存最新采集版本，不提供历史时点版本追溯。
+
 按日模式逐日申请提交许可，按股票模式每批申请一次，末尾汇总核对完整交易日后再申请提交检查点。daily.db 的 daily_imports 和 metadata.db 的 status_imports 分别与行情和状态同库提交。SQLite WAL 无法保证掉电时跨文件原子提交，因此增量规划只跳过两边运行 ID 相同的交易日。进程日志用于观察，恢复依据为业务库检查点。手工修改了已完成日期的行时，应全量刷新对应日期。
 
 存储后端按数据集配置，首版用内存与 SQLite。运行数据放在根目录 `data/`，不入库。每个 SQLite 文件由单一写入任务批量提交。先提交行情再推进检查点，跨文件中断时允许幂等重放。
@@ -103,11 +107,11 @@ sequenceDiagram
 | 文件 | 已初始化的表 | 关键约束 |
 | --- | --- | --- |
 | metadata.db | status_imports、instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
-| daily.db | bars_1d、daily_imports | 不复权日线按证券和交易日唯一 |
+| daily.db | bars_1d、daily_suspensions、adjustment_factors、daily_imports | 不复权日线按证券和交易日唯一 |
 | system.db | process_runs、process_logs、sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
 | user.db | watchlist_groups、watchlist_items | 同一组内证券唯一 |
 
-价格按元放大 10,000 倍存整数，成交量用股，成交额用分。交易日期使用上海时区 YYYYMMDD，时间戳使用 Unix 毫秒。分钟线、复权因子和按日归档的秒级快照后续扩展。
+价格按元放大 10,000 倍存整数，成交量用股，成交额用分。交易日期使用上海时区 YYYYMMDD，时间戳使用 Unix 毫秒。分钟线和按日归档的秒级快照后续扩展。
 
 ## SQLite 初始化与升级
 
