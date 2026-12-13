@@ -128,7 +128,7 @@ BaoStock 回补进程按交易日或按股票分配任务，每个下载进程�
 | daily.db | bars_1d、daily_suspensions、adjustment_factors、daily_imports、qlib_daily、qlib_imports | 不复权日线按证券和交易日唯一 |
 | system.db | process_runs、process_logs、sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
 | user.db | watchlist_groups、watchlist_items | 同一组内证券唯一 |
-| snapshots.db | intraday_latest | 每个证券代码只保留最近分时快照，不归档分钟历史 |
+| snapshots.db | intraday_days | 每个证券代码按交易日保存一份分时序列（前台个股轮询写入） |
 
 结构化行情价格按元放大 10,000 倍存整数，成交量用股，成交额用分；分时缓存的 JSON 则直接沿用 API 单位。交易日期使用上海时区 YYYYMMDD，时间戳使用 Unix 毫秒。
 
