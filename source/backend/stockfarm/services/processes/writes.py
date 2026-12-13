@@ -77,7 +77,7 @@ class WriteQueue:
                     await writer.stdin.drain()
                     size -= len(chunk)
                 line = await writer.stdout.readline()
-                if line == b"COMMIT?\n":
+                if line in (b"COMMIT?\n", b"COMMIT?\r\n"):
                     # No yield between the cancellation check and authorization.
                     writer.stdin.write(
                         b"ROLLBACK\n" if run.stop.is_set() else b"COMMIT\n"
