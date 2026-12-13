@@ -11,12 +11,12 @@ from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.bars.archive import (
     configure_import,
     equities,
-    save_prices,
 )
 from stockfarm.storage.repositories.bars.daily import plan, store
 from stockfarm.workers.metadata.download import progress
 
 from .daily import BATCH_SIZE, authorize
+from .writer import submit
 
 
 def received(size: int, total: int | None, offset: int = 0) -> None:
@@ -67,7 +67,9 @@ def main(start: str, end: str, mode: str, offset: int = 0) -> None:
                         )
                     )
                 if batch:
-                    written += save_prices(db, batch, mode == "full", authorize)
+                    written += submit(
+                        db, "tdx", batch, mode == "full", authorize=authorize
+                    )
                 records += len(batch)
                 done = start_at + len(group)
                 progress(

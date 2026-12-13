@@ -29,8 +29,6 @@ from stockfarm.storage.repositories.bars.daily import (
     open_dates,
     plan,
     previous_status,
-    save_batch,
-    save_day,
     store,
     target_stock,
     universe,
@@ -39,6 +37,7 @@ from stockfarm.storage.repositories.bars.stocks import stock_plan
 from stockfarm.workers.metadata.download import progress
 
 from .pool import download, iso
+from .writer import submit
 
 
 def authorize():
@@ -73,13 +72,14 @@ def publish(
         factors = normalize_factors(
             raw, {code: pk for code, pk, _, _ in stocks}, day, day
         )
-        save_day(
+        submit(
             db,
+            "day",
             day,
             os.environ["STOCKFARM_RUN_ID"],
             bars,
             statuses,
-            authorize,
+            authorize=authorize,
             factors=factors,
         )
         metrics["factors"] += len(factors)
@@ -145,8 +145,14 @@ def by_stock(
             (quotes,) = batch
             old = previous_status(db, stock.instrument_id)
             affected = {s.day for s in quotes.statuses if old.get(s.day) != s.trading}
-        save_batch(
-            db, batch, authorize, affected, factor_sets=factor_sets, selected=dates
+        submit(
+            db,
+            "stocks",
+            batch,
+            authorize=authorize,
+            invalidate=affected,
+            factor_sets=factor_sets,
+            selected=dates,
         )
         metrics["factors"] += sum(len(item.factors) for item in factor_sets)
         factor_sets.clear()
@@ -198,7 +204,9 @@ def by_stock(
         verify(metrics)
         return
     progress(RECONCILE, "核对交易日覆盖")
-    complete = coverage.finish(db, os.environ["STOCKFARM_RUN_ID"], authorize)
+    complete = submit(
+        db, "coverage", coverage, os.environ["STOCKFARM_RUN_ID"], authorize=authorize
+    )
     summary = stats(len(days))
     summary.update(
         rows=complete,
@@ -231,7 +239,7 @@ def sync_index(db: Connection, start: str, end: str) -> None:
                 f"跳过 {len(skipped)} 条高低点异常的指数日 K · {', '.join(skipped)}",
             )
         began = monotonic()
-        save_batch(db, [Quotes(bars, [])], authorize, factor_sets=[])
+        submit(db, "stocks", [Quotes(bars, [])], authorize=authorize, factor_sets=[])
         metrics.update(
             rows=1,
             pages=1,

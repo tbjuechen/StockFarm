@@ -14,13 +14,13 @@ from stockfarm.services.processes.progress import DIRECT_DONE, DOWNLOAD, PIPELIN
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.bars.archive import equities
 from stockfarm.storage.repositories.bars.daily import plan, store, trading_bounds
-from stockfarm.storage.repositories.bars.qlib import import_group
 from stockfarm.storage.repositories.instruments.metadata import current
 from stockfarm.workers.metadata.download import progress, sync
 from stockfarm.workers.metadata.scheduler import SHANGHAI, next_delay
 
 from . import archive, daily
 from .pool import iso
+from .writer import submit
 
 
 def prices(root: Path, source: str, cutoff: int) -> tuple[int, int]:
@@ -87,18 +87,19 @@ def main(start: str, end: str, mode: str, source: str) -> None:
         factors = records = reused = 0
         for pos in range(0, total, daily.BATCH_SIZE):
             group = symbols[pos : pos + daily.BATCH_SIZE]
-            f, r, skipped = import_group(
+            f, r, skipped = submit(
                 db,
-                cache,
+                "qlib",
                 group,
-                stocks,
+                {s: stocks[s] for s in group},
                 days,
                 first,
                 last,
                 baseline,
                 tag,
                 full,
-                daily.authorize,
+                authorize=daily.authorize,
+                cache=cache,
             )
             factors += f
             records += r

@@ -20,6 +20,7 @@ from .progress import (
     RECONCILED_DONE,
     TransferMetrics,
 )
+from .writes import WriteQueue
 
 TERMINAL = {"succeeded", "cancelled", "failed", "unknown"}
 
@@ -40,6 +41,7 @@ class Run:
         self.started_at = now()
         self.finished_at = None
         self.pid = None
+        self.writer_pid = None
         self.state = "starting"
         self.step = 0
         self.transfers: dict[int, TransferMetrics] = {}
@@ -58,6 +60,7 @@ class Run:
             "name": self.name,
             "trigger": self.trigger,
             "pid": self.pid,
+            "writer_pid": self.writer_pid,
             "state": self.state,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -107,6 +110,7 @@ class ProcessManager:
         self.history = history
         self.runs = {}
         self.performance = Performance()
+        self.writes = WriteQueue()
 
     def register(self, name, trigger, stages, datasets=()):
         finished = [key for key, run in self.runs.items() if run.state in TERMINAL]
@@ -131,7 +135,7 @@ class ProcessManager:
             if not run.stop.is_set():
                 run.state = "running"
             run.log(f"进程已启动 · PID {run.pid}")
-            await asyncio.wait_for(_watch(process, run), timeout)
+            await asyncio.wait_for(_watch(process, run, self.writes), timeout)
             daily = run.datasets == ("bars_1d",)
             if run.stop.is_set():
                 run.finish(
@@ -212,8 +216,8 @@ async def _terminate(process):
     await process.communicate()
 
 
-async def _watch(process, run):
-    reader = asyncio.create_task(_read(process, run))
+async def _watch(process, run, writes):
+    reader = asyncio.create_task(_read(process, run, writes))
     cancel = asyncio.create_task(run.stop.wait())
     try:
         await asyncio.wait([reader, cancel], return_when=asyncio.FIRST_COMPLETED)
@@ -229,7 +233,7 @@ async def _watch(process, run):
         await asyncio.gather(reader, cancel, return_exceptions=True)
 
 
-async def _read(process, run):
+async def _read(process, run, writes):
     reads = changes = 0
     async for raw in process.stdout:
         text = raw.decode(errors="replace").strip()
@@ -240,7 +244,9 @@ async def _read(process, run):
         event = json.loads(text.removeprefix("SF_EVENT "))
         if run.stop.is_set():
             continue
-        if event["kind"] in ("commit", "day_commit"):
+        if event["kind"] == "write":
+            await writes.relay(run, process, event["size"])
+        elif event["kind"] in ("commit", "day_commit"):
             if run.state != "running":
                 raise RuntimeError("Invalid commit request")
             # No await between checking cancellation and granting the commit.

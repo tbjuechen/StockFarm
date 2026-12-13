@@ -37,6 +37,7 @@ async def lifespan(app: FastAPI):
         await app.state.feed.close()
         with suppress(CancelledError):
             await worker
+        await app.state.processes.writes.close()
 
 
 app = FastAPI(title="StockFarm", version="0.1.0", lifespan=lifespan)

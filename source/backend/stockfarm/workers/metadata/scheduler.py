@@ -212,6 +212,7 @@ class MetadataScheduler:
                             **os.environ,
                             "STOCKFARM_DATA_DIR": str(self.path.parent),
                             "STOCKFARM_RUN_ID": run.id,
+                            "STOCKFARM_WRITER_PIPE": "1",
                         },
                         timeout=None,
                     )
