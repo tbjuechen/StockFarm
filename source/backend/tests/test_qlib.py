@@ -186,16 +186,14 @@ def test_qlib_batch_chart_and_resume(tmp_path, monkeypatch):
 def test_pipeline_offline(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from test_archive import fixture, seed
-    from test_daily import ROWS
+    from test_daily import FAKE_FACTORS, ROWS
     from test_processes import wait_state
 
     from stockfarm.main import app
-    from stockfarm.services.backfill.daily import normalize
+    from stockfarm.providers.baostock.daily import FIELDS
     from stockfarm.storage.repositories.bars.daily import (
         plan,
-        save_day,
         store,
-        universe,
     )
 
     seed(tmp_path)
@@ -219,14 +217,23 @@ def test_pipeline_offline(tmp_path, monkeypatch):
         with store(tmp_path) as db:
             day = 20261211
             assert len(plan(db, 20261210, day).days) == 2
-            save_day(
-                db,
-                day,
-                "complete",
-                *normalize(day, ROWS, universe(db)),
-                lambda: None,
-                factors=[],
-            )
+        (tmp_path / "baostock.py").write_text(f"""
+{FAKE_FACTORS}
+class Market(Factors):
+    fields={FIELDS.split()!r}
+    def __init__(self):self.data={ROWS!r}
+def login():return Market()
+def logout():pass
+def query_daily_history_k_AStock(date):
+    assert date=="2026-12-11"
+    return Market()
+""")
+        assert client.post("/api/daily/pipeline/update").status_code == 202
+        run = wait_state(client, "succeeded")
+        assert run["transfers"]["1"]["bars"] == 1
+        with store(tmp_path) as db:
+            assert not plan(db, day, day).days
+            assert plan(db, 20261210, day).days == [20261210]
         assert client.post("/api/daily/pipeline/update").status_code == 202
         assert wait_state(client, "succeeded")["transfers"]["4"]["reused"] == 1
         assert (
@@ -237,3 +244,23 @@ def test_pipeline_offline(tmp_path, monkeypatch):
             == 202
         )
         assert wait_state(client, "succeeded")["transfers"]["1"]["records"] == 1
+
+
+def test_empty_pipeline_metadata_commit(tmp_path, monkeypatch):
+    from test_metadata import sample
+
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories.instruments.metadata import current
+    from stockfarm.workers.backfill import qlib
+    from stockfarm.workers.metadata import download
+
+    initialize_databases(tmp_path)
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_RUN_ID", "empty")
+    calls = []
+    monkeypatch.setattr(download, "download", lambda *_: sample())
+    monkeypatch.setattr(qlib.daily, "authorize", lambda: calls.append("commit"))
+    monkeypatch.setattr(qlib.archive, "main", lambda *args, **kw: calls.append(args))
+    assert qlib.prices(tmp_path, "bootstrap", 20261212) == (20261210, 20261211)
+    assert current(tmp_path / "metadata.db")["full_sync_at"]
+    assert calls == ["commit", (DAY, NEXT, "incremental")]

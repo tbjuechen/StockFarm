@@ -111,3 +111,19 @@ def test_upgrade_existing_daily_rows(tmp_path, monkeypatch):
         assert db.execute("SELECT fields_complete FROM daily_imports").fetchone() == (
             0,
         )
+
+
+def test_v5_upgrade_preserves_prices(tmp_path):
+    path = tmp_path / "daily.db"
+    with storage.connection(path) as db, db:
+        for version in range(1, 6):
+            storage._apply(db, storage.MIGRATIONS / f"{version:03d}" / "daily.sql")
+        db.execute("PRAGMA user_version = 5")
+        db.execute("""INSERT INTO bars_1d
+            (instrument_id, trade_date, open, high, low, close, volume,
+             is_final, source, available_at, updated_at)
+            VALUES (1, 20261210, 10, 12, 9, 11, 100, 1, 'tdx', 1, 1)""")
+    storage.initialize_databases(tmp_path)
+    with storage.connection(path) as db:
+        assert db.execute("SELECT close,source FROM bars_1d").fetchone() == (11, "tdx")
+        assert db.execute("SELECT COUNT(*) FROM qlib_daily").fetchone() == (0,)
