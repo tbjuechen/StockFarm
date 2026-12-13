@@ -31,6 +31,7 @@ async def lifespan(app: FastAPI):
     app.state.metadata = MetadataScheduler(app.state.processes)
     app.state.market_hours = MarketHours(app.state.metadata.path)
     app.state.feed = IntradayFeed()
+    await app.state.processes.writes.start()
     worker = create_task(app.state.metadata.run())
     try:
         yield

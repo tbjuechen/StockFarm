@@ -78,3 +78,19 @@ def test_independent_backfills_share_writer(tmp_path, monkeypatch, cancel):
         if cancel:
             wait(client, start(cancel).json()["id"], "state", "succeeded")
         assert not client.get("/api/processes/history").json()["busy_sources"]
+
+
+def test_resident_writer_recovers_without_a_job(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    with TestClient(app):
+        queue = app.state.processes.writes
+        first = queue.status()["pid"]
+        assert first and not queue.status()["busy"]
+        psutil.Process(first).kill()
+        end = time.monotonic() + 4
+        while queue.status()["pid"] in (None, first):
+            assert time.monotonic() < end
+            time.sleep(0.05)
+        second = queue.status()["pid"]
+        assert psutil.pid_exists(second)
+    assert not psutil.pid_exists(second)

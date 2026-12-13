@@ -15,7 +15,42 @@ class WriteQueue:
         self.turn = asyncio.Lock()
         self.process = None
 
+        self.monitor: asyncio.Task | None = None
+
+    async def _ensure_writer(self):
+        if self.process is None or self.process.returncode is not None:
+            self.process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-u",
+                "-m",
+                "stockfarm.workers.backfill.writer",
+                stdin=PIPE,
+                stdout=PIPE,
+            )
+
+    async def start(self):
+        await self._ensure_writer()
+        self.monitor = asyncio.create_task(self._monitor())
+
+    async def _monitor(self):
+        # Relay can also replace a dead writer immediately for the next batch.
+        while True:
+            process = self.process
+            if process is not None:
+                await process.wait()
+            await asyncio.sleep(1)
+            async with self.turn:
+                await self._ensure_writer()
+
+    def status(self):
+        alive = self.process is not None and self.process.returncode is None
+        return {"pid": self.process.pid if alive else None, "busy": self.turn.locked()}
+
     async def close(self):
+        if self.monitor:
+            self.monitor.cancel()
+            await asyncio.gather(self.monitor, return_exceptions=True)
+            self.monitor = None
         process, self.process = self.process, None
         if process is not None:
             process.stdin.close()
@@ -29,15 +64,7 @@ class WriteQueue:
         async with self.turn:
             if run.stop.is_set():
                 return
-            if self.process is None or self.process.returncode is not None:
-                self.process = await asyncio.create_subprocess_exec(
-                    sys.executable,
-                    "-u",
-                    "-m",
-                    "stockfarm.workers.backfill.writer",
-                    stdin=PIPE,
-                    stdout=PIPE,
-                )
+            await self._ensure_writer()
             writer = self.process
             if run.writer_pid != writer.pid:
                 run.writer_pid = writer.pid
