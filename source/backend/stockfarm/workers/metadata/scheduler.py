@@ -8,9 +8,14 @@ import sys
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from stockfarm.services.backfill.options import DailyBackfill, FinancialBackfill
 from stockfarm.services.metadata.selection import ALL, stages
 from stockfarm.storage.backends.sqlite import data_directory, initialize_databases
-from stockfarm.storage.repositories.instruments.metadata import current
+from stockfarm.storage.repositories.calendars.month import trading_day
+from stockfarm.storage.repositories.instruments.metadata import (
+    backfill_readiness,
+    current,
+)
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 logger = logging.getLogger("uvicorn.error")
@@ -166,12 +171,12 @@ class MetadataScheduler:
         run.log(f"{name} · {start} 至 {end} · {mode}")
         return self.launch(run)
 
-    def request_financial(self, options):
+    def request_financial(self, options, *, trigger="手动"):
         if self.blocked("f10"):
             return False
         run = self.manager.register(
             "东方财富 F10 财务回补",
-            "手动",
+            trigger,
             ["准备", "按年度回补", "完成"],
             ("financial",),
         )
@@ -188,7 +193,7 @@ class MetadataScheduler:
         )
         return self.launch(run)
 
-    def request_daily(self, options, symbol=None):
+    def request_daily(self, options, symbol=None, *, trigger="手动"):
         if self.blocked(options.source):
             return False
         if options.source == "qlib":
@@ -202,7 +207,7 @@ class MetadataScheduler:
             else f"{symbol} 日 K"
             if symbol
             else "沪深 A 股日 K",
-            "手动",
+            trigger,
             ["下载整包", "导入量价", "完成"]
             if archive
             else ["连接", "同步日 K", "完成"]
@@ -282,10 +287,53 @@ class MetadataScheduler:
             if not self.jobs:
                 self.idle.set()
 
+    async def schedule_updates(self, now):
+        day = now.date()
+        due = set()
+        if (now.hour, now.minute) >= (18, 30) and not self.blocked("baostock"):
+            due.add("bars_1d")
+        if now.hour >= 21 and not self.blocked("f10"):
+            due.add("financial")
+        if not due:
+            return
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        due -= await asyncio.to_thread(
+            self.manager.history.scheduled_since, int(midnight.timestamp() * 1000)
+        )
+        if not due:
+            return
+        ready = await asyncio.to_thread(backfill_readiness, self.path)
+        if (
+            "bars_1d" in due
+            and ready["daily"]
+            and await asyncio.to_thread(
+                trading_day, self.path, int(day.strftime("%Y%m%d"))
+            )
+        ):
+            self.request_daily(DailyBackfill(start=day, end=day), trigger="定时")
+        if "financial" in due and ready["financial"]:
+            self.request_financial(
+                FinancialBackfill(start=day.year - 1, end=day.year), trigger="定时"
+            )
+
+    async def update_loop(self):
+        while True:
+            try:
+                await self.schedule_updates(datetime.now(SHANGHAI))
+            except Exception:
+                logger.exception("Incremental scheduler check failed")
+            await asyncio.sleep(30)
+
     async def run(self):
+        updates = None
+        if os.getenv("STOCKFARM_INCREMENTAL_AUTO", "1") != "0":
+            updates = asyncio.create_task(self.update_loop())
         try:
             await self.metadata_loop()
         finally:
+            if updates:
+                updates.cancel()
+                await asyncio.gather(updates, return_exceptions=True)
             jobs = list(self.jobs.values())
             for task in jobs:
                 task.cancel()

@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field
 
+from stockfarm.services.backfill.options import DailyBackfill as Backfill
 from stockfarm.storage.repositories.bars.daily import (
     chart_data,
     plan,
@@ -20,15 +20,6 @@ from stockfarm.storage.repositories.instruments.metadata import backfill_readine
 from stockfarm.workers.metadata.scheduler import SHANGHAI
 
 router = APIRouter(prefix="/api/daily", tags=["daily"])
-
-
-class Backfill(BaseModel, extra="forbid"):
-    source: Literal["baostock", "tdx", "qlib"] = "baostock"
-    start: date
-    end: date
-    mode: Literal["incremental", "full"] = "incremental"
-    strategy: Literal["day", "stock"] = "day"
-    workers: int = Field(default=1, ge=1, strict=True)
 
 
 def cutoff():

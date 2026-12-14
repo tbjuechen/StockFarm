@@ -210,3 +210,9 @@ uv run --locked ruff format --check stockfarm tests
 - `GET /api/financial/status` 返回当前年份、每年表数、已提交批次、匹配行数和最后提交时间。
 - `POST /api/financial/backfill` 例如 `{"start":1990,"end":2026,"full":false,"qps":2,"workers":3}`。报告年度不超过当年，全任务共享 0.2–5 QPS，下载线程 1–5。返回 202 和进程 ID，沿用进程管理查看及取消。
 - `GET /api/financial/reports/600000.SH?period=20250930` 返回可选报告期及该期各表最新版本，省略 period 默认最新报告期。fields 沿用来源单位，缺项不补零。
+
+### 定时增量
+
+后端默认每 30 秒按上海时间检查计划。交易日 18:30 起通过 BaoStock 按日增量更新当天日 K，每天 21:00 起通过东方财富 F10 刷新当年和上一年财报（2 QPS、3 个下载线程）。两项任务可并行，沿用各自的写入进程。设置 `STOCKFARM_INCREMENTAL_AUTO=0` 可关闭这两项定时任务。
+
+当日启动晚于计划时间、元数据尚未就绪或来源被占用时，当天条件满足后补触发。进程历史标记为「定时」，每项每天只触发一次，失败或取消后需手动重试。跨日不补跑遗漏日期。

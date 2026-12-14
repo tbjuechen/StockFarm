@@ -42,6 +42,19 @@ class History:
         with connection(self.path) as db, db:
             append(db, summary, [entry])
 
+    def scheduled_since(self, since: int) -> set[str]:
+        with connection(self.path) as db:
+            return {
+                row[0]
+                for row in db.execute(
+                    """
+                SELECT json_extract(summary, '$.datasets[0]') FROM process_runs
+                WHERE started_at >= ? AND json_extract(summary, '$.trigger')='定时'
+                """,
+                    (since,),
+                )
+            }
+
     def recover(self) -> None:
         with (
             connection(self.path) as db,
