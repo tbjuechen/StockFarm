@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from stockfarm.providers.eastmoney.f10 import TABLES
 from stockfarm.storage.backends.sqlite import connection
-from stockfarm.storage.repositories.financial import reports
+from stockfarm.storage.repositories.financial import browse, reports
 from stockfarm.workers.metadata.scheduler import SHANGHAI
 
 router = APIRouter(prefix="/api/financial", tags=["financial"])
@@ -57,3 +57,14 @@ def read_reports(
     period: int | None = Query(None, ge=19900101, le=99991231),
 ):
     return reports(request.app.state.metadata.path.parent, symbol.upper(), period)
+
+
+@router.get("/market")
+def market_reports(
+    request: Request,
+    period: int | None = Query(None, ge=19900101, le=99991231),
+    q: str = Query("", max_length=80),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=50),
+):
+    return browse(request.app.state.metadata.path.parent, period, q, offset, limit)

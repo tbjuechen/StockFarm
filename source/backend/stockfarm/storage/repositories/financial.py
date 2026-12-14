@@ -113,20 +113,59 @@ def reports(root, symbol, period=None):
                 (symbol,),
             )
         ]
-        records = {}
-        if periods:
-            for name, notice, updated, raw in db.execute(
-                """SELECT dataset,notice_date,update_date,payload
-                FROM financial_reports WHERE symbol=? AND report_date=? AND is_current=1
-                ORDER BY dataset LIKE 'G%'""",
-                (symbol, period or periods[0]),
-            ):
-                kind = "indicators" if name == "MAINFINADATA" else name[1:].lower()
-                if kind not in records:
-                    records[kind] = {
-                        "dataset": name,
-                        "notice": notice,
-                        "updated": updated,
-                        "fields": json.loads(zlib.decompress(raw)),
-                    }
+        records = period_records(db, symbol, period or periods[0]) if periods else {}
         return {"periods": periods, "records": records}
+
+
+def browse(root, period, query, offset, limit):
+    """Read only current keys before decompressing a page of reports."""
+    with connection(root / "metadata.db") as meta:
+        names = dict(
+            meta.execute("SELECT symbol,name FROM instruments WHERE asset_type='STOCK'")
+        )
+    with connection(root / "financial.db") as db:
+        db.execute("BEGIN")
+        periods = [
+            r[0]
+            for r in db.execute(
+                "SELECT DISTINCT report_date FROM financial_reports INDEXED BY financial_current WHERE is_current=1 ORDER BY report_date DESC"
+            )
+        ]
+        period = period or (periods[0] if periods else None)
+        term = query.strip().casefold()
+        symbols = [
+            s
+            for (s,) in db.execute(
+                "SELECT DISTINCT symbol FROM financial_reports INDEXED BY financial_current WHERE is_current=1 AND report_date=? ORDER BY symbol",
+                (period,),
+            )
+            if term in s.casefold() or term in (names.get(s) or "").casefold()
+        ]
+        items = [
+            {
+                "symbol": s,
+                "name": names.get(s),
+                "records": period_records(db, s, period),
+            }
+            for s in symbols[offset : offset + limit]
+        ]
+    return {"periods": periods, "period": period, "total": len(symbols), "items": items}
+
+
+def period_records(db, symbol, period):
+    records = {}
+    for name, notice, updated, raw in db.execute(
+        """SELECT dataset,notice_date,update_date,payload
+        FROM financial_reports WHERE symbol=? AND report_date=? AND is_current=1
+        ORDER BY dataset LIKE 'G%'""",
+        (symbol, period),
+    ):
+        kind = "indicators" if name == "MAINFINADATA" else name[1:].lower()
+        if kind not in records:
+            records[kind] = {
+                "dataset": name,
+                "notice": notice,
+                "updated": updated,
+                "fields": json.loads(zlib.decompress(raw)),
+            }
+    return records

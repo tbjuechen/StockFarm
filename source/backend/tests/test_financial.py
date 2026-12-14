@@ -163,6 +163,10 @@ def test_platform_backfill(tmp_path, monkeypatch):
         assert client.get("/api/financial/status").json()["batches"] == len(TABLES)
         body = client.get("/api/financial/reports/600000.sh?period=20200930").json()
         assert body["periods"] == [20200930]
+        market = client.get("/api/financial/market?q=600000").json()
+        assert market["period"] == 20200930 and market["total"] == 1
+        assert market["items"][0]["records"] == body["records"]
+        assert client.get("/api/financial/market?offset=1").json()["items"] == []
         assert set(body["records"]) == {"balance", "income", "cashflow", "indicators"}
         assert body["records"]["income"]["dataset"] == "BINCOME"
         assert client.post(url, json=params).status_code == 202
