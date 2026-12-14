@@ -10,6 +10,8 @@ from time import monotonic, time_ns
 
 import httpx
 
+from stockfarm.providers import csindex as index_files
+from stockfarm.providers.eastmoney import f10
 from stockfarm.providers.qlib.releases import PACKS, REPO
 from stockfarm.providers.tdx.archive import URL
 from stockfarm.providers.tencent.intraday import ENDPOINTS, fetch
@@ -118,6 +120,32 @@ async def qlib(client: httpx.AsyncClient) -> str:
     return f"{'本地' if local else ''}全量双包 · {tag}"
 
 
+async def eastmoney(client: httpx.AsyncClient) -> str:
+    response = await client.get(
+        f10.URL,
+        params={
+            "reportName": "RPT_F10_FINANCE_MAINFINADATA",
+            "columns": "SECUCODE,REPORT_DATE",
+            "pageSize": 1,
+            "pageNumber": 1,
+            "source": "HSF10",
+            "client": "PC",
+            "sortColumns": "REPORT_DATE",
+            "sortTypes": "-1",
+        },
+    )
+    response.raise_for_status()
+    row = response.json()["result"]["data"][0]
+    if not row["SECUCODE"]:
+        raise ValueError
+    return f"主要指标 · 报告期 {date.fromisoformat(row['REPORT_DATE'][:10])}"
+
+
+async def csindex(client: httpx.AsyncClient) -> str:
+    await header(client, index_files.URL.format("000300"), bytes.fromhex("d0cf11e0"))
+    return "沪深 300 成分表 · XLS 文件头"
+
+
 async def check(code: str, probe: Awaitable[str]) -> Health:
     start = monotonic()
     state = "ok"
@@ -160,6 +188,8 @@ class SourceHealth:
                         check("tencent", tencent(client)),
                         check("tdx", tdx(client)),
                         check("qlib", qlib(client)),
+                        check("eastmoney", eastmoney(client)),
+                        check("csindex", csindex(client)),
                     )
                 self.expires = monotonic() + TTL
         return [*self.results, await asyncio.to_thread(baostock, self.history)]

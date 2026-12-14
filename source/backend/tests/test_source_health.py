@@ -15,6 +15,23 @@ def test_health_and_cached_probes(tmp_path, monkeypatch):
 
     async def send(self, request):
         calls.append(request.url.path)
+        if request.url.host == "datacenter.eastmoney.com":
+            assert request.url.params["pageSize"] == "1"
+            return httpx.Response(
+                200,
+                json={
+                    "result": {
+                        "data": [
+                            {
+                                "SECUCODE": "600000.SH",
+                                "REPORT_DATE": "2026-09-30 00:00:00",
+                            }
+                        ]
+                    }
+                },
+            )
+        if request.url.path.endswith("000300cons.xls"):
+            return httpx.Response(206, content=bytes.fromhex("d0cf11e0"))
         if request.url.path.endswith("/latest"):
             return httpx.Response(302, headers={"location": "/tag/2026-12-11"})
         if request.method == "HEAD":
@@ -40,7 +57,10 @@ def test_health_and_cached_probes(tmp_path, monkeypatch):
 
         data = read()
         assert data["baostock"]["state"] == "unknown"
-        assert all(data[c]["state"] == "ok" for c in ("tencent", "tdx", "qlib"))
+        assert all(
+            data[c]["state"] == "ok"
+            for c in ("tencent", "tdx", "qlib", "eastmoney", "csindex")
+        )
         assert "2026-12-11" in data["qlib"]["detail"]
         assert health.ENDPOINTS[1][0] in data["tencent"]["detail"]
         run = app.state.processes.register(
@@ -50,7 +70,7 @@ def test_health_and_cached_probes(tmp_path, monkeypatch):
         run.log("RuntimeError: BaoStock 10001011: denied")
         run.finish("failed", "failed")
         assert read()["baostock"]["state"] == "restricted"
-        assert len(calls) == 5
+        assert len(calls) == 7
         assert client.get("/api/metadata/sources").json()["total"] == 0
 
 
@@ -89,7 +109,7 @@ def test_concurrent_readers_share_checks(monkeypatch):
         await asyncio.sleep(0)
         return "ok"
 
-    for name in ("tencent", "tdx", "qlib"):
+    for name in ("tencent", "tdx", "qlib", "eastmoney", "csindex"):
         monkeypatch.setattr(health, name, probe)
     monkeypatch.setattr(health, "baostock", lambda _: None)
 
@@ -98,14 +118,14 @@ def test_concurrent_readers_share_checks(monkeypatch):
         monkeypatch.setattr(health, "monotonic", lambda: clock)
         service = health.SourceHealth(None)
         await asyncio.gather(service.snapshot(), service.snapshot())
-        assert len(calls) == 3
+        assert len(calls) == 5
         clock += 299
         await service.snapshot()
-        assert len(calls) == 3
+        assert len(calls) == 5
         clock += 1
         await service.snapshot()
-        assert len(calls) == 6
+        assert len(calls) == 10
         await asyncio.gather(service.snapshot(True), service.snapshot(True))
-        assert len(calls) == 9
+        assert len(calls) == 15
 
     asyncio.run(run())

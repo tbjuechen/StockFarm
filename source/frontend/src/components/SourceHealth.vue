@@ -11,10 +11,12 @@ export interface Source {
 }
 const props = defineProps<{ sources: Source[] }>();
 const providers = [
-  { code: "tencent", name: "腾讯财经", usage: "实时快照与分时" },
+  { code: "tencent", name: "腾讯财经", usage: "报价、分时与分钟采样" },
   { code: "tdx", name: "通达信", usage: "历史日 K 量价" },
   { code: "qlib", name: "Qlib", usage: "复权参考、估值与市值" },
   { code: "baostock", name: "BaoStock", usage: "元数据、日 K 与复权事件" },
+  { code: "eastmoney", name: "东方财富 F10", usage: "三大报表与主要指标" },
+  { code: "csindex", name: "中证指数", usage: "指数成分名单" },
 ];
 const labels = {
   ok: "可用",
