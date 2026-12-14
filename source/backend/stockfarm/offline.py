@@ -87,6 +87,7 @@ def restore(source: Path, target: Path):
             if manifest["format"] != FORMAT or manifest["schema"] not in (
                 8,
                 9,
+                10,
                 VERSION,
             ):
                 raise ValueError("离线包版本不匹配")

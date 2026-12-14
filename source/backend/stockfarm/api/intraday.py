@@ -26,3 +26,12 @@ async def override(request: Request, enabled: bool):
         raise HTTPException(409, "交易时段已自动开启全市场采集")
     state.market.set_manual(enabled)
     return state.market.summary()
+
+
+@router.get("/{symbol}/history")
+def history(request: Request, symbol: str, day: int | None = None):
+    from stockfarm.storage.repositories import minutes
+
+    return minutes.history(
+        request.app.state.metadata.path.parent / "intraday.db", symbol.upper(), day
+    )

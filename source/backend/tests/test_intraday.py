@@ -664,3 +664,41 @@ def test_star_market_volume_and_legacy_snapshot(tmp_path):
     fixed = snapshots.load(path, "688001.SH")
     assert fixed["bar"]["volume"] == 1200
     assert fixed["points"][-1]["average"] == 10
+
+
+def test_market_minutes_survive_restart(tmp_path):
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories import minutes
+
+    initialize_databases(tmp_path)
+    path = tmp_path / "intraday.db"
+    symbol = "600000.SH"
+
+    def put(day, t, price):
+        minutes.save(
+            path,
+            {
+                symbol: {
+                    "time": t,
+                    "bar": {
+                        "trade_date": day,
+                        "close": price,
+                        "volume": 200,
+                        "turnover": 2010.25,
+                    },
+                }
+            },
+            100,
+        )
+
+    put(20260105, "09:31:10", 10)
+    put(20260105, "09:31:50", 11)
+    put(20260105, "09:32:01", 12)
+    put(20260106, "09:30:01", 13)
+    put(20260105, "09:31:30", 9)
+    initialize_databases(tmp_path)
+    h = minutes.history(path, symbol, 20260105)
+    assert h["days"] == [20260106, 20260105]
+    assert [p["price"] for p in h["points"]] == [11, 12]
+    assert h["points"][0]["cumulative_turnover"] == 2010.25
+    assert minutes.latest(path, [symbol])[symbol]["bar"]["close"] == 13

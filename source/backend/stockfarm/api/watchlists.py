@@ -66,3 +66,10 @@ def change(request: Request, gid: int, symbol: str):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True}
+
+
+@router.post("/quotes")
+def cached_quotes(request: Request, symbols: list[str]):
+    from stockfarm.storage.repositories import minutes
+
+    return minutes.latest(root(request) / "intraday.db", symbols)
