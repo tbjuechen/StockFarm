@@ -25,7 +25,7 @@ class QuoteField(IntEnum):
     CLOSE = 3
     PREV_CLOSE = 4
     OPEN = 5
-    VOLUME_LOTS = 6
+    VOLUME = 6
     TIMESTAMP = 30
     HIGH = 33
     LOW = 34
@@ -42,6 +42,11 @@ def number(value: str) -> float:
     return n
 
 
+def volume_multiplier(code: str) -> int:
+    # Tencent reports STAR Market volume in shares, other A shares in lots.
+    return 1 if code.startswith(("sh688", "sh689")) else 100
+
+
 def parse_quote(quote: list[str], code: str) -> dict:
     if (
         not isinstance(quote, (list, tuple))
@@ -51,10 +56,10 @@ def parse_quote(quote: list[str], code: str) -> dict:
     stamp = quote[QuoteField.TIMESTAMP]
     if not isinstance(stamp, str) or len(stamp) != 14:
         raise ValueError("invalid Tencent timestamp")
-    lots = int(quote[QuoteField.VOLUME_LOTS])
-    if lots < 0:
+    raw_volume = int(quote[QuoteField.VOLUME])
+    if raw_volume < 0:
         raise ValueError("invalid quote volume")
-    shares = lots * 100
+    shares = raw_volume * volume_multiplier(code)
     rate = quote[QuoteField.TURNOVER_PERCENT]
     dt = datetime.strptime(stamp, "%Y%m%d%H%M%S")
     if quote[QuoteField.CODE] != code[2:]:
@@ -105,11 +110,11 @@ def parse(payload: dict, code: str) -> dict:
     points = []
     previous = 0
     for row in series["data"]:
-        # Minute rows carry cumulative volume in lots and cumulative turnover in yuan.
-        minute, price, lots, amount = row.split()[:4]
+        # Minute rows carry cumulative volume in the quote unit and cumulative turnover in yuan.
+        minute, price, raw_volume, amount = row.split()[:4]
         if not ("0930" <= minute <= "1130" or "1300" <= minute <= "1500"):
             continue
-        volume = int(lots) * 100
+        volume = int(raw_volume) * volume_multiplier(code)
         price = number(price)
         if not price or volume < previous or (points and minute <= points[-1]["time"]):
             raise ValueError("invalid minute")

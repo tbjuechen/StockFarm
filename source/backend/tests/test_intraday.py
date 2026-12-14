@@ -628,3 +628,39 @@ def test_snapshots_are_stored_per_trading_day(tmp_path):
     assert store.load(path, "000001.SZ", 20261211)["points"][0]["price"] == 3
     assert store.load(path, "000001.SZ")["bar"]["trade_date"] == 20261211
     assert store.load(path, "000002.SZ") is None
+
+
+def test_star_market_volume_and_legacy_snapshot(tmp_path):
+    import json
+    import sqlite3
+
+    from stockfarm.storage.repositories.snapshots import intraday as snapshots
+
+    code = "sh688001"
+    q = [""] * 39
+    q[2:7] = ["688001", "10", "10", "10", "1200"]
+    q[30] = "20260105130100"
+    q[33:35] = ["10", "10"]
+    q[37:39] = ["1.2", "2"]
+    series = {"date": "20260105", "data": ["0930 10 1000 10000", "1301 10 1200 12000"]}
+    result = parse({"data": {code: {"qt": {code: q}, "data": series}}}, code)
+    assert result["bar"]["volume"] == 1200
+    assert [p["volume"] for p in result["points"]] == [1000, 200]
+    assert result["points"][-1]["average"] == 10
+    path = tmp_path / "snapshots.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE intraday_days(symbol,trade_date,payload)")
+        db.execute(
+            "INSERT INTO intraday_days VALUES ('688001.SH',20260105,?)",
+            (json.dumps(result),),
+        )
+    assert snapshots.load(path, "688001.SH") == result
+    result["bar"]["volume"] *= 100
+    for point in result["points"]:
+        point["volume"] *= 100
+        point["average"] /= 100
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE intraday_days SET payload=?", (json.dumps(result),))
+    fixed = snapshots.load(path, "688001.SH")
+    assert fixed["bar"]["volume"] == 1200
+    assert fixed["points"][-1]["average"] == 10
