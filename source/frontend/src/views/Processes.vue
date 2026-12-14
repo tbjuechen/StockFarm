@@ -2,6 +2,7 @@
 import FinancialBackfill from "../components/FinancialBackfill.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import PerformanceStrip from "../components/PerformanceStrip.vue";
+import FinancialProgress from "../components/FinancialProgress.vue";
 import DailyProgress from "../components/DailyProgress.vue";
 import DailyBackfill from "../components/DailyBackfill.vue";
 import OfflineImport from "../components/OfflineImport.vue";
@@ -538,15 +539,11 @@ onUnmounted(() => {
             >
               <td colspan="6">
                 <p v-if="r.options?.source === 'offline'">{{ r.last }}</p>
-                <div v-else-if="r.options?.source === 'f10'">
-                  <b>{{ r.last }}</b>
-                  <p>
-                    {{ r.options.qps }} QPS · {{ r.options.workers }} 线程 ·
-                    已读 {{ count(r.transfers[1]?.pages ?? 0) }} 页 · 匹配
-                    {{ count(r.transfers[1]?.records ?? 0) }} 条 · 新写
-                    {{ count(r.transfers[1]?.committed ?? 0) }} 条
-                  </p>
-                </div>
+                <FinancialProgress
+                  v-else-if="r.options?.source === 'f10'"
+                  :run="r"
+                  :clock="clock"
+                />
                 <DailyProgress
                   v-else-if="r.options?.start"
                   :run="r"

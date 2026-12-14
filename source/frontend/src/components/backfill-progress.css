@@ -1,0 +1,79 @@
+.daily {
+  white-space: normal;
+  color: #617681;
+  font-size: 13px;
+}
+header,
+footer,
+.line {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+header,
+footer,
+.body {
+  padding: 16px 22px;
+}
+header {
+  border-bottom: 1px solid #e7eeef;
+}
+b {
+  color: #19353e;
+}
+header b {
+  font-size: 15px;
+}
+a,
+strong {
+  margin-left: auto;
+  text-decoration: none;
+  color: #08775f;
+}
+.tag {
+  color: #08775f;
+  background: #e7f6f0;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+strong {
+  font-size: 17px;
+}
+progress {
+  height: 9px;
+  display: block;
+  margin: 7px 0 18px;
+}
+progress::-webkit-progress-value {
+  min-width: 0;
+}
+.stats {
+  display: grid;
+  grid-template-columns: 1.6fr repeat(5, 1fr);
+  gap: 12px;
+}
+.stats.archive {
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+}
+.stats b {
+  display: block;
+  font-size: 18px;
+  margin-top: 3px;
+}
+.stats > div + div {
+  border-left: 1px solid #e6edee;
+  padding-left: 16px;
+}
+.error b {
+  color: #ba413e;
+}
+footer {
+  background: #f8fbfb;
+  border-top: 1px solid #e7eeef;
+  padding-block: 12px;
+}
+footer span + span {
+  margin-left: auto;
+}
