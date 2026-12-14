@@ -74,7 +74,9 @@ StockFarm 用于研究和模拟。行情可能延迟或缺失，使用数据前�
 
 ### 通过 HTTP 初始化
 
-后端运行时，打开 [API 文档](http://127.0.0.1:8000/docs)，选择 `POST /api/daily/import`，点击 Try it out，选择可信的 `.sfk` 文件并执行。也可以直接发送二进制请求体。
+在[进程管理](http://localhost:5173/#/processes)点击「离线导入」，选择可信的 `.sfk` 文件。默认只初始化空日线库。如需全量替换，勾选「覆盖已有行情」并确认。上传后在任务列表查看进度和日志。
+
+也可打开 [API 文档](http://127.0.0.1:8000/docs)，选择 `POST /api/daily/import`，点击 Try it out，选择可信的 `.sfk` 文件并执行。也可以直接发送二进制请求体。
 
 ```sh
 curl -f -H 'Content-Type: application/octet-stream' --data-binary @data/market.sfk http://127.0.0.1:8000/api/daily/import

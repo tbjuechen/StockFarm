@@ -22,7 +22,8 @@ export interface Run {
     start?: string;
     end?: string;
     mode?: string;
-    source?: "tdx" | "baostock" | "qlib" | "bootstrap" | "update";
+    source?: "tdx" | "baostock" | "qlib" | "bootstrap" | "update" | "offline";
+    replace?: boolean;
     strategy?: "day" | "stock" | "archive";
     workers?: number;
   };
@@ -81,6 +82,18 @@ export function rate(t: Transfer, now: number) {
   return t.rows ? count(Math.round((t.rows * 1000) / elapsed)) + " 条/s" : "—";
 }
 
+export function bytes(value?: number | null) {
+  if (value == null) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let n = value,
+    i = 0;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return n.toFixed(i && n < 100 ? 1 : 0) + " " + units[i];
+}
+
 export interface PerformanceSample {
   cpu: number | null;
   memory: number;
@@ -92,4 +105,33 @@ export interface PerformanceSample {
   tx: number | null;
   reads: number | null;
   writes: number | null;
+}
+
+// Large SFK bodies are streamed directly, outside the short JSON request timeout.
+export function importDaily(
+  file: File,
+  replace: boolean,
+  signal: AbortSignal,
+  progress: (percent: number) => void,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    xhr.open("POST", "/api/daily/import?replace=" + replace);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.responseType = "json";
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable)
+        progress(Math.floor((100 * event.loaded) / event.total));
+    };
+    xhr.onload = () => {
+      if (xhr.status === 202 && xhr.response?.id) resolve(xhr.response.id);
+      else reject(Error(xhr.response?.detail || "上传失败，请检查服务状态"));
+    };
+    xhr.onerror = () => reject(Error("连接中断，请先在进程管理中核对任务状态"));
+    xhr.onabort = () => reject(Error("上传已停止，请核对任务列表"));
+    xhr.onloadend = () => signal.removeEventListener("abort", abort);
+    signal.addEventListener("abort", abort, { once: true });
+    xhr.send(file);
+  });
 }

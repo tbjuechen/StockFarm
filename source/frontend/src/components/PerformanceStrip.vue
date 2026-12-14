@@ -1,17 +1,6 @@
 <script setup lang="ts">
-import type { PerformanceSample } from "../api/processes";
+import { bytes, type PerformanceSample } from "../api/processes";
 defineProps<{ sample?: PerformanceSample | null }>();
-function bytes(value?: number | null) {
-  if (value == null) return "—";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let n = value,
-    i = 0;
-  while (n >= 1024 && i < units.length - 1) {
-    n /= 1024;
-    i++;
-  }
-  return n.toFixed(i && n < 100 ? 1 : 0) + " " + units[i];
-}
 function percent(n?: number | null) {
   return n == null ? "—" : n.toFixed(n > 0 && n < 1 ? 2 : 1) + "%";
 }

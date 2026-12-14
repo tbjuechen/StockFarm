@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import PerformanceStrip from "../components/PerformanceStrip.vue";
 import DailyProgress from "../components/DailyProgress.vue";
 import DailyBackfill from "../components/DailyBackfill.vue";
+import OfflineImport from "../components/OfflineImport.vue";
 import SyncMetadata from "../components/SyncMetadata.vue";
 import ProcessLogs from "../components/ProcessLogs.vue";
 import DownloadProgress from "../components/DownloadProgress.vue";
@@ -52,7 +53,7 @@ const clock = ref(Date.now()),
   busy = ref(false),
   error = ref(""),
   filter = ref("全部");
-const modal = ref<"metadata" | "daily">(),
+const modal = ref<"metadata" | "daily" | "offline">(),
   total = ref(0),
   active = ref(0),
   offset = ref(0);
@@ -222,6 +223,14 @@ onUnmounted(() => {
           ↓　日 K 回补
         </button>
         <button
+          class="primary backfill"
+          aria-haspopup="dialog"
+          :disabled="!online || busy || active > 0"
+          @click="modal = 'offline'"
+        >
+          离线导入
+        </button>
+        <button
           class="primary"
           :disabled="!online || busy || active > 0"
           @click="modal = 'metadata'"
@@ -319,7 +328,9 @@ onUnmounted(() => {
                   </svg>
                   <span
                     ><b>{{ r.name }}</b
-                    ><span class="scope">{{
+                    ><span v-if="r.options?.source === 'offline'" class="scope">
+                      SFK · {{ r.options.replace ? "全量覆盖" : "空库初始化" }}
+                    </span><span v-else class="scope">{{
                       r.options?.source === "update"
                         ? "最近交易日 · BaoStock + Qlib"
                         : r.options?.source === "bootstrap"
@@ -345,7 +356,9 @@ onUnmounted(() => {
               </td>
               <td>
                 <div class="meter">
-                  {{ r.stages[r.step] ?? "完成" }}
+                  {{ r.options?.source === "offline" && r.state !== "succeeded"
+                    ? r.stages[r.step - 1] ?? "等待启动"
+                    : r.stages[r.step] ?? "完成" }}
                   <span v-if="r.transfers[r.step]?.unit === 'bytes'">
                     {{ (r.transfers[r.step].rows / 1048576).toFixed(1) }}
                     <template v-if="r.transfers[r.step].total">
@@ -425,8 +438,9 @@ onUnmounted(() => {
               class="detail-row"
             >
               <td colspan="6">
+                <p v-if="r.options?.source === 'offline'">{{ r.last }}</p>
                 <DailyProgress
-                  v-if="r.options?.start"
+                  v-else-if="r.options?.start"
                   :run="r"
                   :clock="clock"
                 />
@@ -474,6 +488,11 @@ onUnmounted(() => {
     <DailyBackfill
       :busy-sources="busySources"
       v-if="modal === 'daily'"
+      @close="modal = undefined"
+      @started="started"
+    />
+    <OfflineImport
+      v-if="modal === 'offline'"
       @close="modal = undefined"
       @started="started"
     />
