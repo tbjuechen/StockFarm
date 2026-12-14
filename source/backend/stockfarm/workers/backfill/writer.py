@@ -15,6 +15,7 @@ from stockfarm.services.backfill.daily import DailyBar, Quotes, Status
 from stockfarm.services.backfill.factors import AdjustmentFactor, FactorSet
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.backends.sqlite.activity import counts
+from stockfarm.storage.repositories import minutes
 from stockfarm.storage.repositories.bars.archive import (
     Equity,
     configure_import,
@@ -84,6 +85,8 @@ def authorize():
 
 def execute(db, root: Path, raw: bytes):
     operation, args, kwargs = BatchReader(io.BytesIO(raw)).load()
+    if operation == "minutes":
+        return minutes.save(root / "intraday.db", *args, authorize=authorize)
     if operation == "qlib":
         # The producer has already validated and published this cache version.
         uri = (root / "qlib" / "cache.sqlite").as_uri() + "?mode=ro"

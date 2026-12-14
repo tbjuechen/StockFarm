@@ -59,14 +59,15 @@ class WriteQueue:
     async def relay(self, run, worker, size: int):
         if not 0 < size <= 128 * 1024**2:
             raise ValueError("写入批次长度异常")
-        if self.turn.locked():
+        # Resident market polling has no cancellable download run.
+        if run is not None and self.turn.locked():
             run.log("等待写库进程处理上一批")
         async with self.turn:
-            if run.stop.is_set():
+            if run is not None and run.stop.is_set():
                 return
             await self._ensure_writer()
             writer = self.process
-            if run.writer_pid != writer.pid:
+            if run is not None and run.writer_pid != writer.pid:
                 run.writer_pid = writer.pid
                 run.log(f"共享写库进程 · PID {writer.pid}")
             try:
@@ -80,7 +81,9 @@ class WriteQueue:
                 if line in (b"COMMIT?\n", b"COMMIT?\r\n"):
                     # No yield between the cancellation check and authorization.
                     writer.stdin.write(
-                        b"ROLLBACK\n" if run.stop.is_set() else b"COMMIT\n"
+                        b"ROLLBACK\n"
+                        if run is not None and run.stop.is_set()
+                        else b"COMMIT\n"
                     )
                     # Once authorized, finish draining this receipt even when the
                     # downloader is cancelled. Do not kill an authorized commit.
@@ -107,6 +110,6 @@ class WriteQueue:
                 await writer.wait()
                 self.process = None
                 raise
-            if not run.stop.is_set():
+            if run is None or not run.stop.is_set():
                 worker.stdin.write(line)
                 await worker.stdin.drain()

@@ -16,7 +16,8 @@ RESTART_DELAY = 2.0
 class MarketProcess:
     """Supervise the collector: restart on exit, relay commands, cache its status."""
 
-    def __init__(self, command=None):
+    def __init__(self, command=None, *, writes=None):
+        self.writes = writes
         self.command = command or (
             sys.executable,
             "-u",
@@ -48,6 +49,13 @@ class MarketProcess:
                 self._send("manual 1")
             try:
                 while line := await process.stdout.readline():
+                    if line.startswith(b"MINUTES "):
+                        try:
+                            await self.writes.relay(None, process, int(line.split()[1]))
+                        except (OSError, EOFError, ValueError, RuntimeError):
+                            logger.exception("Market batch relay failed")
+                            break
+                        continue
                     try:
                         self.status = json.loads(line)
                     except ValueError:

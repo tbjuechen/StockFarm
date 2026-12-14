@@ -5,7 +5,7 @@ import json
 from stockfarm.storage.backends.sqlite import connection
 
 
-def save(path, batch, received):
+def save(path, batch, received, *, authorize=None):
     samples = []
     quotes = []
     for symbol, item in batch.items():
@@ -45,6 +45,8 @@ def save(path, batch, received):
         WHERE (excluded.trade_date,excluded.quote_time,excluded.received_at)>(trade_date,quote_time,received_at)""",
             quotes,
         )
+        if authorize:
+            authorize()
 
 
 def history(path, symbol, day):

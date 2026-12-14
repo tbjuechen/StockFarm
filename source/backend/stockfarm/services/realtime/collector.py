@@ -13,7 +13,6 @@ from stockfarm.providers.tencent.intraday import (
     BATCH_SIZE,
     fetch_batch,
 )
-from stockfarm.storage.repositories import minutes
 from stockfarm.storage.repositories.instruments.catalog import market_symbols
 
 from .market import MarketPool, RequestClock
@@ -28,6 +27,7 @@ class MarketCollector(NodePolicy):
         self,
         metadata_path: Path | None = None,
         *,
+        submit_minutes=None,
         batch_endpoints=BATCH_ENDPOINTS,
         batch_size=BATCH_SIZE,
         clock_interval=1.0,
@@ -38,6 +38,7 @@ class MarketCollector(NodePolicy):
         rate_limit_cooldown=30.0,
         max_node_cooldown=300.0,
     ):
+        self.submit_minutes = submit_minutes
         self.metadata_path = metadata_path
         self.market_hours = market_hours or (
             MarketHours(metadata_path) if metadata_path else None
@@ -137,15 +138,10 @@ class MarketCollector(NodePolicy):
             market.last_received = len(data)
             market.last_success_at = time_ns() // 1_000_000
             self.last_success_at = market.last_success_at
-            if self.metadata_path is not None:
+            if data and self.submit_minutes:
                 try:
-                    await asyncio.to_thread(
-                        minutes.save,
-                        self.metadata_path.parent / "intraday.db",
-                        data,
-                        market.last_success_at,
-                    )
-                except sqlite3.Error:
+                    await self.submit_minutes(data, market.last_success_at)
+                except RuntimeError:
                     market.error = "分时写入失败，本批未保存"
                     logger.exception("Cannot persist market minutes")
             for symbol, item in data.items():

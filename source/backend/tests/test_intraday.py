@@ -702,3 +702,60 @@ def test_market_minutes_survive_restart(tmp_path):
     assert [p["price"] for p in h["points"]] == [11, 12]
     assert h["points"][0]["cumulative_turnover"] == 2010.25
     assert minutes.latest(path, [symbol])[symbol]["bar"]["close"] == 13
+
+
+def test_market_uses_resident_writer(tmp_path, monkeypatch):
+    import sys
+
+    from stockfarm.services.processes.writes import WriteQueue
+    from stockfarm.services.realtime.process import MarketProcess
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories import minutes
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    initialize_databases(tmp_path)
+    script = """
+import sys
+from stockfarm.services.realtime import collector
+from stockfarm.workers.realtime.market import main
+async def opened(self):
+    return True
+async def fetch(*args):
+    return {"600000.SH": {"time":"09:31:10", "bar": {
+        "trade_date":20260105, "close":int(sys.argv[1]), "volume":200, "turnover":2000}}}
+collector.MarketHours.is_open = opened
+collector.market_symbols = lambda path: ["600000.SH"]
+collector.fetch_batch = fetch
+main()
+"""
+
+    async def check():
+        writes = WriteQueue()
+        await writes.start()
+        market = MarketProcess(writes=writes)
+        path = tmp_path / "intraday.db"
+        try:
+            for price in (10, 11):
+                if price == 11:
+                    writes.process.kill()
+                    await writes.process.wait()
+                    async with asyncio.timeout(5):
+                        while not writes.status()["pid"]:
+                            await asyncio.sleep(0.05)
+                market.command = (sys.executable, "-u", "-c", script, str(price))
+                writer = writes.process
+                await market.start()
+                async with asyncio.timeout(6):
+                    while True:
+                        points = minutes.history(path, "600000.SH", 20260105)["points"]
+                        if points and points[0]["price"] == price:
+                            break
+                        await asyncio.sleep(0.05)
+                assert writes.process is writer
+                assert writer.pid != market.process.pid
+                await market.close()
+        finally:
+            await market.close()
+            await writes.close()
+
+    asyncio.run(check())

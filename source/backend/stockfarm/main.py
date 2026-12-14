@@ -38,7 +38,7 @@ async def lifespan(app: FastAPI):
         market_hours=app.state.market_hours,
         snapshot_path=data_directory() / "snapshots.db",
     )
-    app.state.market = MarketProcess()
+    app.state.market = MarketProcess(writes=app.state.processes.writes)
     await app.state.processes.writes.start()
     if os.getenv("STOCKFARM_MARKET_AUTO", "1") != "0":
         await app.state.market.start()
