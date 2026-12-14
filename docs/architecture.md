@@ -169,7 +169,7 @@ BaoStock 适配器按字段名选择并校验返回列，下载进程通过 `Dow
 | `metadata.db` | SQLite 3 快照，包含证券 ID、映射、交易日历、状态、元数据版本和来源记录 |
 | `daily.db` | SQLite 3 快照，包含日 K、停牌、复权因子、Qlib 指标和导入记录，引用同包证券 ID |
 
-字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前 schema 为 8。日期、价格、成交量、成交额和比例沿用数据库单位。只接受与当前程序相同的 schema。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check 和预期表，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
+字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前 schema 为 9。日期、价格、成交量、成交额和比例沿用数据库单位。支持 schema 8 和 9。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check 和预期表，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
 
 ### 从文件初始化项目数据库
 

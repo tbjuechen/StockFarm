@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from "vue";
 import { useIntraday } from "../api/intraday";
+import FinancialReports from "../components/FinancialReports.vue";
 import StockChart from "../components/StockChart.vue";
 import { request, type Run } from "../api/processes";
 import {
@@ -443,6 +444,7 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
         :status="status"
         :sync-label="syncLabel"
       />
+      <FinancialReports v-if="!isIndex" :key="quote.symbol" :symbol="quote.symbol" />
     </template>
     <p v-else-if="loading">读取行情中…</p>
   </main>

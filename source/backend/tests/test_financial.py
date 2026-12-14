@@ -115,6 +115,7 @@ def test_platform_backfill(tmp_path, monkeypatch):
             db.execute("BEGIN IMMEDIATE")
             task = client.post(url, json=params)
             assert task.status_code == 202
+            assert client.get("/api/processes/history").json()["financial_busy"]
             cancel = f"/api/processes/{task.json()['id']}/cancel"
             assert client.post(cancel).status_code == 202
             wait_state(client, "cancelled")

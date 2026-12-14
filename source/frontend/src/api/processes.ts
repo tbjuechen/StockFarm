@@ -22,10 +22,12 @@ export interface Run {
     start?: string;
     end?: string;
     mode?: string;
-    source?: "tdx" | "baostock" | "qlib" | "bootstrap" | "update" | "offline";
+    source?:
+      "tdx" | "baostock" | "qlib" | "bootstrap" | "update" | "offline" | "f10";
     replace?: boolean;
     strategy?: "day" | "stock" | "archive";
     workers?: number;
+    qps?: number;
   };
   last: string;
   started_at: number;

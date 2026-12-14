@@ -23,6 +23,7 @@ async def history(
     manager = request.app.state.processes
     page = await asyncio.to_thread(manager.history.page, scope, limit, offset)
     scheduler = request.app.state.metadata
+    page["financial_busy"] = scheduler.blocked("f10")
     page["busy_sources"] = [
         source for source in ("tdx", "qlib", "baostock") if scheduler.blocked(source)
     ]

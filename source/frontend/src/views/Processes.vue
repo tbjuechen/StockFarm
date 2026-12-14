@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FinancialBackfill from "../components/FinancialBackfill.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import PerformanceStrip from "../components/PerformanceStrip.vue";
 import DailyProgress from "../components/DailyProgress.vue";
@@ -39,6 +40,7 @@ const intraday = ref<IntradayStatus>();
 const intradayBusy = ref(false);
 const intradayError = ref("");
 const market = computed(() => intraday.value?.market);
+const financialBusy = ref(false);
 const busySources = ref<string[]>([]);
 const sample = ref<PerformanceSample | null>();
 const runs = ref<Run[]>([]);
@@ -53,7 +55,7 @@ const clock = ref(Date.now()),
   busy = ref(false),
   error = ref(""),
   filter = ref("全部");
-const modal = ref<"metadata" | "daily" | "offline">(),
+const modal = ref<"metadata" | "daily" | "offline" | "financial">(),
   total = ref(0),
   active = ref(0),
   offset = ref(0);
@@ -102,6 +104,7 @@ async function refresh() {
     const result = await request<{
       total: number;
       active: number;
+      financial_busy?: boolean;
       busy_sources?: string[];
       items: Run[];
       performance: PerformanceSample | null;
@@ -115,6 +118,7 @@ async function refresh() {
     if (!intradayBusy.value) intraday.value = result.resident?.market;
     total.value = result.total;
     active.value = result.active;
+    financialBusy.value = !!result.financial_busy;
     busySources.value = result.busy_sources ?? [];
     if (!data.length && offset.value) {
       show(filter.value);
@@ -177,9 +181,9 @@ async function submitTask(path: string, message: string) {
   }
 }
 onMounted(() => {
-  if (location.hash === "#/daily") {
+  if (["#/daily", "#/financial"].includes(location.hash)) {
+    modal.value = location.hash === "#/daily" ? "daily" : "financial";
     history.replaceState(null, "", "#/processes");
-    modal.value = "daily";
   }
   refresh();
 });
@@ -225,6 +229,14 @@ onUnmounted(() => {
         <button
           class="primary backfill"
           aria-haspopup="dialog"
+          :disabled="!online || busy || financialBusy"
+          @click="modal = 'financial'"
+        >
+          财务回补
+        </button>
+        <button
+          class="primary backfill"
+          aria-haspopup="dialog"
           :disabled="!online || busy || active > 0"
           @click="modal = 'offline'"
         >
@@ -243,10 +255,31 @@ onUnmounted(() => {
       <div class="resident-header">
         <div>
           <h2 id="market-heading">全市场分时采集</h2>
-          <span class="muted">置顶 · 独立进程{{ intraday?.pid ? ` · PID ${intraday.pid}` : '' }}，不占用 API 进程与个股秒级更新</span>
+          <span class="muted"
+            >置顶 · 独立进程{{
+              intraday?.pid ? ` · PID ${intraday.pid}` : ""
+            }}，不占用 API 进程与个股秒级更新</span
+          >
         </div>
-        <span class="badge" :class="online && intraday?.alive && !intraday.paused ? 'running' : ''">
-          {{ !online ? '未连接' : !intraday ? '状态不可用' : !intraday.alive ? '进程未运行' : intraday.paused ? '休市暂停' : intraday.manual ? '休市手动采集' : '交易时段自动采集' }}
+        <span
+          class="badge"
+          :class="
+            online && intraday?.alive && !intraday.paused ? 'running' : ''
+          "
+        >
+          {{
+            !online
+              ? "未连接"
+              : !intraday
+                ? "状态不可用"
+                : !intraday.alive
+                  ? "进程未运行"
+                  : intraday.paused
+                    ? "休市暂停"
+                    : intraday.manual
+                      ? "休市手动采集"
+                      : "交易时段自动采集"
+          }}
         </span>
         <label class="resident-toggle">
           <input
@@ -264,15 +297,35 @@ onUnmounted(() => {
         仅在休市时可切换，开市后自动恢复正常采集并清除手动设置。
       </p>
       <div v-if="online && market" class="resident-stats">
-        <span>缓存 {{ count(market.cached) }} / {{ count(market.size) }} 只</span>
-        <span>最近一批 {{ count(market.received) }} / {{ count(market.requested) }} 只</span>
+        <span
+          >缓存 {{ count(market.cached) }} / {{ count(market.size) }} 只</span
+        >
+        <span
+          >最近一批 {{ count(market.received) }} /
+          {{ count(market.requested) }} 只</span
+        >
         <span>每批最多 {{ count(market.batch_size) }} 只</span>
-        <span>{{ intraday?.manual && intraday.interval ? `约 ${intraday.interval} 秒 / 批` : `上限 ${market.qps} 请求 / 秒` }}</span>
-        <span>可用节点 {{ market.healthy_nodes }} / {{ market.total_nodes }}</span>
-        <span>最近成功 {{ market.last_success_at == null ? '—' : time(market.last_success_at) }}</span>
+        <span>{{
+          intraday?.manual && intraday.interval
+            ? `约 ${intraday.interval} 秒 / 批`
+            : `上限 ${market.qps} 请求 / 秒`
+        }}</span>
+        <span
+          >可用节点 {{ market.healthy_nodes }} / {{ market.total_nodes }}</span
+        >
+        <span
+          >最近成功
+          {{
+            market.last_success_at == null ? "—" : time(market.last_success_at)
+          }}</span
+        >
       </div>
-      <p v-if="online && market?.error" class="resident-error">采集错误：{{ market.error }}</p>
-      <p v-if="intradayError" class="resident-error" role="alert">{{ intradayError }}</p>
+      <p v-if="online && market?.error" class="resident-error">
+        采集错误：{{ market.error }}
+      </p>
+      <p v-if="intradayError" class="resident-error" role="alert">
+        {{ intradayError }}
+      </p>
     </section>
     <PerformanceStrip :sample="online ? sample : null" />
     <p v-if="error" role="alert">{{ error }}</p>
@@ -329,8 +382,9 @@ onUnmounted(() => {
                   <span
                     ><b>{{ r.name }}</b
                     ><span v-if="r.options?.source === 'offline'" class="scope">
-                      SFK · {{ r.options.replace ? "全量覆盖" : "空库初始化" }}
-                    </span><span v-else class="scope">{{
+                      SFK ·
+                      {{ r.options.replace ? "全量覆盖" : "空库初始化" }} </span
+                    ><span v-else class="scope">{{
                       r.options?.source === "update"
                         ? "最近交易日 · BaoStock + Qlib"
                         : r.options?.source === "bootstrap"
@@ -356,9 +410,11 @@ onUnmounted(() => {
               </td>
               <td>
                 <div class="meter">
-                  {{ r.options?.source === "offline" && r.state !== "succeeded"
-                    ? r.stages[r.step - 1] ?? "等待启动"
-                    : r.stages[r.step] ?? "完成" }}
+                  {{
+                    r.options?.source === "offline" && r.state !== "succeeded"
+                      ? (r.stages[r.step - 1] ?? "等待启动")
+                      : (r.stages[r.step] ?? "完成")
+                  }}
                   <span v-if="r.transfers[r.step]?.unit === 'bytes'">
                     {{ (r.transfers[r.step].rows / 1048576).toFixed(1) }}
                     <template v-if="r.transfers[r.step].total">
@@ -369,6 +425,14 @@ onUnmounted(() => {
                     >
                     MiB</span
                   >
+                  <span
+                    v-else-if="
+                      r.options?.source === 'f10' && r.transfers[r.step]
+                    "
+                  >
+                    {{ r.transfers[r.step].rows }} /
+                    {{ r.transfers[r.step].total }} 批
+                  </span>
                   <span v-else-if="r.options?.start && r.transfers[r.step]"
                     >{{ r.transfers[r.step].pages }} /
                     {{ r.transfers[r.step].total }}
@@ -388,7 +452,7 @@ onUnmounted(() => {
                 <progress
                   v-if="r.transfers[r.step]?.total"
                   :value="
-                    r.options?.start
+                    r.options?.start && r.options.source !== 'f10'
                       ? r.transfers[r.step].pages
                       : r.transfers[r.step].rows
                   "
@@ -439,6 +503,15 @@ onUnmounted(() => {
             >
               <td colspan="6">
                 <p v-if="r.options?.source === 'offline'">{{ r.last }}</p>
+                <div v-else-if="r.options?.source === 'f10'">
+                  <b>{{ r.last }}</b>
+                  <p>
+                    {{ r.options.qps }} QPS · {{ r.options.workers }} 线程 ·
+                    已读 {{ count(r.transfers[1]?.pages ?? 0) }} 页 · 匹配
+                    {{ count(r.transfers[1]?.records ?? 0) }} 条 · 新写
+                    {{ count(r.transfers[1]?.committed ?? 0) }} 条
+                  </p>
+                </div>
                 <DailyProgress
                   v-else-if="r.options?.start"
                   :run="r"
@@ -488,6 +561,11 @@ onUnmounted(() => {
     <DailyBackfill
       :busy-sources="busySources"
       v-if="modal === 'daily'"
+      @close="modal = undefined"
+      @started="started"
+    />
+    <FinancialBackfill
+      v-if="modal === 'financial'"
       @close="modal = undefined"
       @started="started"
     />
