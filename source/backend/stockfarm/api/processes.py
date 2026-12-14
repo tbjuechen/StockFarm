@@ -29,7 +29,8 @@ async def history(
     if performance:
         page["performance"] = await asyncio.to_thread(manager.performance.snapshot)
         feed = request.app.state.feed
-        await feed.update_session()
+        if "offline" not in scheduler.jobs:
+            await feed.update_session()
         page["resident"] = {
             "api_pid": os.getpid(),
             "writer": manager.writes.status(),

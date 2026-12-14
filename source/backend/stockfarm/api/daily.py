@@ -1,4 +1,8 @@
+import asyncio
+import shutil
+import tempfile
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -107,3 +111,52 @@ async def sync_stock(request: Request, symbol: str):
     if not run_id:
         raise HTTPException(409, "同一数据源或互斥任务正在执行，请稍后再试")
     return {"id": run_id, "symbol": symbol}
+
+
+@router.post(
+    "/import",
+    status_code=202,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/octet-stream": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            },
+        }
+    },
+)
+async def import_daily(request: Request, replace: bool = False):
+    """Upload one raw SFK file. Set replace=true only for full replacement."""
+    if (
+        request.headers.get("content-type", "").split(";")[0]
+        != "application/octet-stream"
+    ):
+        raise HTTPException(415, "请使用 application/octet-stream 上传 SFK 二进制文件")
+    scheduler = request.app.state.metadata
+    if scheduler.blocked("offline"):
+        raise HTTPException(409, "已有互斥任务正在执行")
+    folder = Path(tempfile.mkdtemp(prefix="sfk-", dir=scheduler.path.parent))
+    upload = folder / "upload.sfk"
+    submitted = False
+    try:
+        free = shutil.disk_usage(folder).free
+        with upload.open("xb") as stream:
+            async for chunk in request.stream():
+                if chunk:
+                    free -= len(chunk)
+                    if free <= 0:
+                        raise HTTPException(507, "离线包超过可用磁盘空间")
+                    await asyncio.to_thread(stream.write, chunk)
+        with upload.open("rb") as source:
+            if source.read(4) != b"PK\x03\x04":
+                raise HTTPException(422, "无效的 SFK 文件")
+        run_id = scheduler.request_import(upload, replace)
+        if not run_id:
+            raise HTTPException(409, "已有互斥任务正在执行")
+        submitted = True
+        return {"id": run_id}
+    finally:
+        if not submitted:
+            shutil.rmtree(folder, ignore_errors=True)

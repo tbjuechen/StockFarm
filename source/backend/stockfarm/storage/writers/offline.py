@@ -74,7 +74,9 @@ def load_tables(db, replace):
         copy_rows(db, "main", "quotes", table)
 
 
-def initialize_market(extracted: Path, root: Path, *, replace=False):
+def initialize_market(
+    extracted: Path, root: Path, *, replace=False, before_commit=None
+):
     initialize_databases(root)
     with closing(sqlite3.connect(root / "daily.db", uri=True)) as db:
         db.execute("PRAGMA foreign_keys=ON")
@@ -96,6 +98,8 @@ def initialize_market(extracted: Path, root: Path, *, replace=False):
             with db:
                 db.execute("BEGIN EXCLUSIVE")
                 load_tables(db, replace)
+                if before_commit:
+                    before_commit()
         finally:
             for schema in ("main", "meta"):
                 db.execute(f"PRAGMA {schema}.journal_mode=WAL")

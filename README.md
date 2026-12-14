@@ -72,7 +72,19 @@ StockFarm 用于研究和模拟。行情可能延迟或缺失，使用数据前�
 
 ## 离线迁移日 K
 
-从仓库根目录运行。等待下载结束，停止后端后再导入。只使用可信来源的包。默认读写项目的 `data/`，也可设置 `STOCKFARM_DATA_DIR`。
+### 通过 HTTP 初始化
+
+后端运行时，打开 [API 文档](http://127.0.0.1:8000/docs)，选择 `POST /api/daily/import`，点击 Try it out，选择可信的 `.sfk` 文件并执行。也可以直接发送二进制请求体。
+
+```sh
+curl -f -H 'Content-Type: application/octet-stream' --data-binary @data/market.sfk http://127.0.0.1:8000/api/daily/import
+```
+
+默认只初始化空日线库。**加上 `?replace=true` 会全量覆盖已有日线、停牌、因子和指标，不自动备份。** 收到 HTTP 202 表示已受理。用返回的 `id` 查询 `GET /api/processes/{id}`，或在[进程管理](http://localhost:5173/#/processes)中查看进度和错误。只有 `succeeded` 表示成功。任务执行时行情接口暂时返回 409，提交前可以取消。
+
+### 命令行导入导出
+
+从仓库根目录运行。等待下载结束，命令行导入前先停止后端。只使用可信来源的包。默认读写项目的 `data/`，也可设置 `STOCKFARM_DATA_DIR`。
 
 ```sh
 # 在有数据的电脑上导出
@@ -82,7 +94,7 @@ uv run --locked --directory source/backend python -m stockfarm.offline export "$
 uv run --locked --directory source/backend python -m stockfarm.offline import "$PWD/data/market.sfk"
 ```
 
-已有日线时默认拒绝覆盖。需要全量替换时，先导出旧数据备份，再在导入命令末尾加 `--replace`。这会清空并重写全部日 K、停牌、复权因子、Qlib 数据和回补完成记录，本机独有的日线数据也会被清除。按标准证券代码匹配本机 ID，保留自选股、任务记录和分时库。成功后按正常方式启动后端。
+已有日线时默认拒绝覆盖。需要全量替换时，在导入命令末尾加 `--replace`。这会清空并重写全部日 K、停牌、复权因子、Qlib 数据和回补完成记录，本机独有的日线数据也会被清除。按标准证券代码匹配本机 ID，保留自选股、任务记录和分时库。成功后按正常方式启动后端。
 
 要在新目录独立查看完整快照，可使用 `restore`，原库保持不变。
 

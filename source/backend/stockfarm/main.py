@@ -4,7 +4,7 @@ import os
 from asyncio import CancelledError, create_task, to_thread
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request
 
 from .api.daily import router as daily_router
 from .api.intraday import router as intraday_router
@@ -53,9 +53,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="StockFarm", version="0.1.0", lifespan=lifespan)
-app.include_router(router)
-app.include_router(daily_router)
-app.include_router(intraday_router)
+
+
+async def market_available(request: Request):
+    if "offline" in request.app.state.metadata.jobs:
+        raise HTTPException(409, "离线初始化正在执行，请在进程管理中查看进度")
+
+
+for market_router in (router, daily_router, intraday_router):
+    app.include_router(market_router, dependencies=[Depends(market_available)])
 app.include_router(process_router)
 
 

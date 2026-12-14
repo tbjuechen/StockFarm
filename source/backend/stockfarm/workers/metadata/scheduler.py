@@ -3,12 +3,13 @@
 import asyncio
 import logging
 import os
+import shutil
 import sys
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from stockfarm.services.metadata.selection import ALL, stages
-from stockfarm.storage.backends.sqlite import data_directory
+from stockfarm.storage.backends.sqlite import data_directory, initialize_databases
 from stockfarm.storage.repositories.instruments.metadata import current
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -68,8 +69,8 @@ class MetadataScheduler:
             return False
         return (
             source in self.jobs
-            or source in ("bootstrap", "update", "metadata")
-            or bool(self.jobs.keys() & {"bootstrap", "update"})
+            or source in ("bootstrap", "update", "metadata", "offline")
+            or bool(self.jobs.keys() & {"bootstrap", "update", "offline"})
         )
 
     def launch(self, run):
@@ -86,6 +87,48 @@ class MetadataScheduler:
         )
         self.requested.set()
         return self.pending.id
+
+    def request_import(self, upload, replace):
+        if self.blocked("offline"):
+            return False
+        run = self.manager.register(
+            "离线日 K 初始化", "手动", ["校验文件", "写入数据库", "提交"], ("offline",)
+        )
+        run.options = {"source": "offline", "replace": replace}
+        run.log("全量覆盖" if replace else "初始化日线空库")
+        self.idle.clear()
+        self.jobs["offline"] = asyncio.create_task(self.import_file(run, upload))
+        return run.id
+
+    async def import_file(self, run, upload):
+        try:
+            # The resident writer holds both WAL connections even when idle.
+            await self.manager.writes.close()
+            await self.manager.execute(
+                run,
+                [
+                    sys.executable,
+                    "-u",
+                    "-m",
+                    "stockfarm.workers.backfill.offline",
+                    str(upload),
+                    "replace" if run.options["replace"] else "initialize",
+                ],
+                {**os.environ, "STOCKFARM_DATA_DIR": str(self.path.parent)},
+                timeout=None,
+            )
+        except Exception:
+            logger.exception("Offline initialization interrupted")
+        finally:
+            try:
+                await asyncio.to_thread(
+                    shutil.rmtree, upload.parent, ignore_errors=True
+                )
+                await asyncio.to_thread(initialize_databases, self.path.parent)
+                await self.manager.writes.start()
+            finally:
+                self.jobs.pop("offline", None)
+                self.idle.set()
 
     def request_pipeline(
         self,
@@ -222,6 +265,9 @@ class MetadataScheduler:
         cancelled_at = None
         while True:
             delay = None
+            if "offline" in self.jobs:
+                await self.idle.wait()
+                continue
             if auto:
                 snapshot = await asyncio.to_thread(current, self.path)
                 if snapshot:

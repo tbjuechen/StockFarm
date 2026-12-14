@@ -221,3 +221,84 @@ def test_initialize_replace_and_rollback(tmp_path, monkeypatch):
         assert db.execute("SELECT instrument_id FROM watchlist_items").fetchall() == [
             (pk,)
         ]
+
+
+def test_import_api(tmp_path, monkeypatch):
+    import time
+
+    from fastapi.testclient import TestClient
+    from test_processes import wait_state
+
+    from stockfarm.main import app
+
+    src, dst, package = tmp_path / "src", tmp_path / "dst", tmp_path / "test.sfk"
+    seed(src)
+    with store(src) as db:
+        save_day(
+            db,
+            20261211,
+            "sample",
+            *normalize(20261211, ROWS, universe(db)),
+            lambda: None,
+            factors=[],
+        )
+        export(src, package)
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(dst))
+    url = "/api/daily/import"
+    body = package.read_bytes()
+    headers = {"Content-Type": "application/octet-stream"}
+    with TestClient(app) as client:
+
+        def idle():
+            for _ in range(300):
+                if app.state.metadata.idle.is_set():
+                    break
+                time.sleep(0.01)
+            assert app.state.metadata.idle.is_set()
+            assert app.state.processes.writes.status()["pid"]
+            assert not list(dst.glob("sfk-*"))
+
+        assert client.post(url, json={}).status_code == 415
+        assert client.post(url, headers=headers, content=b"invalid").status_code == 422
+        response = client.post(url, headers=headers, content=body)
+        assert response.status_code == 202
+        assert client.post(url, headers=headers, content=body).status_code == 409
+        assert client.post("/api/metadata/refresh").status_code == 409
+        run = wait_state(client, "succeeded")
+        assert run["id"] == response.json()["id"]
+        idle()
+        assert (
+            client.get("/api/daily/bars/600000.SH").json()["bars"][0]["volume"] == 120
+        )
+        with store(dst) as db, db:
+            db.execute("UPDATE bars_1d SET volume=111")
+        assert client.post(url, headers=headers, content=body).status_code == 202
+        wait_state(client, "failed")
+        idle()
+        assert (
+            client.get("/api/daily/bars/600000.SH").json()["bars"][0]["volume"] == 111
+        )
+        response = client.post(url + "?replace=true", headers=headers, content=body)
+        assert response.status_code == 202
+        assert (
+            client.post(
+                "/api/processes/" + response.json()["id"] + "/cancel"
+            ).status_code
+            == 202
+        )
+        wait_state(client, "cancelled")
+        idle()
+        assert (
+            client.get("/api/daily/bars/600000.SH").json()["bars"][0]["volume"] == 111
+        )
+        assert (
+            client.post(
+                url + "?replace=true", headers=headers, content=body
+            ).status_code
+            == 202
+        )
+        wait_state(client, "succeeded")
+        idle()
+        assert (
+            client.get("/api/daily/bars/600000.SH").json()["bars"][0]["volume"] == 120
+        )
