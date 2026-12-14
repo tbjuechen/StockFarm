@@ -56,8 +56,6 @@ def normalize(year, table, pages, symbols):
             seen.add((symbol, period))
             if symbol not in symbols:
                 continue
-            if row.get("CURRENCY") not in ("CNY", None):
-                raise ValueError(f"{symbol} 币种异常")
             rows.append(
                 (
                     symbol,

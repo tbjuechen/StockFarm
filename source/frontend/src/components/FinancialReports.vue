@@ -70,6 +70,17 @@ const tab = ref<Kind>("indicators"),
   error = ref(""),
   query = ref("");
 const current = computed(() => data.value?.records[tab.value]);
+const currency = computed(() => {
+  const raw = current.value?.fields.CURRENCY;
+  const code = typeof raw === "string" ? raw.trim() : "";
+  if (!code) return "来源未注明";
+  const names = new Map([
+    ["CNY", "人民币"],
+    ["USD", "美元"],
+    ["HKD", "港元"],
+  ]);
+  return names.has(code) ? names.get(code) + " " + code : code;
+});
 const fields = computed(() =>
   Object.entries(current.value?.fields ?? {}).filter(([key]) =>
     key.includes(query.value.trim().toUpperCase()),
@@ -149,12 +160,12 @@ onMounted(() => load());
           公告日 {{ current.notice ? date(current.notice) : "—" }} ·
           {{
             tab === "balance"
-              ? "期末余额（元）"
+              ? "期末余额"
               : tab === "indicators"
                 ? "百分比"
-                : "年初至报告期末（元）"
+                : "年初至报告期末"
           }}
-          · 缺失项显示为 —
+          · 报表币种：{{ currency }} · 未折算 · 缺失项显示为 —
         </p>
         <div class="metrics">
           <div v-for="(label, key) in tabs[tab][1]" :key="key">

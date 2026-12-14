@@ -75,7 +75,7 @@ def test_revision_rollback_and_resume(tmp_path):
         assert not db.execute("SELECT * FROM financial_imports").fetchall()
         assert write(ROW) == 1
         assert write(ROW) == 0
-        updated = dict(ROW, OPERATE_INCOME=456)
+        updated = dict(ROW, OPERATE_INCOME=456, CURRENCY="USD")
         with pytest.raises(RuntimeError):
             write(updated, abort)
         assert db.execute(
@@ -93,7 +93,10 @@ def test_revision_rollback_and_resume(tmp_path):
             (2026, fp, True),
         ]:
             assert (2020, "GINCOME") in plan(db, 2020, 2020, year, key, full)
-    assert reports(tmp_path, "600000.SH")["records"]["income"]["fields"]["EXTRA"] == 0
+    fields = reports(tmp_path, "600000.SH")["records"]["income"]["fields"]
+    assert fields["EXTRA"] == 0
+    assert fields["CURRENCY"] == "USD"
+    assert fields["OPERATE_INCOME"] == 456
 
 
 def test_platform_backfill(tmp_path, monkeypatch):
