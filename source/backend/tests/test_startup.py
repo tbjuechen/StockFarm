@@ -25,9 +25,9 @@ def test_first_start_and_restart(tmp_path, monkeypatch):
     (root / "daily.db").unlink()
     with TestClient(app):
         with connection(root / "user.db") as db:
-            assert db.execute("SELECT name FROM watchlist_groups").fetchall() == [
-                ("A",)
-            ]
+            assert db.execute(
+                "SELECT name FROM watchlist_groups WHERE id>0"
+            ).fetchall() == [("A",)]
         assert (root / "daily.db").is_file()
         with connection(root / "daily.db") as db:
             assert db.execute("SELECT count(*) FROM bars_1d").fetchone() == (0,)

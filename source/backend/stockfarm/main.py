@@ -11,6 +11,7 @@ from .api.financial import router as financial_router
 from .api.intraday import router as intraday_router
 from .api.metadata import router
 from .api.processes import router as process_router
+from .api.watchlists import router as watchlist_router
 from .services.processes.manager import ProcessManager
 from .services.realtime.intraday import IntradayFeed
 from .services.realtime.process import MarketProcess
@@ -61,7 +62,13 @@ async def market_available(request: Request):
         raise HTTPException(409, "离线初始化正在执行，请在进程管理中查看进度")
 
 
-for market_router in (router, daily_router, intraday_router, financial_router):
+for market_router in (
+    watchlist_router,
+    router,
+    daily_router,
+    intraday_router,
+    financial_router,
+):
     app.include_router(market_router, dependencies=[Depends(market_available)])
 app.include_router(process_router)
 

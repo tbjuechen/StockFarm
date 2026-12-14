@@ -97,6 +97,7 @@ def test_failed_migration_rolls_back_and_can_retry(tmp_path, monkeypatch):
 def test_upgrade_existing_daily_rows(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(storage, "VERSION", 3)
+        patch.setitem(storage.TABLES, "user", {"watchlist_groups", "watchlist_items"})
         patch.setitem(storage.TABLES, "daily", {"bars_1d", "daily_imports"})
         storage.initialize_databases(tmp_path)
     with storage.connection(tmp_path / "daily.db") as db, db:

@@ -84,7 +84,11 @@ def restore(source: Path, target: Path):
             if package.getinfo("manifest.json").file_size > 4096:
                 raise ValueError("清单过大")
             manifest = json.loads(package.read("manifest.json"))
-            if manifest["format"] != FORMAT or manifest["schema"] not in (8, VERSION):
+            if manifest["format"] != FORMAT or manifest["schema"] not in (
+                8,
+                9,
+                VERSION,
+            ):
                 raise ValueError("离线包版本不匹配")
             required = sum(package.getinfo(name).file_size for name in FILES.values())
             if required >= shutil.disk_usage(work).free:
