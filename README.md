@@ -72,16 +72,22 @@ StockFarm 用于研究和模拟。行情可能延迟或缺失，使用数据前�
 
 ## 离线迁移日 K
 
-从仓库根目录运行。先等下载结束。导出默认读取当前数据目录，导入必须指定一个尚不存在的目录。只使用可信来源的包。
+从仓库根目录运行。等待下载结束，停止后端后再导入。只使用可信来源的包。默认读写项目的 `data/`，也可设置 `STOCKFARM_DATA_DIR`。
 
 ```sh
+# 在有数据的电脑上导出
 uv run --locked --directory source/backend python -m stockfarm.offline export "$PWD/data/market.sfk"
-uv run --locked --directory source/backend python -m stockfarm.offline import "$PWD/data/market.sfk" "$PWD/data/restored"
+
+# 在另一台电脑上，用拷贝来的文件初始化当前项目
+uv run --locked --directory source/backend python -m stockfarm.offline import "$PWD/data/market.sfk"
 ```
 
-停止原后端后，用恢复的目录启动。前端启动方式不变。
+已有日线时默认拒绝覆盖。需要全量替换时，先导出旧数据备份，再在导入命令末尾加 `--replace`。这会清空并重写全部日 K、停牌、复权因子、Qlib 数据和回补完成记录，本机独有的日线数据也会被清除。按标准证券代码匹配本机 ID，保留自选股、任务记录和分时库。成功后按正常方式启动后端。
+
+要在新目录独立查看完整快照，可使用 `restore`，原库保持不变。
 
 ```sh
+uv run --locked --directory source/backend python -m stockfarm.offline restore "$PWD/data/market.sfk" "$PWD/data/restored"
 STOCKFARM_DATA_DIR="$PWD/data/restored" STOCKFARM_METADATA_AUTO=0 uv run --locked --directory source/backend uvicorn stockfarm.main:app
 ```
 

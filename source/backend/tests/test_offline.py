@@ -148,3 +148,76 @@ def test_parquet_resume_and_partial_day(tmp_path, monkeypatch):
         assert db.execute("SELECT count(*) FROM bars_1d").fetchone() == (2,)
         assert db.execute("SELECT count(*) FROM daily_suspensions").fetchone() == (1,)
         assert db.execute("SELECT count(*) FROM adjustment_factors").fetchone() == (2,)
+
+
+def test_initialize_replace_and_rollback(tmp_path, monkeypatch):
+    from stockfarm.offline import import_market
+    from stockfarm.storage.backends.sqlite import connection, initialize_databases
+    from stockfarm.storage.repositories.bars.daily import ensure_index
+    from stockfarm.storage.writers import offline as writer
+
+    src, dst, package = tmp_path / "src", tmp_path / "dst", tmp_path / "test.sfk"
+    seed(src)
+    with store(src) as db:
+        save_day(
+            db,
+            20261211,
+            "sample",
+            *normalize(20261211, ROWS, universe(db)),
+            lambda: None,
+            factors=[],
+        )
+        export(src, package)
+    import_market(package, tmp_path / "blank")
+    initialize_databases(dst)
+    ensure_index(dst)
+    seed(dst)
+    with store(dst) as db, db:
+        db.execute("UPDATE meta.metadata_versions SET effective_date=20261214")
+        db.execute("UPDATE meta.instruments SET name='new' WHERE symbol='600000.SH'")
+        pk = db.execute(
+            "SELECT id FROM meta.instruments WHERE symbol='600000.SH'"
+        ).fetchone()[0]
+    with connection(dst / "user.db") as db, db:
+        db.execute("INSERT INTO watchlist_groups(name,created_at) VALUES('A',1)")
+        db.execute(
+            "INSERT INTO watchlist_items(group_id,instrument_id,added_at) VALUES (1,?,1)",
+            (pk,),
+        )
+    import_market(package, dst)
+    with store(dst) as db, db:
+        assert db.execute("SELECT instrument_id FROM bars_1d").fetchone() == (pk,)
+        assert db.execute(
+            "SELECT name FROM meta.instruments WHERE id=?", (pk,)
+        ).fetchone() == ("new",)
+        db.execute("UPDATE bars_1d SET volume=999")
+        db.execute("DELETE FROM meta.status_imports")
+    with pytest.raises(ValueError, match="replace"):
+        import_market(package, dst)
+    original = writer.copy_rows
+
+    def fail(*args, **kwargs):
+        original(*args, **kwargs)
+        if args[3] == "bars_1d":
+            raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer, "copy_rows", fail)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            import_market(package, dst, replace=True)
+    with store(dst) as db:
+        assert db.execute("SELECT volume FROM bars_1d").fetchall() == [(999,)]
+        assert not db.execute("SELECT * FROM meta.status_imports").fetchall()
+        assert db.execute("PRAGMA main.journal_mode").fetchone() == ("wal",)
+        assert db.execute("PRAGMA meta.journal_mode").fetchone() == ("wal",)
+    for _ in range(2):
+        import_market(package, dst, replace=True)
+        with store(dst) as db:
+            assert db.execute(
+                "SELECT instrument_id,volume FROM bars_1d"
+            ).fetchall() == [(pk, 120)]
+            assert plan(db, 20261210, 20261212).days == [20261210]
+    with connection(dst / "user.db") as db:
+        assert db.execute("SELECT instrument_id FROM watchlist_items").fetchall() == [
+            (pk,)
+        ]

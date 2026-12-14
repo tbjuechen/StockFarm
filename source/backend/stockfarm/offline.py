@@ -16,6 +16,7 @@ from stockfarm.storage.backends.sqlite import (
     data_directory,
     initialize_databases,
 )
+from stockfarm.storage.writers.offline import initialize_market
 
 FORMAT = "StockFarm/SFK1"
 FILES = {"main": "daily.db", "meta": "metadata.db"}
@@ -112,6 +113,14 @@ def restore(source: Path, target: Path):
         work.rename(target)
 
 
+def import_market(source: Path, target: Path, *, replace=False):
+    target.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target) as temp:
+        extracted = Path(temp) / "market"
+        restore(source, extracted)
+        initialize_market(extracted, target, replace=replace)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -119,12 +128,18 @@ def main():
     dump.add_argument("output", type=Path)
     dump.add_argument("--data-dir", type=Path)
     for command, help_text in (
-        ("import", "恢复 SFK 包到新目录"),
+        ("restore", "恢复 SFK 包到新目录"),
         ("parquet", "转换 BaoStock 下载目录，需 --extra offline"),
     ):
         sub = commands.add_parser(command, help=help_text)
         sub.add_argument("source", type=Path)
         sub.add_argument("output", type=Path)
+    load = commands.add_parser("import", help="停服后初始化项目数据库")
+    load.add_argument("source", type=Path)
+    load.add_argument("output", type=Path, nargs="?", default=data_directory())
+    load.add_argument(
+        "--replace", action="store_true", help="覆盖全部已有日线、因子和指标"
+    )
     args = parser.parse_args()
     try:
         if args.command == "export":
@@ -133,6 +148,8 @@ def main():
                 args.output,
             )
         elif args.command == "import":
+            import_market(args.source, args.output.resolve(), replace=args.replace)
+        elif args.command == "restore":
             restore(args.source, args.output)
         else:
             from stockfarm.services.backfill.offline import convert
