@@ -69,3 +69,27 @@ npm run dev --prefix source/frontend
 | [贡献指南](CONTRIBUTING.md) | 依赖、验证与 Git 提交约定 |
 
 StockFarm 用于研究和模拟。行情可能延迟或缺失，使用数据前请核对供应商的使用与再分发条款。请勿提交密钥、个人交易记录或未获授权的行情数据。
+
+## 离线迁移日 K
+
+从仓库根目录运行。先等下载结束。导出默认读取当前数据目录，导入必须指定一个尚不存在的目录。只使用可信来源的包。
+
+```sh
+uv run --locked --directory source/backend python -m stockfarm.offline export "$PWD/data/market.sfk"
+uv run --locked --directory source/backend python -m stockfarm.offline import "$PWD/data/market.sfk" "$PWD/data/restored"
+```
+
+停止原后端后，用恢复的目录启动。前端启动方式不变。
+
+```sh
+STOCKFARM_DATA_DIR="$PWD/data/restored" STOCKFARM_METADATA_AUTO=0 uv run --locked --directory source/backend uvicorn stockfarm.main:app
+```
+
+如果已有按日下载的 BaoStock Parquet 快照，可直接转换到新目录，再导出为单文件。首次转换需安装可选的 PyArrow 依赖。中断后保持源文件不变，重新运行同一条转换命令即可续传。
+
+```sh
+uv run --locked --extra offline --directory source/backend python -m stockfarm.offline parquet "$PWD/data/offline-source" "$PWD/data/converted"
+uv run --locked --directory source/backend python -m stockfarm.offline export "$PWD/data/converted.sfk" --data-dir "$PWD/data/converted"
+```
+
+[二进制格式、输入目录与校验规则](docs/architecture.md#日-k-离线迁移sfk1)。离线包包含证券资料和日线相关数据，不包含自选股、任务日志或分时快照。导出需预留一个数据库副本和压缩包的空间，恢复需预留两库解压空间。

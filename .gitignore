@@ -10,3 +10,5 @@ dist/
 *.tsbuildinfo
 /data/*
 !/data/.gitkeep
+
+*.sfk

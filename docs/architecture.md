@@ -155,3 +155,23 @@ BaoStock 适配器按字段名选择并校验返回列，下载进程通过 `Dow
 仓储通过 `MeasuredConnection` 执行查询，保留 SQLite 活动统计。多列结果按需在游标或专用查询连接上启用 `sqlite3.Row`，标量和简单聚合直接解包。调用方负责事务范围与提交许可，两个回补路径共用 `write_checkpoints`，该函数只写入当前事务。
 
 按股增量规划以 256 个证券 ID 为一组读取已验证的交易状态、日 K 和停牌记录，按证券逐组核对上市区间内的预期天数。这个分组只影响本地查询，每只股票仍对应一个下载任务。写入批次内一次查询已有复权事件，仅替换本次选中的日期。
+
+## 日 K 离线迁移（SFK1）
+
+`python -m stockfarm.offline` 在独立进程中运行。导出前暂停写入和下载，避免长读事务令 WAL 持续增长。通过同一个 SQLite 只读事务固定主库和附加库的读取视图，逐库调用 Backup API，再用流式压缩写入临时包。完成后在同一文件系统用硬链接发布新文件，拒绝覆盖同名文件。
+
+`.sfk` 是使用 DEFLATE 的 ZIP 二进制容器，支持 ZIP64。根目录严格包含三个成员，顺序不限。
+
+| 成员 | 含义 |
+| --- | --- |
+| `manifest.json` | UTF-8 JSON，最多 4096 字节。`format` 固定为 `StockFarm/SFK1`，`schema` 为整数 SQLite user_version，`sha256` 以两个数据库文件名为键，值为解压后字节的 SHA-256 小写十六进制摘要 |
+| `metadata.db` | SQLite 3 快照，包含证券 ID、映射、交易日历、状态、元数据版本和来源记录 |
+| `daily.db` | SQLite 3 快照，包含日 K、停牌、复权因子、Qlib 指标和导入记录，引用同包证券 ID |
+
+字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前 schema 为 8。日期、价格、成交量、成交额和比例沿用数据库单位。只接受与当前程序相同的 schema。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check 和预期表，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
+
+### BaoStock Parquet 转换
+
+转换器读取同一次下载的 `progress.json`、`metadata/{trade_dates,stock_basic,all_stock,stock_industry}.parquet`，以及每个开放日的 `checks/YYYY/YYYY-MM-DD.json`、`daily/YYYY/YYYY-MM-DD.parquet` 和 `factors/YYYY/YYYY-MM-DD.parquet`。按交易日历核对起止区间、完成天数、行情和事件总行数。逐日核对日期、行数、证券、价格口径和因子。未知证券、无效因子或与清单不符的缺失都会中止。清单明确缺失的股票不生成停牌，当天已有行情和因子保留，两个完成标记都不写。
+
+转换期间保持来源只读。以进度、元数据、逐日清单和文件摘要生成批次标识。每 25 个交易日在独立的 `.partial` 目录提交一次，出错回滚本批。重跑时验证来源指纹，仅跳过两库完成标记均匹配的日期。未完成日按主键重写并重建当日因子，全部成功再发布新目录。

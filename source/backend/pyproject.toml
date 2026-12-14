@@ -11,6 +11,11 @@ dependencies = [
     "uvicorn>=0.39,<0.40",
 ]
 
+[project.optional-dependencies]
+offline = [
+    "pyarrow>=18",
+]
+
 [dependency-groups]
 dev = ["pytest>=8.4,<10", "ruff>=0.14,<1"]
 
