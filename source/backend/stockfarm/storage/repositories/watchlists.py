@@ -51,6 +51,7 @@ def read(root, gid=None, day=None):
             }
             if gid == key:
                 group["items"] = [{"symbol": s, "name": n} for s, n in members.items()]
+                group["trade_date"] = quotes(root, group["items"], day or today())
             groups.append(group)
         return groups
 
@@ -85,3 +86,62 @@ def edit(root, gid, symbol, add):
                     (gid, stock[0]),
                 )
         save(db, gid, day, members)
+
+
+def quotes(root, items, cutoff):
+    """Read the same local trading session for all members, without lookahead."""
+    if not items:
+        return None
+    with connection(root / "metadata.db") as meta:
+        ids = dict(
+            meta.execute("SELECT symbol,id FROM instruments WHERE asset_type='STOCK'")
+        )
+    with connection(root / "daily.db") as db:
+        db.execute("BEGIN")
+        day = db.execute(
+            "SELECT max(trade_date) FROM bars_1d WHERE trade_date<=? AND is_final=1",
+            (cutoff,),
+        ).fetchone()[0]
+        if not day:
+            return None
+        for item in items:
+            iid = ids.get(item["symbol"])
+            if iid is None:
+                continue
+            row = db.execute(
+                """SELECT b.close,b.prev_close,b.high,b.low,b.volume,b.amount,
+              coalesce(b.turnover_rate,q.turnover_rate),coalesce(b.pe_ttm,q.pe_ttm),
+              coalesce(b.pb_mrq,q.pb),b.pct_chg,b.open
+              FROM bars_1d b LEFT JOIN qlib_daily q USING(instrument_id,trade_date)
+              WHERE b.instrument_id=? AND b.trade_date=? AND b.is_final=1
+              AND coalesce(b.trade_status,1)=1""",
+                (iid, day),
+            ).fetchone()
+            if not row:
+                continue
+            close, prev, high, low, volume, amount, rate, pe, pb, pct, opening = row
+            line = db.execute(
+                """SELECT close FROM bars_1d WHERE instrument_id=? AND trade_date<=?
+             AND is_final=1 AND coalesce(trade_status,1)=1 ORDER BY trade_date DESC LIMIT 20""",
+                (iid, day),
+            ).fetchall()
+            item["quote"] = {
+                "price": close / 10000,
+                "change": (close - prev) / 10000 if prev else None,
+                "pct": pct
+                if pct is not None
+                else (close - prev) * 100 / prev
+                if prev
+                else None,
+                "volume": volume,
+                "amount": amount / 100 if amount is not None else None,
+                "rate": rate * 100 if rate is not None else None,
+                "amplitude": (high - low) * 100 / prev if prev else None,
+                "high": high / 10000,
+                "low": low / 10000,
+                "open": opening / 10000,
+                "pe": pe,
+                "pb": pb,
+                "line": [p[0] / 10000 for p in reversed(line)],
+            }
+    return day

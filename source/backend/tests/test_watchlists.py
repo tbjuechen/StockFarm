@@ -41,3 +41,33 @@ def test_groups(tmp_path, monkeypatch):
 def test_incomplete_index():
     with pytest.raises(ValueError):
         csindex.parse("000300", [])
+
+
+def test_quote_cutoff(tmp_path):
+    from stockfarm.storage.backends.sqlite import connection
+    from stockfarm.storage.repositories.watchlists import quotes
+
+    seed(tmp_path)
+    with connection(tmp_path / "metadata.db") as db:
+        iid = db.execute(
+            "SELECT id FROM instruments WHERE symbol='600000.SH'"
+        ).fetchone()[0]
+    with connection(tmp_path / "daily.db") as db, db:
+        for day, close in [(20260105, 110000), (20260106, 120000)]:
+            db.execute(
+                """INSERT INTO bars_1d(instrument_id,trade_date,open,high,low,close,prev_close,volume,amount,turnover_rate,is_final,source,available_at,updated_at)
+            VALUES(?,?,100000,120000,90000,?,100000,100,110000,0.03,1,'baostock',1,1)""",
+                (iid, day, close),
+            )
+    items = [{"symbol": "600000.SH"}, {"symbol": "000001.SZ"}]
+    assert quotes(tmp_path, items, 20260104) is None
+    assert quotes(tmp_path, items, 20260105) == 20260105
+    q = items[0]["quote"]
+    assert (q["price"], q["pct"], q["rate"], q["amount"], q["line"]) == (
+        11,
+        10,
+        3,
+        1100,
+        [11],
+    )
+    assert "quote" not in items[1]
