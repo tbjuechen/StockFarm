@@ -42,6 +42,7 @@ def sync(root, start, end, full, qps, workers, run_id):
         }
 
         def report(message):
+            metrics["requests"] = client.requests
             progress(1, message, transfer=metrics)
 
         report(f"待处理 {len(jobs)} 个年度报表批次")

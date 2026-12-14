@@ -21,6 +21,7 @@ class Client:
         self.interval = 1 / qps
         self.lock = threading.Lock()
         self.ready = 0.0
+        self.requests = 0
 
     def fetch(self, table: str, year: int, page: int):
         params = {
@@ -39,6 +40,7 @@ class Client:
             with self.lock:
                 time.sleep(max(0, self.ready - time.monotonic()))
                 self.ready = time.monotonic() + self.interval
+                self.requests += 1
             try:
                 response = self.http.get(URL, params=params)
                 if response.status_code == 429:

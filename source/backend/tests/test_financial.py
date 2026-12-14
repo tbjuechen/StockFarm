@@ -41,6 +41,7 @@ def test_paging_and_empty():
         assert client.fetch("GINCOME", 2020, 1)["count"] == 0
         with pytest.raises(ValueError):
             client.fetch("GINCOME", 2020, 2)
+        assert client.requests == 2
     for bad in (
         page(ROW, ROW),
         page(dict(ROW, REPORT_DATE="2021-09-30")),
