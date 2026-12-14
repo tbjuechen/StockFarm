@@ -120,6 +120,10 @@ def test_platform_backfill(tmp_path, monkeypatch):
             state = client.get("/api/processes/history").json()
             assert state["financial_busy"] and not state["pipeline_busy"]
             assert not state["busy_sources"]
+            # The second batch can download while the first waits for SQLite.
+            run = wait_state(client, f"读取 2020 · {TABLES[1]}")
+            assert run["writer_pid"] and run["writer_pid"] != run["pid"]
+            assert run["transfers"]["1"]["rows"] == 0
             cancel = f"/api/processes/{task.json()['id']}/cancel"
             assert client.post(cancel).status_code == 202
             wait_state(client, "cancelled")
@@ -127,20 +131,30 @@ def test_platform_backfill(tmp_path, monkeypatch):
         assert client.get("/api/financial/status").json()["batches"] == 0
         ready = client.get("/api/processes/history").json()["ready"]
         assert ready == {"financial": True, "daily": True}
+        # A malformed second batch must not undo the first commit.
+        second = page_file(cache, TABLES[1], 2020, 1)
+        original = second.read_bytes()
+        second.write_bytes(zlib.compress(json.dumps(dict(page(), count=1)).encode()))
+        assert client.post(url, json=params).status_code == 202
+        wait_state(client, "failed")
+        assert client.get("/api/financial/status").json()["batches"] == 1
+        second.write_bytes(original)
         task = client.post(url, json=params)
         assert task.status_code == 202
         assert client.post(url, json=params).status_code == 409
         assert client.post("/api/metadata/refresh").status_code == 409
         run = wait_state(client, "succeeded")
         assert run["id"] == task.json()["id"]
-        assert run["transfers"]["1"]["rows"] == len(TABLES)
+        assert run["transfers"]["1"]["rows"] == len(TABLES) - 1
         assert client.get("/api/financial/status").json()["batches"] == len(TABLES)
         body = client.get("/api/financial/reports/600000.sh?period=20200930").json()
         assert body["periods"] == [20200930]
         assert set(body["records"]) == {"balance", "income", "cashflow", "indicators"}
         assert body["records"]["income"]["dataset"] == "BINCOME"
         assert client.post(url, json=params).status_code == 202
-        assert wait_state(client, "succeeded")["transfers"]["1"]["total"] == 0
+        skipped = wait_state(client, "succeeded")
+        assert skipped["transfers"]["1"]["total"] == 0
+        assert skipped["writer_pid"] is None
 
 
 def test_missing_metadata_blocks_backfills(tmp_path, monkeypatch):

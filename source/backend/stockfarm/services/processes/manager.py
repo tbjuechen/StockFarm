@@ -257,7 +257,9 @@ async def _read(process, run, writes):
         event = json.loads(text.removeprefix("SF_EVENT "))
         if run.stop.is_set():
             continue
-        if event["kind"] == "write":
+        if event["kind"] == "financial_writer":
+            run.writer_pid = event["pid"]
+        elif event["kind"] == "write":
             await writes.relay(run, process, event["size"])
         elif event["kind"] in ("commit", "day_commit"):
             if run.state != "running":
