@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, onMounted, onUnmounted } from "vue";
 import { request } from "../api/processes";
 import { amount } from "../api/stocks";
 const columns = {
-  price: "收盘价",
+  price: "最新价",
   pct: "涨跌幅",
   change: "涨跌额",
   amount: "成交额",
@@ -20,6 +20,7 @@ type Key = keyof typeof columns;
 type Stock = {
   name: string;
   symbol: string;
+  time?: string;
   quote?: Record<Key, number | null> & { line: number[] };
 };
 const sort = ref<Key>(),
@@ -76,7 +77,74 @@ const groups = ref<Group[]>([]),
   busy = ref(false),
   error = ref(""),
   creating = ref(false);
-const current = computed(() => groups.value.find((g) => g.id === id.value));
+type Sample = {
+  time: string;
+  bar: {
+    trade_date: number;
+    close: number;
+    open: number;
+    high: number;
+    low: number;
+    prev_close: number;
+    volume: number;
+    turnover: number;
+    turnover_rate: number | null;
+  };
+};
+const samples = ref<Record<string, Sample>>({});
+const base = computed(() => groups.value.find((g) => g.id === id.value));
+const failed = ref(false);
+let timer: number,
+  version = 0;
+async function poll() {
+  const group = base.value;
+  if (date.value || !group?.items?.length || document.hidden) return;
+  const token = ++version;
+  try {
+    const data = await request<Record<string, Sample>>(
+      "watchlists/quotes",
+      "POST",
+      group.items.map((s) => s.symbol),
+    );
+    if (token !== version) return;
+    samples.value = data;
+    failed.value = false;
+  } catch {
+    if (token === version) failed.value = true;
+  }
+}
+const current = computed(() => {
+  const g = base.value;
+  if (!g || date.value) return g;
+  return {
+    ...g,
+    items: g.items?.map((s) => {
+      const sample = samples.value[s.symbol];
+      if (!sample || sample.bar.trade_date < (g.trade_date ?? 0)) return s;
+      const b = sample.bar,
+        change = b.close - b.prev_close;
+      return {
+        ...s,
+        time: dayLabel(b.trade_date) + " " + sample.time,
+        quote: {
+          price: b.close,
+          change,
+          pct: (change * 100) / b.prev_close,
+          amount: b.turnover,
+          rate: b.turnover_rate == null ? null : b.turnover_rate * 100,
+          volume: b.volume,
+          amplitude: ((b.high - b.low) * 100) / b.prev_close,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          pe: s.quote?.pe ?? null,
+          pb: s.quote?.pb ?? null,
+          line: s.quote?.line ?? [],
+        },
+      };
+    }),
+  };
+});
 const visible = computed(
   () =>
     current.value?.items?.filter((s) =>
@@ -132,6 +200,10 @@ async function load(key = id.value, day = date.value) {
   );
   id.value = key;
   date.value = day;
+  version++;
+  samples.value = {};
+  failed.value = false;
+  void poll();
   results.value = undefined;
   filter.value = "";
   query.value = "";
@@ -168,7 +240,16 @@ function refresh() {
     await load();
   });
 }
-onMounted(() => run(() => load()));
+onMounted(() => {
+  void run(() => load());
+  timer = window.setInterval(poll, 10000);
+  document.addEventListener("visibilitychange", poll);
+});
+onUnmounted(() => {
+  version++;
+  clearInterval(timer);
+  document.removeEventListener("visibilitychange", poll);
+});
 </script>
 <template>
   <main class="wrap">
@@ -234,8 +315,12 @@ onMounted(() => run(() => load()));
           {{ current.code ? "中证指数 · " + current.code : "个人股票池" }} ·
           成分快照 {{ current.day ? dayLabel(current.day) : "暂无"
           }}<span v-if="current.trade_date"
-            >本地收盘 {{ dayLabel(current.trade_date) }}</span
+            >日 K {{ dayLabel(current.trade_date) }}</span
           >
+        </p>
+        <p v-if="current.count && !date">
+          {{ failed ? "分时读取失败，稍后重试" : "本地分时 · 每 10 秒刷新" }} ·
+          无分时用日 K · 估值与走势取日 K
         </p>
         <div class="breadth" v-if="current.count">
           <div>
@@ -318,7 +403,8 @@ onMounted(() => run(() => load()));
                     "
                   >
                     <button @click="order(k)">
-                      {{ label }} {{ sort === k ? (desc ? "↓" : "↑") : "↕" }}
+                      {{ date && k === "price" ? "收盘价" : label }}
+                      {{ sort === k ? (desc ? "↓" : "↑") : "↕" }}
                     </button>
                   </th>
                 </template>
@@ -329,7 +415,8 @@ onMounted(() => run(() => load()));
               <tr v-for="s in sorted" :key="s.symbol">
                 <td>
                   <a :href="'#/stock/' + s.symbol"
-                    >{{ s.name }}<small>{{ s.symbol }}</small></a
+                    >{{ s.name }}<small>{{ s.symbol }}</small
+                    ><small v-if="s.time">{{ s.time }}</small></a
                   >
                 </td>
                 <template v-for="(_, k) in columns" :key="k">
