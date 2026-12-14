@@ -1,13 +1,69 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from "vue";
 import { request } from "../api/processes";
-type Stock = { name: string; symbol: string };
+import { amount } from "../api/stocks";
+const columns = {
+  price: "收盘价",
+  pct: "涨跌幅",
+  change: "涨跌额",
+  amount: "成交额",
+  rate: "换手率",
+  volume: "成交量（股）",
+  amplitude: "振幅",
+  open: "开盘",
+  high: "最高",
+  low: "最低",
+  pe: "PE (TTM)",
+  pb: "PB",
+};
+type Key = keyof typeof columns;
+type Stock = {
+  name: string;
+  symbol: string;
+  quote?: Record<Key, number | null> & { line: number[] };
+};
+const sort = ref<Key>(),
+  desc = ref(true);
+function order(k: Key) {
+  if (sort.value === k && !desc.value) {
+    sort.value = undefined;
+    return;
+  }
+  desc.value = sort.value !== k || !desc.value;
+  sort.value = k;
+}
+function tone(v?: number | null) {
+  return !v ? "" : v > 0 ? "up" : "down";
+}
+function value(k: Key, v?: number | null) {
+  if (v == null) return "—";
+  if (k === "amount" || k === "volume") return amount(v);
+  return (
+    ((k === "pct" || k === "change") && v > 0 ? "+" : "") +
+    v.toFixed(2) +
+    (["pct", "rate", "amplitude"].includes(k) ? "%" : "")
+  );
+}
+function points(line: number[]) {
+  const low = Math.min(...line),
+    range = Math.max(...line) - low;
+  return line
+    .map((v, i) =>
+      [
+        (i * 86) / (line.length - 1),
+        range ? 25 - ((v - low) * 22) / range : 14,
+      ].join(","),
+    )
+    .join(" ");
+}
+
 type Group = {
   id: number;
   name: string;
   code: string | null;
   day: number | null;
   count: number;
+  trade_date?: number;
   items?: Stock[];
 };
 const groups = ref<Group[]>([]),
@@ -29,6 +85,35 @@ const visible = computed(
         .includes(filter.value.trim().toUpperCase()),
     ) ?? [],
 );
+const sorted = computed(() => {
+  const k = sort.value;
+  if (!k) return visible.value;
+  return [...visible.value].sort((a, b) => {
+    const x = a.quote?.[k],
+      y = b.quote?.[k];
+    return x == null
+      ? Number(y != null)
+      : y == null
+        ? -1
+        : (x - y) * (desc.value ? -1 : 1);
+  });
+});
+const stats = computed(() => {
+  const all = current.value?.items ?? [];
+  const pct = all.flatMap((s) => (s.quote?.pct == null ? [] : [s.quote.pct]));
+  const up = pct.filter((x) => x > 0).length,
+    down = pct.filter((x) => x < 0).length;
+  return {
+    up,
+    down,
+    flat: pct.length - up - down,
+    missing: all.length - pct.length,
+    avg: pct.length ? pct.reduce((a, b) => a + b, 0) / pct.length : null,
+  };
+});
+function dayLabel(n: number) {
+  return String(n).replace(/(....)(..)(..)/, "$1-$2-$3");
+}
 async function run(action: () => Promise<void>) {
   if (busy.value) return;
   busy.value = true;
@@ -123,31 +208,54 @@ onMounted(() => run(() => load()));
         <header>
           <h2>{{ current.name }}</h2>
           <span>{{ current.count }} 只</span>
-          <input
-            type="date"
-            aria-label="查询截至日期"
+          <label
+            >查询截至
+            <input
+              type="date"
+              aria-label="查询截至日期"
+              :disabled="busy"
+              :value="date"
+              @change="
+                run(() => load(id, ($event.target as HTMLInputElement).value))
+              "
+            /> </label
+          ><button
+            v-if="date"
             :disabled="busy"
-            :value="date"
-            @change="
-              run(() => load(id, ($event.target as HTMLInputElement).value))
-            "
-          />
-          <button v-if="date" :disabled="busy" @click="run(() => load(id, ''))">
+            @click="run(() => load(id, ''))"
+          >
             返回最新
           </button>
           <button v-else-if="current.code" :disabled="busy" @click="refresh">
             更新成分
           </button>
         </header>
-        <p>
+        <p class="source">
           {{ current.code ? "中证指数 · " + current.code : "个人股票池" }} ·
-          {{
-            current.day
-              ? "快照 " +
-                String(current.day).replace(/(....)(..)(..)/, "$1-$2-$3")
-              : "暂无快照"
-          }}
+          成分快照 {{ current.day ? dayLabel(current.day) : "暂无"
+          }}<span v-if="current.trade_date"
+            >本地收盘 {{ dayLabel(current.trade_date) }}</span
+          >
         </p>
+        <div class="breadth" v-if="current.count">
+          <div>
+            <span>组内平均涨跌</span
+            ><b :class="tone(stats.avg)">{{ value("pct", stats.avg) }}</b>
+          </div>
+          <div class="distribution">
+            <div>
+              <b class="up">涨 {{ stats.up }}</b
+              ><span>平 {{ stats.flat }}</span
+              ><b class="down">跌 {{ stats.down }}</b
+              ><span v-if="stats.missing">缺数据 {{ stats.missing }}</span>
+            </div>
+            <div class="track">
+              <i :style="{ flex: stats.up }"></i
+              ><i :style="{ flex: stats.flat + stats.missing }"></i
+              ><i :style="{ flex: stats.down }"></i>
+            </div>
+          </div>
+        </div>
         <form v-if="!date && !current.code" @submit.prevent="search">
           <input
             type="search"
@@ -192,19 +300,79 @@ onMounted(() => run(() => load()));
                   : "分组为空，搜索股票后即可加入"
           }}
         </p>
-        <div class="list">
-          <div class="row" v-for="s in visible" :key="s.symbol">
-            <a :href="'#/stock/' + s.symbol"
-              >{{ s.name }} <small>{{ s.symbol }}</small></a
-            ><a :href="'#/reports/' + s.symbol">财报 ↗</a
-            ><button
-              v-if="!current.code && !date"
-              :disabled="busy"
-              @click="edit(s, false)"
-            >
-              移除
-            </button>
-          </div>
+        <div v-if="visible.length" class="list" :key="current.id">
+          <table>
+            <thead>
+              <tr>
+                <th>股票 / 代码</th>
+                <template v-for="(label, k) in columns" :key="k">
+                  <th
+                    v-if="k === 'amount'"
+                    title="最近 20 个有交易数据的交易日，未复权"
+                  >
+                    20 日走势
+                  </th>
+                  <th
+                    :aria-sort="
+                      sort === k ? (desc ? 'descending' : 'ascending') : 'none'
+                    "
+                  >
+                    <button @click="order(k)">
+                      {{ label }} {{ sort === k ? (desc ? "↓" : "↑") : "↕" }}
+                    </button>
+                  </th>
+                </template>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="s in sorted" :key="s.symbol">
+                <td>
+                  <a :href="'#/stock/' + s.symbol"
+                    >{{ s.name }}<small>{{ s.symbol }}</small></a
+                  >
+                </td>
+                <template v-for="(_, k) in columns" :key="k">
+                  <td v-if="k === 'amount'">
+                    <svg
+                      v-if="s.quote && s.quote.line.length > 1"
+                      width="86"
+                      height="28"
+                      :class="tone(s.quote.line.at(-1)! - s.quote.line[0])"
+                      aria-label="未复权收盘价走势"
+                    >
+                      <polyline
+                        :points="points(s.quote.line)"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.6"
+                        stroke-linejoin="round"
+                      /></svg
+                    ><template v-else>—</template>
+                  </td>
+                  <td
+                    :class="
+                      ['price', 'change', 'pct'].includes(k)
+                        ? tone(s.quote?.pct)
+                        : ''
+                    "
+                  >
+                    {{ value(k, s.quote?.[k]) }}
+                  </td>
+                </template>
+                <td>
+                  <a :href="'#/reports/' + s.symbol">财报 ↗</a>
+                  <button
+                    v-if="!current.code && !date"
+                    :disabled="busy"
+                    @click="edit(s, false)"
+                  >
+                    移除
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </section>
     </div>
@@ -280,7 +448,7 @@ button:not(:disabled):hover {
   background: #e2f3ed;
   color: #075740;
 }
-header input {
+header label {
   margin-left: auto;
 }
 form {
@@ -337,7 +505,7 @@ small {
   .groups h3 {
     display: none;
   }
-  header input {
+  header label {
     margin-left: 0;
   }
   section {
@@ -346,6 +514,158 @@ small {
   small {
     display: block;
     margin: 0;
+  }
+}
+
+main.wrap {
+  width: 95%;
+  max-width: 1660px;
+}
+.workspace {
+  grid-template-columns: 175px minmax(0, 1fr);
+}
+header label {
+  color: #607480;
+  font-size: 12px;
+}
+.source,
+.distribution > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.breadth {
+  display: flex;
+  align-items: center;
+  background: #f6f9f9;
+  padding: 12px 18px;
+  gap: 7%;
+  border-radius: 8px;
+}
+.breadth > div:first-child b {
+  display: block;
+  font-size: 21px;
+}
+.distribution {
+  flex: 1;
+  font-size: 13px;
+}
+.track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 4px;
+  margin-top: 8px;
+  gap: 0 !important;
+}
+i {
+  background: #c6d1d7;
+}
+i:first-child {
+  background: #df5b52;
+}
+i:last-child {
+  background: #33a082;
+}
+.up {
+  color: #cc4138;
+}
+.down {
+  color: #098260;
+}
+.list {
+  border: 1px solid #edf1f2;
+  border-radius: 8px;
+}
+table {
+  width: 100%;
+  table-layout: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+th,
+td {
+  padding: 8px 12px;
+  text-align: right;
+  white-space: nowrap;
+  border: 0;
+  border-bottom: 1px solid #edf1f2;
+  background: white;
+}
+th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #f6f9fa;
+  color: #607480;
+  font-size: 12px;
+}
+th:first-child,
+td:first-child {
+  text-align: left;
+  position: sticky;
+  left: 0;
+  box-shadow: 2px 0 6px #16363a0b;
+  min-width: 115px;
+}
+td:first-child {
+  z-index: 1;
+}
+th:first-child {
+  z-index: 3;
+}
+td:first-child a {
+  color: #18363c;
+  font-weight: 600;
+}
+td small {
+  display: block;
+  margin: 0;
+  font-weight: 400;
+}
+td:nth-child(2),
+td:nth-child(3) {
+  font-weight: 650;
+  font-size: 14px;
+}
+th button:not(.primary) {
+  color: inherit;
+  font: inherit;
+  background: none;
+  border: none;
+  padding: 4px 0;
+}
+th:not([aria-sort="none"]) button {
+  color: #08775f;
+}
+tr:hover td {
+  background: #f2faf7;
+}
+svg {
+  display: block;
+}
+@media (max-width: 800px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  header label {
+    margin: 0;
+  }
+  .breadth {
+    padding: 9px;
+    gap: 12px;
+  }
+  th,
+  td {
+    padding: 8px;
+  }
+  td:first-child,
+  th:first-child {
+    min-width: 95px;
+  }
+  .groups button {
+    width: auto;
   }
 }
 </style>
