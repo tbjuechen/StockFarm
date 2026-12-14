@@ -138,7 +138,6 @@ async function submit() {
             >总请求速率（QPS）<input
               type="number"
               min="0.2"
-              max="5"
               step="0.1"
               v-model.number="form.qps"
               required
@@ -147,7 +146,6 @@ async function submit() {
             >下载线程<input
               type="number"
               min="1"
-              max="5"
               v-model.number="form.workers"
               required
           /></label>

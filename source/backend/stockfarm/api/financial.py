@@ -15,8 +15,8 @@ class Backfill(BaseModel, extra="forbid"):
     start: int = Field(default=1990, ge=1990)
     end: int = Field(ge=1990)
     full: bool = False
-    qps: float = Field(default=2, ge=0.2, le=5)
-    workers: int = Field(default=3, ge=1, le=5)
+    qps: float = Field(default=2, ge=0.2, allow_inf_nan=False)
+    workers: int = Field(default=3, ge=1)
 
 
 @router.post("/backfill", status_code=202)

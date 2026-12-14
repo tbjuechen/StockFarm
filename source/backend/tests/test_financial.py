@@ -110,10 +110,11 @@ def test_platform_backfill(tmp_path, monkeypatch):
     with TestClient(app) as client:
         assert client.get("/api/financial/reports/600000.SH").json()["periods"] == []
         assert client.post(url, json=dict(params, qps=0)).status_code == 422
+        assert client.post(url, json=dict(params, workers=0)).status_code == 422
         assert client.post(url, json=dict(params, end=1990)).status_code == 422
         with connection(tmp_path / "financial.db") as db:
             db.execute("BEGIN IMMEDIATE")
-            task = client.post(url, json=params)
+            task = client.post(url, json=dict(params, qps=20, workers=10))
             assert task.status_code == 202
             state = client.get("/api/processes/history").json()
             assert state["financial_busy"] and not state["pipeline_busy"]
