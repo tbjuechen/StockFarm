@@ -40,6 +40,9 @@ const intraday = ref<IntradayStatus>();
 const intradayBusy = ref(false);
 const intradayError = ref("");
 const market = computed(() => intraday.value?.market);
+const ready = ref({ financial: false, daily: false });
+const pipelineBusy = ref(false),
+  marketBusy = ref(false);
 const financialBusy = ref(false);
 const busySources = ref<string[]>([]);
 const sample = ref<PerformanceSample | null>();
@@ -104,6 +107,9 @@ async function refresh() {
     const result = await request<{
       total: number;
       active: number;
+      ready: { financial: boolean; daily: boolean };
+      pipeline_busy: boolean;
+      market_busy: boolean;
       financial_busy?: boolean;
       busy_sources?: string[];
       items: Run[];
@@ -118,6 +124,9 @@ async function refresh() {
     if (!intradayBusy.value) intraday.value = result.resident?.market;
     total.value = result.total;
     active.value = result.active;
+    ready.value = result.ready ?? { financial: false, daily: false };
+    pipelineBusy.value = result.pipeline_busy;
+    marketBusy.value = result.market_busy;
     financialBusy.value = !!result.financial_busy;
     busySources.value = result.busy_sources ?? [];
     if (!data.length && offset.value) {
@@ -127,6 +136,14 @@ async function refresh() {
     runs.value = data;
     clock.value = Date.now();
     online.value = true;
+    const hash = location.hash;
+    if (hash === "#/daily" || hash === "#/financial") {
+      shortcut.value = hash === "#/daily" ? "daily" : "financial";
+      if (ready.value[shortcut.value] && !shortcutHint.value && !modal.value)
+        modal.value = shortcut.value;
+      history.replaceState(null, "", "#/processes");
+    }
+    if (!shortcutHint.value) shortcut.value = undefined;
     for (const id of expanded.value) {
       if (!data.some((r) => r.id === id)) expanded.value.delete(id);
     }
@@ -180,11 +197,16 @@ async function submitTask(path: string, message: string) {
     await refresh();
   }
 }
+const shortcut = ref<"daily" | "financial">();
+const dailyBlocked = computed(() => busySources.value.length >= 3);
+const shortcutHint = computed(() => {
+  if (shortcut.value === "daily" && dailyBlocked.value)
+    return "日 K 回补暂不可用，当前任务占用了所有日 K 数据源。";
+  if (shortcut.value === "financial" && financialBusy.value)
+    return "财务回补暂不可用，请等待冲突任务结束。";
+  return "";
+});
 onMounted(() => {
-  if (["#/daily", "#/financial"].includes(location.hash)) {
-    modal.value = location.hash === "#/daily" ? "daily" : "financial";
-    history.replaceState(null, "", "#/processes");
-  }
   refresh();
 });
 onUnmounted(() => {
@@ -207,21 +229,23 @@ onUnmounted(() => {
       <div class="actions">
         <button
           class="primary"
-          :disabled="!online || busy || active > 0"
+          :disabled="!online || busy || pipelineBusy"
           @click="pipeline('bootstrap')"
         >
           一键初始化
         </button>
         <button
           class="primary backfill"
-          :disabled="!online || busy || active > 0"
+          :disabled="!online || busy || pipelineBusy || !ready.daily"
           @click="pipeline('update')"
         >
           每日增量
         </button>
         <button
           class="primary backfill"
-          :disabled="!online || busy || busySources.length === 3"
+          :disabled="
+            !online || busy || !ready.daily || dailyBlocked
+          "
           @click="modal = 'daily'"
         >
           ↓　日 K 回补
@@ -229,28 +253,39 @@ onUnmounted(() => {
         <button
           class="primary backfill"
           aria-haspopup="dialog"
-          :disabled="!online || busy || financialBusy"
+          :disabled="!online || busy || !ready.financial || financialBusy"
           @click="modal = 'financial'"
         >
-          财务回补
+          ↓　财务回补
         </button>
         <button
           class="primary backfill"
           aria-haspopup="dialog"
-          :disabled="!online || busy || active > 0"
+          :disabled="!online || busy || marketBusy"
           @click="modal = 'offline'"
         >
           离线导入
         </button>
         <button
           class="primary"
-          :disabled="!online || busy || active > 0"
+          :disabled="!online || busy || marketBusy"
           @click="modal = 'metadata'"
         >
           ↻　同步元数据
         </button>
       </div>
     </div>
+    <p
+      v-if="online && !marketBusy && (!ready.daily || !ready.financial)"
+      class="muted"
+    >
+      {{
+        ready.financial
+          ? "请先同步交易日历和证券映射，再回补日 K。"
+          : "请先同步证券资料，再回补财务数据。日 K 还需要交易日历。"
+      }}
+    </p>
+    <p v-if="online && shortcutHint" role="status">{{ shortcutHint }}</p>
     <section class="resident" aria-labelledby="market-heading">
       <div class="resident-header">
         <div>
