@@ -7,10 +7,12 @@ import asyncio
 import json
 import logging
 import pickle
+import sqlite3
 import sys
 
 from stockfarm.services.realtime.collector import MarketCollector
 from stockfarm.storage.backends.sqlite import data_directory
+from stockfarm.storage.repositories.watchlists import priority_symbols
 
 REPORT_EVERY = 1.0
 
@@ -25,6 +27,9 @@ async def _commands(collector: MarketCollector, stop: asyncio.Event, report, rec
             receipts.put_nowait(json.loads(line))
             continue
         command = line.split()
+        if command[:1] == ["foreground"] and collector.priority:
+            collector.foreground = set(command[1:])
+            collector.refresh_priority()
         if command[:1] == ["manual"] and len(command) == 2:
             collector.set_manual(command[1] == "1")
             report.set()
@@ -44,7 +49,9 @@ async def amain():
             raise RuntimeError(reply["error"])
 
     collector = MarketCollector(
-        data_directory() / "metadata.db", submit_minutes=submit_minutes
+        data_directory() / "metadata.db",
+        submit_minutes=submit_minutes,
+        priority="--priority" in sys.argv,
     )
     stop = asyncio.Event()
     report = asyncio.Event()
@@ -53,6 +60,15 @@ async def amain():
     try:
         while not stop.is_set():
             await collector.update_session()
+            if collector.priority:
+                try:
+                    collector.watched, collector.indices = await asyncio.to_thread(
+                        priority_symbols, data_directory()
+                    )
+                    collector.refresh_priority()
+                except (OSError, sqlite3.Error):
+                    logging.getLogger(__name__).exception("Cannot update watchlist")
+                    collector.market.error = "自选分组读取失败"
             message = collector.summary()
             sys.stdout.write(json.dumps(message, separators=(",", ":")) + "\n")
             sys.stdout.flush()

@@ -759,3 +759,61 @@ main()
             await writes.close()
 
     asyncio.run(check())
+
+
+def test_priority_process_tracks_foreground_and_groups(tmp_path, monkeypatch):
+    import sqlite3
+    from types import SimpleNamespace
+
+    from stockfarm.services.realtime.process import MarketProcess
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories.watchlists import priority_symbols, save
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    initialize_databases(tmp_path)
+    with sqlite3.connect(tmp_path / "user.db") as db:
+        save(db, 0, 20200101, {"600000.SH": "A"})
+        save(db, -1, 20200101, {"600001.SH": "B"})
+    watched, indices = priority_symbols(tmp_path)
+    assert watched == {"600000.SH"}
+    assert len(indices) == 8 and "000300.SH" in indices
+
+    async def check():
+        feed = SimpleNamespace(
+            active={
+                s: SimpleNamespace(expires=monotonic() + 30)
+                for s in ("600000.SH", "600002.SH")
+            }
+        )
+        script = """
+from stockfarm.services.realtime.session import MarketHours
+from stockfarm.workers.realtime.market import main
+async def closed(self):
+    return False
+MarketHours.is_open = closed
+main()
+"""
+        import sys
+
+        handle = MarketProcess((sys.executable, "-c", script, "--priority"), feed=feed)
+        await handle.start()
+        try:
+            async with asyncio.timeout(8):
+                while not handle.status or handle.status["market"]["size"] != 10:
+                    await asyncio.sleep(0.05)
+                assert handle.status["sources"]["foreground"] == 2
+                assert handle.status["market"]["qps"] == 1
+                feed.active["600002.SH"].expires = monotonic() - 1
+                with sqlite3.connect(tmp_path / "user.db") as db:
+                    save(db, 0, 20200101, {})
+                while handle.status["sources"] != {
+                    "watchlist": 0,
+                    "indices": 8,
+                    "foreground": 1,
+                }:
+                    await asyncio.sleep(0.05)
+                assert handle.status["market"]["size"] == 9
+        finally:
+            await handle.close()
+
+    asyncio.run(check())

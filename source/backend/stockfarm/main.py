@@ -39,14 +39,19 @@ async def lifespan(app: FastAPI):
         snapshot_path=data_directory() / "snapshots.db",
     )
     app.state.market = MarketProcess(writes=app.state.processes.writes)
+    app.state.priority = MarketProcess(
+        writes=app.state.processes.writes, feed=app.state.feed
+    )
     await app.state.processes.writes.start()
     if os.getenv("STOCKFARM_MARKET_AUTO", "1") != "0":
         await app.state.market.start()
+        await app.state.priority.start()
     worker = create_task(app.state.metadata.run())
     try:
         yield
     finally:
         worker.cancel()
+        await app.state.priority.close()
         await app.state.market.close()
         await app.state.feed.close()
         with suppress(CancelledError):

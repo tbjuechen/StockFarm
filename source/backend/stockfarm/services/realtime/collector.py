@@ -28,6 +28,7 @@ class MarketCollector(NodePolicy):
         metadata_path: Path | None = None,
         *,
         submit_minutes=None,
+        priority=False,
         batch_endpoints=BATCH_ENDPOINTS,
         batch_size=BATCH_SIZE,
         clock_interval=1.0,
@@ -38,6 +39,10 @@ class MarketCollector(NodePolicy):
         rate_limit_cooldown=30.0,
         max_node_cooldown=300.0,
     ):
+        self.priority = priority
+        self.foreground = set()
+        self.watched = set()
+        self.indices = set()
         self.submit_minutes = submit_minutes
         self.metadata_path = metadata_path
         self.market_hours = market_hours or (
@@ -84,6 +89,12 @@ class MarketCollector(NodePolicy):
     def start(self):
         self.task = asyncio.create_task(self._loop())
 
+    def refresh_priority(self):
+        symbols = self.foreground | self.indices | self.watched
+        self.market.reload(sorted(symbols))
+        if symbols and not self.paused and not self.market.last_size:
+            self.wake.set()
+
     async def _loop(self):
         reload_at = 0.0
         while True:
@@ -92,7 +103,11 @@ class MarketCollector(NodePolicy):
             try:
                 await self.update_session()
                 if not self.paused:
-                    if self.metadata_path is not None and monotonic() >= reload_at:
+                    if (
+                        not self.priority
+                        and self.metadata_path is not None
+                        and monotonic() >= reload_at
+                    ):
                         symbols = await asyncio.to_thread(
                             market_symbols, self.metadata_path
                         )
@@ -153,6 +168,13 @@ class MarketCollector(NodePolicy):
 
     def summary(self):
         return {
+            "sources": {
+                "foreground": len(self.foreground),
+                "watchlist": len(self.watched),
+                "indices": len(self.indices),
+            }
+            if self.priority
+            else None,
             "closed": self.closed,
             "manual": self.manual,
             "paused": self.paused,

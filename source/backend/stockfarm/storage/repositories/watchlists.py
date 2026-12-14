@@ -145,3 +145,18 @@ def quotes(root, items, cutoff):
                 "line": [p[0] / 10000 for p in reversed(line)],
             }
     return day
+
+
+def priority_symbols(root):
+    """Read current custom groups only, without materializing index constituents."""
+    symbols = set()
+    indices = {"000001.SH", "399001.SZ", "399006.SZ", "000688.SH"}
+    day = today()
+    with connection(root / "user.db") as db:
+        db.execute("BEGIN")
+        for gid, code in db.execute("SELECT id,index_code FROM watchlist_groups"):
+            if code:
+                indices.add(f"{code}.SH")
+            else:
+                symbols.update(latest(db, gid, day)[1])
+    return symbols, indices

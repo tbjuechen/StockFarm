@@ -46,6 +46,7 @@ async def history(
             "writer": manager.writes.status(),
             "intraday": feed.summary(),
             "market": request.app.state.market.summary(),
+            "priority": request.app.state.priority.summary(),
         }
     return page
 

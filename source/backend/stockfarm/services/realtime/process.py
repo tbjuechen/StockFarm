@@ -16,13 +16,15 @@ RESTART_DELAY = 2.0
 class MarketProcess:
     """Supervise the collector: restart on exit, relay commands, cache its status."""
 
-    def __init__(self, command=None, *, writes=None):
+    def __init__(self, command=None, *, writes=None, feed=None):
+        self.feed = feed
         self.writes = writes
         self.command = command or (
             sys.executable,
             "-u",
             "-m",
             "stockfarm.workers.realtime.market",
+            *(("--priority",) if feed is not None else ()),
         )
         self.process = None
         self.status = None
@@ -45,6 +47,7 @@ class MarketProcess:
                 await asyncio.sleep(RESTART_DELAY)
                 continue
             process = self.process
+            sent = ()
             if self.manual:
                 self._send("manual 1")
             try:
@@ -61,6 +64,17 @@ class MarketProcess:
                     except ValueError:
                         continue
                     self.reported_at = monotonic()
+                    if self.feed is not None:
+                        active = tuple(
+                            sorted(
+                                s
+                                for s, sub in self.feed.active.items()
+                                if sub.expires > self.reported_at
+                            )
+                        )
+                        if active != sent:
+                            self._send("foreground " + " ".join(active))
+                            sent = active
             finally:
                 if process.returncode is None:
                     process.kill()
