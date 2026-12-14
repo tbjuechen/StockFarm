@@ -2,6 +2,7 @@
 import FinancialBackfill from "../components/FinancialBackfill.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import PerformanceStrip from "../components/PerformanceStrip.vue";
+import FinancialMeter from "../components/FinancialMeter.vue";
 import FinancialProgress from "../components/FinancialProgress.vue";
 import DailyProgress from "../components/DailyProgress.vue";
 import DailyBackfill from "../components/DailyBackfill.vue";
@@ -244,9 +245,7 @@ onUnmounted(() => {
         </button>
         <button
           class="primary backfill"
-          :disabled="
-            !online || busy || !ready.daily || dailyBlocked
-          "
+          :disabled="!online || busy || !ready.daily || dailyBlocked"
           @click="modal = 'daily'"
         >
           ↓　日 K 回补
@@ -445,59 +444,60 @@ onUnmounted(() => {
                 }}</span>
               </td>
               <td>
-                <div class="meter">
-                  {{
-                    r.options?.source === "offline" && r.state !== "succeeded"
-                      ? (r.stages[r.step - 1] ?? "等待启动")
-                      : (r.stages[r.step] ?? "完成")
-                  }}
-                  <span v-if="r.transfers[r.step]?.unit === 'bytes'">
-                    {{ (r.transfers[r.step].rows / 1048576).toFixed(1) }}
-                    <template v-if="r.transfers[r.step].total">
-                      /
-                      {{
-                        ((r.transfers[r.step].total ?? 0) / 1048576).toFixed(1)
-                      }}</template
-                    >
-                    MiB</span
-                  >
-                  <span
-                    v-else-if="
-                      r.options?.source === 'f10' && r.transfers[r.step]
-                    "
-                  >
-                    {{ r.transfers[r.step].rows }} /
-                    {{ r.transfers[r.step].total }} 批
-                  </span>
-                  <span v-else-if="r.options?.start && r.transfers[r.step]"
-                    >{{ r.transfers[r.step].pages }} /
-                    {{ r.transfers[r.step].total }}
-                    {{
-                      r.transfers[r.step].unit === "stock"
-                        ? "只"
-                        : r.options.strategy === "stock" && r.step === 1
-                          ? "批"
-                          : "天"
-                    }}</span
-                  ><span v-else-if="r.transfers[r.step]"
-                    >{{ count(r.transfers[r.step].rows) }} 条 ·
-                    {{ r.transfers[r.step].pages }} 页</span
-                  >
-                  <span v-else>{{ r.step }} / {{ r.stages.length }}</span>
-                </div>
-                <progress
-                  v-if="r.transfers[r.step]?.total"
-                  :value="
-                    r.options?.start && r.options.source !== 'f10'
-                      ? r.transfers[r.step].pages
-                      : r.transfers[r.step].rows
-                  "
-                  :max="r.transfers[r.step].total ?? 1"
+                <FinancialMeter
+                  v-if="r.options?.source === 'f10'"
+                  :run="r"
+                  :clock="clock"
                 />
-                <div v-else-if="r.transfers[r.step]" class="muted">
-                  {{ r.transfers[r.step].cursor ?? "等待首批数据" }}
-                </div>
-                <progress v-else :value="r.step" :max="r.stages.length" />
+                <template v-else>
+                  <div class="meter">
+                    {{
+                      r.options?.source === "offline" && r.state !== "succeeded"
+                        ? (r.stages[r.step - 1] ?? "等待启动")
+                        : (r.stages[r.step] ?? "完成")
+                    }}
+                    <span v-if="r.transfers[r.step]?.unit === 'bytes'">
+                      {{ (r.transfers[r.step].rows / 1048576).toFixed(1) }}
+                      <template v-if="r.transfers[r.step].total">
+                        /
+                        {{
+                          ((r.transfers[r.step].total ?? 0) / 1048576).toFixed(
+                            1,
+                          )
+                        }}</template
+                      >
+                      MiB</span
+                    >
+                    <span v-else-if="r.options?.start && r.transfers[r.step]"
+                      >{{ r.transfers[r.step].pages }} /
+                      {{ r.transfers[r.step].total }}
+                      {{
+                        r.transfers[r.step].unit === "stock"
+                          ? "只"
+                          : r.options.strategy === "stock" && r.step === 1
+                            ? "批"
+                            : "天"
+                      }}</span
+                    ><span v-else-if="r.transfers[r.step]"
+                      >{{ count(r.transfers[r.step].rows) }} 条 ·
+                      {{ r.transfers[r.step].pages }} 页</span
+                    >
+                    <span v-else>{{ r.step }} / {{ r.stages.length }}</span>
+                  </div>
+                  <progress
+                    v-if="r.transfers[r.step]?.total"
+                    :value="
+                      r.options?.start
+                        ? r.transfers[r.step].pages
+                        : r.transfers[r.step].rows
+                    "
+                    :max="r.transfers[r.step].total ?? 1"
+                  />
+                  <div v-else-if="r.transfers[r.step]" class="muted">
+                    {{ r.transfers[r.step].cursor ?? "等待首批数据" }}
+                  </div>
+                  <progress v-else :value="r.step" :max="r.stages.length" />
+                </template>
               </td>
               <td :title="new Date(r.started_at).toLocaleString()">
                 {{ time(r.started_at).split(" ")[0] }}
