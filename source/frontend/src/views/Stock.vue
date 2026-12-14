@@ -202,36 +202,61 @@ const position = computed(() => {
     ? Math.round(((b.close - b.low) / (b.high - b.low)) * 100)
     : null;
 });
-const metrics = computed<{ name: string; value: string; color?: string }[]>(
-  () => {
-    const b = bar.value;
-    const priceMetric = (name: string, n?: number) => ({
-      name,
-      value: price(n),
-      color: tone(n && b?.prev_close ? n - b.prev_close : 0),
-    });
-    const common = [
-      priceMetric("今开", b?.open),
-      { name: "昨收", value: price(b?.prev_close) },
-      priceMetric("最高", b?.high),
-      priceMetric("最低", b?.low),
-      { name: "成交量（股）", value: amount(b?.volume) },
-      { name: "成交额（元）", value: amount(b?.turnover) },
-    ];
-    if (isIndex.value) return common;
-    return [
-      ...common,
-      {
-        name: "换手率",
-        value:
-          b?.turnover_rate == null ? "—" : price(b.turnover_rate * 100) + "%",
-      },
-      { name: "市盈率 (TTM)", value: peLabel.value },
-      { name: "总市值", value: amount(valuation.value?.total_mv) },
-      { name: "流通市值", value: amount(valuation.value?.circ_mv) },
-    ];
-  },
-);
+function marketCap(
+  name: string,
+  key: "TOTAL_SHARE" | "A_FREE_SHARE",
+  fallback?: number | null,
+) {
+  const shares = Number(latestReport.value?.records.indicators?.fields[key]);
+  const close = bar.value?.close;
+  const period = latestReport.value?.periods[0];
+  if (period && close && close > 0 && Number.isFinite(shares) && shares > 0) {
+    return {
+      name: name + "（估）",
+      value: amount(close * shares),
+      hint:
+        periodName(period) +
+        " · " +
+        (key === "TOTAL_SHARE" ? "总股本" : "流通 A 股") +
+        " " +
+        shares.toLocaleString("zh-CN") +
+        " 股 × 未复权价 " +
+        close +
+        " 元",
+    };
+  }
+  return { name, value: amount(fallback) };
+}
+const metrics = computed<
+  { name: string; value: string; color?: string; hint?: string }[]
+>(() => {
+  const b = bar.value;
+  const priceMetric = (name: string, n?: number) => ({
+    name,
+    value: price(n),
+    color: tone(n && b?.prev_close ? n - b.prev_close : 0),
+  });
+  const common = [
+    priceMetric("今开", b?.open),
+    { name: "昨收", value: price(b?.prev_close) },
+    priceMetric("最高", b?.high),
+    priceMetric("最低", b?.low),
+    { name: "成交量（股）", value: amount(b?.volume) },
+    { name: "成交额（元）", value: amount(b?.turnover) },
+  ];
+  if (isIndex.value) return common;
+  return [
+    ...common,
+    {
+      name: "换手率",
+      value:
+        b?.turnover_rate == null ? "—" : price(b.turnover_rate * 100) + "%",
+    },
+    { name: "市盈率 (TTM)", value: peLabel.value },
+    marketCap("总市值", "TOTAL_SHARE", valuation.value?.total_mv),
+    marketCap("流通市值", "A_FREE_SHARE", valuation.value?.circ_mv),
+  ];
+});
 </script>
 <template>
   <main class="wrap stock">
@@ -373,7 +398,7 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
           <span v-if="quote?.factor_source === 'qlib'">复权参考 · Qlib</span>
           <template v-if="!isIndex">
             <span
-              >估值与市值 ·
+              >估值指标 ·
               {{ valuation ? dateLabel(valuation.trade_date) : "待同步" }}</span
             >
             <span v-for="[label, value] in ratios" :key="label"
@@ -455,7 +480,7 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
           </div>
         </div>
         <div class="metrics" :class="{ index: isIndex }">
-          <div v-for="m in metrics" :key="m.name">
+          <div v-for="m in metrics" :key="m.name" :title="m.hint">
             {{ m.name
             }}<b
               :class="m.color"
