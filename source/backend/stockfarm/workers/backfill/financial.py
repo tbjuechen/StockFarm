@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime
 
@@ -50,6 +50,70 @@ def writer(root, symbols, fingerprint, run_id):
                 child.kill()
 
 
+def dispatch(
+    jobs,
+    workers,
+    pool,
+    relay,
+    client,
+    cache,
+    full,
+    submit_batch,
+    metrics,
+    report,
+    output,
+):
+    """One worker per annual report, with bounded read-ahead for the writer."""
+    remaining = iter(jobs)
+    downloads = set()
+    writes = set()
+    stopped = threading.Event()
+
+    def download(year, table):
+        if full:
+            clear(cache, year, table)
+        label = f"{year} · {table}"
+        page = size = 1
+        while page <= size:
+            if stopped.is_set():
+                return
+            data = cached_page(client, cache, table, year, page)
+            if page == 1:
+                size = max(1, data["pages"])
+            del data
+            with output:
+                metrics["pages"] += 1
+                metrics["cursor"] = label
+                if page == size:
+                    report(f"{label} · 下载完成，等待写入")
+                elif metrics["pages"] % 5 == 0:
+                    report(f"{label} · 已读 {page}/{size} 页")
+            page += 1
+        return year, table, size
+
+    try:
+        while True:
+            # Keep at most one extra worker-sized wave queued for the single writer.
+            while len(downloads) < workers and len(writes) <= workers:
+                job = next(remaining, None)
+                if job is None:
+                    break
+                downloads.add(pool.submit(download, *job))
+            if not downloads and not writes:
+                return
+            finished, _ = wait(downloads | writes, return_when=FIRST_COMPLETED)
+            for task in finished & writes:
+                writes.remove(task)
+                task.result()
+            for task in finished & downloads:
+                downloads.remove(task)
+                writes.add(relay.submit(submit_batch, *task.result()))
+    finally:
+        stopped.set()
+        for task in downloads | writes:
+            task.cancel()
+
+
 def sync(root, start, end, full, qps, workers, run_id):
     symbols, fingerprint = universe(root)
     cache = root / "f10" / "pages"
@@ -70,7 +134,7 @@ def sync(root, start, end, full, qps, workers, run_id):
             "total": len(jobs),
         }
 
-        output = threading.Lock()
+        output = threading.RLock()
 
         def report(message):
             with output:
@@ -102,36 +166,19 @@ def sync(root, start, end, full, qps, workers, run_id):
                         else f"{year} · {table} · 来源无记录"
                     )
 
-                pending_write = None
-                for year, table in jobs:
-                    label = f"{year} · {table}"
-                    metrics["cursor"] = label
-
-                    if full:
-                        clear(cache, year, table)
-                    report(f"读取 {label}")
-                    first = cached_page(client, cache, table, year, 1)
-                    size = max(1, first["pages"])
-                    metrics["pages"] += 1
-                    futures = {
-                        pool.submit(cached_page, client, cache, table, year, i): i
-                        for i in range(2, size + 1)
-                    }
-                    for index, task in enumerate(as_completed(futures), 2):
-                        try:
-                            task.result()
-                        except Exception:
-                            for pending in futures:
-                                pending.cancel()
-                            raise
-                        metrics["pages"] += 1
-                        if index % 5 == 0:
-                            report(f"{label} · 已读 {index}/{size} 页")
-                    if pending_write:
-                        pending_write.result()
-                    pending_write = relay.submit(submit_batch, year, table, size)
-                    del futures, first
-                pending_write.result()
+                dispatch(
+                    jobs,
+                    workers,
+                    pool,
+                    relay,
+                    client,
+                    cache,
+                    full,
+                    submit_batch,
+                    metrics,
+                    report,
+                    output,
+                )
         progress(2, f"财务回补完成 · 新写 {metrics['committed']:,} 条")
 
 

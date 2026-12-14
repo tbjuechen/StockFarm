@@ -1,5 +1,8 @@
 import json
+import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, RLock, get_ident
 
 import httpx
 import pytest
@@ -12,6 +15,7 @@ from stockfarm.providers.eastmoney.f10 import TABLES, Client, page_file
 from stockfarm.services.backfill.financial import normalize, plan
 from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories.financial import publish, reports, universe
+from stockfarm.workers.backfill import financial
 
 ROW = {
     "SECUCODE": "600000.SH",
@@ -121,7 +125,14 @@ def test_platform_backfill(tmp_path, monkeypatch):
             assert state["financial_busy"] and not state["pipeline_busy"]
             assert not state["busy_sources"]
             # The second batch can download while the first waits for SQLite.
-            run = wait_state(client, f"读取 2020 · {TABLES[1]}")
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                run = client.get("/api/processes").json()[0]
+                if run["transfers"].get("1", {}).get("pages", 0) >= 3:
+                    break
+                time.sleep(0.01)
+            else:
+                pytest.fail("downloads stalled behind the writer")
             assert run["writer_pid"] and run["writer_pid"] != run["pid"]
             assert run["transfers"]["1"]["rows"] == 0
             cancel = f"/api/processes/{task.json()['id']}/cancel"
@@ -135,7 +146,7 @@ def test_platform_backfill(tmp_path, monkeypatch):
         second = page_file(cache, TABLES[1], 2020, 1)
         original = second.read_bytes()
         second.write_bytes(zlib.compress(json.dumps(dict(page(), count=1)).encode()))
-        assert client.post(url, json=params).status_code == 202
+        assert client.post(url, json=dict(params, workers=1)).status_code == 202
         wait_state(client, "failed")
         assert client.get("/api/financial/status").json()["batches"] == 1
         second.write_bytes(original)
@@ -170,3 +181,45 @@ def test_missing_metadata_blocks_backfills(tmp_path, monkeypatch):
         for source in ("tdx", "baostock", "qlib"):
             body = {"source": source, "start": "2020-01-01", "end": "2020-01-02"}
             assert client.post("/api/daily/backfill", json=body).status_code == 409
+
+
+def test_cross_year_downloads_publish_ready_batches_first(monkeypatch, tmp_path):
+    slow, fast = (2021, "GINCOME"), (2020, "GBALANCE")
+    release = Event()
+    writes = []
+    seen = []
+    threads = set()
+
+    def fetch(client, cache, table, year, page):
+        seen.append((year, table, page))
+        if (year, table) == slow:
+            assert release.wait(3), "slow first page blocked the other year"
+            return {"pages": 1}
+        threads.add(get_ident())
+        return {"pages": 3}
+
+    def publish_ready(year, table, size):
+        writes.append((year, table, size))
+        release.set()
+
+    monkeypatch.setattr(financial, "cached_page", fetch)
+    metrics = {"pages": 0}
+    with ThreadPoolExecutor(2) as pool, ThreadPoolExecutor(1) as relay:
+        financial.dispatch(
+            [slow, fast],
+            2,
+            pool,
+            relay,
+            None,
+            tmp_path,
+            False,
+            publish_ready,
+            metrics,
+            lambda message: None,
+            RLock(),
+        )
+    assert writes == [(*fast, 3), (*slow, 1)]
+    assert sorted(seen) == [(*fast, i) for i in range(1, 4)] + [(*slow, 1)]
+    assert metrics["pages"] == 4
+    assert len(threads) == 1
+    assert [p for y, t, p in seen if (y, t) == fast] == [1, 2, 3]
