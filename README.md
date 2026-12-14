@@ -132,7 +132,7 @@ uv run --locked --directory source/backend python -m stockfarm.offline export "$
 
 ## 自动打包
 
-[Package StockFarm](.github/workflows/package.yml) 在提交到 main、推送 v 开头的标签、创建或更新 PR 及手动运行时分别打包前后端。在 GitHub Actions 对应运行的 Artifacts 区域下载。
+[Package StockFarm](.github/workflows/package.yml) 仅在发布 GitHub Release（含预发布版）时分别打包前后端。在 GitHub Actions 对应运行的 Artifacts 区域下载。
 
 - `stockfarm-frontend` 包含构建后的静态文件。解压至站点根目录，将同域的 `/api/` 请求原样反向代理到后端。
 - `stockfarm-backend` 包含 Python 源码、数据库迁移和依赖锁文件。安装 uv 后在解压根目录执行 `uv run --locked --no-dev --directory source/backend uvicorn stockfarm.main:app`。首次运行需下载依赖。升级时可用 `STOCKFARM_DATA_DIR` 指定独立的持久化数据目录。
