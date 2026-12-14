@@ -5,6 +5,11 @@ import Processes from "./views/Processes.vue";
 import Instruments from "./views/Instruments.vue";
 import TradingCalendar from "./views/TradingCalendar.vue";
 
+const watchPage = {
+  path: "#/watchlists",
+  label: "自选股",
+  view: defineAsyncComponent(() => import("./views/Watchlists.vue")),
+};
 const reportsPage = {
   path: "#/reports",
   label: "财务数据",
@@ -69,17 +74,20 @@ function readPath() {
 }
 const hash = ref(readPath());
 const current = computed(() =>
-  hash.value.split("/")[1] === "reports"
-    ? reportsPage
-    : hash.value.split("/")[1] === "stock"
-      ? stockPage
-      : (pages.find((p) => p.path === hash.value) ?? pages[0]),
+  hash.value === "#/watchlists"
+    ? watchPage
+    : hash.value.split("/")[1] === "reports"
+      ? reportsPage
+      : hash.value.split("/")[1] === "stock"
+        ? stockPage
+        : (pages.find((p) => p.path === hash.value) ?? pages[0]),
 );
 function navigate() {
   hash.value = readPath();
   if (
     current.value !== pages[0] &&
     current.value !== stockPage &&
+    current.value !== watchPage &&
     current.value !== reportsPage
   )
     groupOpen.value = true;
@@ -119,6 +127,15 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
             <path :d="pages[0].icon" /></svg
           ><span>进程管理</span>
         </a>
+        <a
+          href="#/watchlists"
+          :aria-current="current === watchPage ? 'page' : undefined"
+          title="自选股"
+          aria-label="自选股"
+          ><svg width="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m12 3 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z" /></svg
+          ><span>自选股</span></a
+        >
         <a
           href="#/stock"
           :aria-current="current === stockPage ? 'page' : undefined"
