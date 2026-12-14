@@ -5,6 +5,11 @@ import Processes from "./views/Processes.vue";
 import Instruments from "./views/Instruments.vue";
 import TradingCalendar from "./views/TradingCalendar.vue";
 
+const reportsPage = {
+  path: "#/reports",
+  label: "财务数据",
+  view: defineAsyncComponent(() => import("./views/Reports.vue")),
+};
 const stockPage = {
   path: "#/stock",
   label: "个股看板",
@@ -64,13 +69,19 @@ function readPath() {
 }
 const hash = ref(readPath());
 const current = computed(() =>
-  hash.value.split("/")[1] === "stock"
-    ? stockPage
-    : (pages.find((p) => p.path === hash.value) ?? pages[0]),
+  hash.value.split("/")[1] === "reports"
+    ? reportsPage
+    : hash.value.split("/")[1] === "stock"
+      ? stockPage
+      : (pages.find((p) => p.path === hash.value) ?? pages[0]),
 );
 function navigate() {
   hash.value = readPath();
-  if (current.value !== pages[0] && current.value !== stockPage)
+  if (
+    current.value !== pages[0] &&
+    current.value !== stockPage &&
+    current.value !== reportsPage
+  )
     groupOpen.value = true;
 }
 window.addEventListener("hashchange", navigate);
@@ -120,6 +131,15 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
             /></svg
           ><span>个股看板</span>
         </a>
+        <a
+          href="#/reports"
+          :aria-current="current === reportsPage ? 'page' : undefined"
+          title="财务数据"
+          aria-label="财务数据"
+          ><svg width="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 3h18v18H3zM3 9h18M10 9v12M3 15h18" /></svg
+          ><span>财务数据</span></a
+        >
         <button
           class="group"
           aria-label="元数据管理"
@@ -159,9 +179,11 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
       v-bind="
         current === stockPage
           ? { symbol: hash.split('/')[2] || '000001.SH' }
-          : current.view === MetadataCatalog
-            ? { page: current.path.slice(2), title: current.label }
-            : {}
+          : current === reportsPage
+            ? { symbol: hash.split('/')[2] }
+            : current.view === MetadataCatalog
+              ? { page: current.path.slice(2), title: current.label }
+              : {}
       "
     />
   </div>

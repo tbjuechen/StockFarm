@@ -2,67 +2,8 @@
 import { ref, computed, onMounted } from "vue";
 import { request } from "../api/processes";
 const props = defineProps<{ symbol: string }>();
-const tabs = {
-  indicators: [
-    "主要指标",
-    {
-      ROEJQ: "加权净资产收益率",
-      ROIC: "投入资本回报率",
-      XSMLL: "销售毛利率",
-      XSJLL: "销售净利率",
-      ZCFZL: "资产负债率",
-      TOTALOPERATEREVETZ: "营业总收入同比",
-      PARENTNETPROFITTZ: "归母净利润同比",
-      KCFJCXSYJLRTZ: "扣非净利润同比",
-    },
-  ],
-  income: [
-    "利润表",
-    {
-      TOTAL_OPERATE_INCOME: "营业总收入",
-      OPERATE_INCOME: "营业收入",
-      OPERATE_COST: "营业成本",
-      RESEARCH_EXPENSE: "研发费用",
-      OPERATE_PROFIT: "营业利润",
-      NETPROFIT: "净利润",
-      PARENT_NETPROFIT: "归母净利润",
-      DEDUCT_PARENT_NETPROFIT: "扣非归母净利润",
-    },
-  ],
-  balance: [
-    "资产负债表",
-    {
-      TOTAL_ASSETS: "总资产",
-      TOTAL_LIABILITIES: "总负债",
-      TOTAL_EQUITY: "股东权益",
-      TOTAL_PARENT_EQUITY: "归母权益",
-      MONETARYFUNDS: "货币资金",
-      INVENTORY: "存货",
-      ACCOUNTS_RECE: "应收账款",
-      GOODWILL: "商誉",
-    },
-  ],
-  cashflow: [
-    "现金流量表",
-    {
-      NETCASH_OPERATE: "经营现金流净额",
-      NETCASH_INVEST: "投资现金流净额",
-      NETCASH_FINANCE: "筹资现金流净额",
-      CCE_ADD: "现金及等价物净增加额",
-      END_CCE: "期末现金及等价物",
-    },
-  ],
-} as const;
-type Kind = keyof typeof tabs;
-type Report = {
-  notice: number | null;
-  dataset: string;
-  fields: Record<string, string | number | null>;
-};
-type ResponseData = {
-  periods: number[];
-  records: Partial<Record<Kind, Report>>;
-};
+import { tabs, type Kind, type ResponseData } from "../api/financial";
+const emit = defineEmits<{ latest: [data: ResponseData] }>();
 const tab = ref<Kind>("indicators"),
   data = ref<ResponseData>(),
   period = ref<number>(),
@@ -108,6 +49,7 @@ async function load(selected?: number) {
         encodeURIComponent(props.symbol) +
         (selected ? "?period=" + selected : ""),
     );
+    if (!selected) emit("latest", result);
     data.value = result;
     period.value = selected ?? result.periods[0];
   } catch {
@@ -121,7 +63,8 @@ onMounted(() => load());
 <template>
   <section class="financial">
     <header>
-      <h2>财务报表</h2>
+      <h2>财务摘要</h2>
+      <a :href="'#/reports/' + symbol">多期对比与全部字段 →</a>
       <small>东方财富 F10</small>
       <select
         v-if="data?.periods.length"

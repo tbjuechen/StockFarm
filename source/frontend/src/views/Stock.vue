@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from "vue";
 import { useIntraday } from "../api/intraday";
+import {
+  type ResponseData,
+  summary,
+  display,
+  periodName,
+} from "../api/financial";
+const latestReport = ref<ResponseData>();
 import FinancialReports from "../components/FinancialReports.vue";
 import StockChart from "../components/StockChart.vue";
 import { request, type Run } from "../api/processes";
@@ -340,6 +347,28 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
             </div>
           </div>
         </div>
+        <div v-if="!isIndex" class="report-strip">
+          <a :href="'#/reports/' + quote.symbol"
+            >{{
+              latestReport?.periods[0]
+                ? periodName(latestReport.periods[0])
+                : "财务数据"
+            }}
+            ↗</a
+          >
+          <template v-if="latestReport?.periods.length">
+            <div
+              v-for="[label, kind, key] in summary(latestReport.records.income)"
+              :key="key"
+            >
+              {{ label
+              }}<b>{{ display(latestReport.records[kind], key, kind) }}</b>
+            </div>
+          </template>
+          <span v-else>{{
+            latestReport ? "暂无本地财报" : "查看历史报告与全部字段"
+          }}</span>
+        </div>
         <div class="valuation">
           <span v-if="quote?.factor_source === 'qlib'">复权参考 · Qlib</span>
           <template v-if="!isIndex">
@@ -444,12 +473,41 @@ const metrics = computed<{ name: string; value: string; color?: string }[]>(
         :status="status"
         :sync-label="syncLabel"
       />
-      <FinancialReports v-if="!isIndex" :key="quote.symbol" :symbol="quote.symbol" />
+      <FinancialReports
+        @latest="latestReport = $event"
+        v-if="!isIndex"
+        :key="quote.symbol"
+        :symbol="quote.symbol"
+      />
     </template>
     <p v-else-if="loading">读取行情中…</p>
   </main>
 </template>
 <style scoped>
+.report-strip {
+  display: flex;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+  align-items: center;
+  background: #f4faf8;
+  padding: 14px 20px;
+  color: #667986;
+  font-size: 12px;
+}
+.report-strip a {
+  color: #08775f;
+  font-weight: 600;
+}
+.report-strip div {
+  flex: 1;
+  min-width: 104px;
+}
+.report-strip b {
+  display: block;
+  font-size: 15px;
+  color: #183a39;
+}
+
 .sync {
   font-size: 13px;
   padding: 9px 14px;
