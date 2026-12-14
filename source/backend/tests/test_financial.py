@@ -1,0 +1,136 @@
+import json
+import zlib
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from test_daily import seed
+from test_processes import wait_state
+
+from stockfarm.main import app
+from stockfarm.providers.eastmoney.f10 import TABLES, Client, page_file
+from stockfarm.services.backfill.financial import normalize, plan
+from stockfarm.storage.backends.sqlite import connection
+from stockfarm.storage.repositories.financial import publish, reports, universe
+
+ROW = {
+    "SECUCODE": "600000.SH",
+    "REPORT_DATE": "2020-09-30 00:00:00",
+    "NOTICE_DATE": "2020-10-29",
+    "UPDATE_DATE": None,
+    "CURRENCY": "CNY",
+    "ROEJQ": 12.5,
+    "OPERATE_INCOME": 123.456,
+    "EXTRA": 0,
+}
+
+
+def page(*rows):
+    return {"data": rows, "count": len(rows), "pages": 1}
+
+
+def test_paging_and_empty():
+    def get(request):
+        p = request.url.params
+        assert p["reportName"] == "RPT_F10_FINANCE_GINCOME"
+        assert p["sortColumns"] == "REPORT_DATE,SECUCODE"
+        return httpx.Response(200, json={"code": 9201, "message": "返回数据为空"})
+
+    with httpx.Client(transport=httpx.MockTransport(get)) as http:
+        client = Client(http, 5)
+        assert client.fetch("GINCOME", 2020, 1)["count"] == 0
+        with pytest.raises(ValueError):
+            client.fetch("GINCOME", 2020, 2)
+    for bad in (
+        page(ROW, ROW),
+        page(dict(ROW, REPORT_DATE="2021-09-30")),
+        dict(page(ROW), count=2),
+    ):
+        with pytest.raises(ValueError):
+            normalize(2020, "GINCOME", [bad], {"600000.SH"})
+
+
+def test_revision_rollback_and_resume(tmp_path):
+    seed(tmp_path)
+    symbols, fp = universe(tmp_path)
+
+    def write(row, authorize=lambda: None):
+        count, rows = normalize(
+            2020, "GINCOME", [page(row, dict(row, SECUCODE="800000.BJ"))], symbols
+        )
+        assert count == 2 and len(rows) == 1
+        return publish(db, 2020, "GINCOME", fp, count, rows, "test", authorize)
+
+    def abort():
+        raise RuntimeError("cancel")
+
+    with connection(tmp_path / "financial.db") as db:
+        with pytest.raises(RuntimeError):
+            write(ROW, abort)
+        assert not db.execute("SELECT * FROM financial_imports").fetchall()
+        assert write(ROW) == 1
+        assert write(ROW) == 0
+        updated = dict(ROW, OPERATE_INCOME=456)
+        with pytest.raises(RuntimeError):
+            write(updated, abort)
+        assert db.execute(
+            "SELECT revenue,roe,notice_date FROM financial_reports"
+        ).fetchall() == [(12346, 0.125, 20201029)]
+        assert write(updated) == 1
+        assert db.execute(
+            "SELECT is_current FROM financial_reports ORDER BY id"
+        ).fetchall() == [(0,), (1,)]
+    with connection(tmp_path / "financial.db") as db:
+        assert (2020, "GINCOME") not in plan(db, 2020, 2020, 2026, fp, False)
+        for year, key, full in [
+            (2021, fp, False),
+            (2026, "changed", False),
+            (2026, fp, True),
+        ]:
+            assert (2020, "GINCOME") in plan(db, 2020, 2020, year, key, full)
+    assert reports(tmp_path, "600000.SH")["records"]["income"]["fields"]["EXTRA"] == 0
+
+
+def test_platform_backfill(tmp_path, monkeypatch):
+    seed(tmp_path)
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    cache = tmp_path / "f10" / "pages"
+    cache.mkdir(parents=True)
+    for table in TABLES:
+        sample = (
+            page(dict(ROW, TEMPLATE=table))
+            if table.startswith(("B", "G", "MAIN"))
+            else page()
+        )
+        page_file(cache, table, 2020, 1).write_bytes(
+            zlib.compress(json.dumps(sample).encode())
+        )
+    url = "/api/financial/backfill"
+    params = {"start": 2020, "end": 2020}
+    with TestClient(app) as client:
+        assert client.get("/api/financial/reports/600000.SH").json()["periods"] == []
+        assert client.post(url, json=dict(params, qps=0)).status_code == 422
+        assert client.post(url, json=dict(params, end=1990)).status_code == 422
+        with connection(tmp_path / "financial.db") as db:
+            db.execute("BEGIN IMMEDIATE")
+            task = client.post(url, json=params)
+            assert task.status_code == 202
+            cancel = f"/api/processes/{task.json()['id']}/cancel"
+            assert client.post(cancel).status_code == 202
+            wait_state(client, "cancelled")
+            db.rollback()
+        assert client.get("/api/financial/status").json()["batches"] == 0
+        task = client.post(url, json=params)
+        assert task.status_code == 202
+        assert client.post(url, json=params).status_code == 409
+        assert client.post("/api/metadata/refresh").status_code == 409
+        run = wait_state(client, "succeeded")
+        assert run["id"] == task.json()["id"]
+        assert run["transfers"]["1"]["rows"] == len(TABLES)
+        assert client.get("/api/financial/status").json()["batches"] == len(TABLES)
+        body = client.get("/api/financial/reports/600000.sh?period=20200930").json()
+        assert body["periods"] == [20200930]
+        assert set(body["records"]) == {"balance", "income", "cashflow", "indicators"}
+        assert body["records"]["income"]["dataset"] == "BINCOME"
+        assert client.post(url, json=params).status_code == 202
+        assert wait_state(client, "succeeded")["transfers"]["1"]["total"] == 0

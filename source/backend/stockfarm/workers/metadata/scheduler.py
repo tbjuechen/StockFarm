@@ -161,6 +161,28 @@ class MetadataScheduler:
         run.log(f"{name} · {start} 至 {end} · {mode}")
         return self.launch(run)
 
+    def request_financial(self, options):
+        if self.blocked("f10"):
+            return False
+        run = self.manager.register(
+            "东方财富 F10 财务回补",
+            "手动",
+            ["准备", "按年度回补", "完成"],
+            ("financial",),
+        )
+        run.options = {
+            "source": "f10",
+            "mode": "full" if options.full else "incremental",
+            "start": str(options.start),
+            "end": str(options.end),
+            "workers": options.workers,
+            "qps": options.qps,
+        }
+        run.log(
+            f"{options.start} 至 {options.end} · {options.qps} QPS · {options.workers} 并发"
+        )
+        return self.launch(run)
+
     def request_daily(self, options, symbol=None):
         if self.blocked(options.source):
             return False
@@ -212,7 +234,9 @@ class MetadataScheduler:
             opts = run.options
             archive = opts.get("source") == "tdx"
             module = (
-                "qlib"
+                "financial"
+                if opts["source"] == "f10"
+                else "qlib"
                 if opts.get("source") in ("bootstrap", "update", "qlib")
                 else "archive"
                 if archive
@@ -227,7 +251,9 @@ class MetadataScheduler:
                 opts["end"],
                 opts["mode"],
             ]
-            if module == "qlib":
+            if module == "financial":
+                command.extend([str(opts["qps"]), str(opts["workers"])])
+            elif module == "qlib":
                 command.append(opts["source"])
             elif not archive:
                 command.extend([opts["strategy"], str(opts["workers"])])

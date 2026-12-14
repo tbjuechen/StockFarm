@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import Depends, FastAPI, HTTPException, Request
 
 from .api.daily import router as daily_router
+from .api.financial import router as financial_router
 from .api.intraday import router as intraday_router
 from .api.metadata import router
 from .api.processes import router as process_router
@@ -60,7 +61,7 @@ async def market_available(request: Request):
         raise HTTPException(409, "离线初始化正在执行，请在进程管理中查看进度")
 
 
-for market_router in (router, daily_router, intraday_router):
+for market_router in (router, daily_router, intraday_router, financial_router):
     app.include_router(market_router, dependencies=[Depends(market_available)])
 app.include_router(process_router)
 

@@ -126,6 +126,7 @@ BaoStock 回补进程按交易日或按股票分配任务，每个下载进程�
 | --- | --- | --- |
 | metadata.db | status_imports、instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
 | daily.db | bars_1d、daily_suspensions、adjustment_factors、daily_imports、qlib_daily、qlib_imports | 不复权日线按证券和交易日唯一 |
+| financial.db | financial_reports、financial_imports | 证券代码、报告期、来源表仅有一条当前版本 |
 | system.db | process_runs、process_logs、sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
 | user.db | watchlist_groups、watchlist_items | 同一组内证券唯一 |
 | snapshots.db | intraday_days | 每个证券代码按交易日保存一份分时序列（前台个股轮询写入） |
@@ -185,3 +186,11 @@ HTTP 入口 `POST /api/daily/import` 只接收原始 `application/octet-stream` 
 转换器读取同一次下载的 `progress.json`、`metadata/{trade_dates,stock_basic,all_stock,stock_industry}.parquet`，以及每个开放日的 `checks/YYYY/YYYY-MM-DD.json`、`daily/YYYY/YYYY-MM-DD.parquet` 和 `factors/YYYY/YYYY-MM-DD.parquet`。按交易日历核对起止区间、完成天数、行情和事件总行数。逐日核对日期、行数、证券、价格口径和因子。未知证券、无效因子或与清单不符的缺失都会中止。清单明确缺失的股票不生成停牌，当天已有行情和因子保留，两个完成标记都不写。
 
 转换期间保持来源只读。以进度、元数据、逐日清单和文件摘要生成批次标识。每 25 个交易日在独立的 `.partial` 目录提交一次，出错回滚本批。重跑时验证来源指纹，仅跳过两库完成标记均匹配的日期。未完成日按主键重写并重建当日因子，全部成功再发布新目录。
+
+## 东方财富 F10
+
+迁移 009 单独建立 financial.db。日 K 离线包不含财务库，仍接受结构相同的版本 8 行情包。财务任务仅手动触发，与证券资料同步及离线导入互斥。按报告年度从新到旧拉取主要指标和一般企业、银行、券商、保险的三表，共 13 个数据集。并发分页共享请求速率，未提交的分页缓存可复用 24 小时。
+
+每个年度和数据集校验页数、行数、报告期和重复记录后，按本地证券代码匹配。数据和检查点在同一事务提交，取消保留已提交批次。来源明确返回空也记录批次，完成批次数不代表报表齐全。增量重查当年和上一年，证券集合变化时重查所选范围。全量忽略检查点和缓存，保留旧版本及来源此次未返回的记录。
+
+原始行以 zlib 压缩 JSON 存储，常用金额列存分，比率列存小数。按内容摘要去重，记录采集后观察到的修订，无法还原首次采集前的全部历史版本。个股接口优先行业专用表，返回原始单位。

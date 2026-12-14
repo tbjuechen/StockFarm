@@ -14,6 +14,7 @@ def test_initialize_and_repeat(tmp_path):
         "user.db",
         "daily.db",
         "snapshots.db",
+        "financial.db",
     }
     for path in paths:
         with storage.connection(path) as db:

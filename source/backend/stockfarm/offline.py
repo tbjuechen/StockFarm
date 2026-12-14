@@ -84,7 +84,7 @@ def restore(source: Path, target: Path):
             if package.getinfo("manifest.json").file_size > 4096:
                 raise ValueError("清单过大")
             manifest = json.loads(package.read("manifest.json"))
-            if manifest["format"] != FORMAT or manifest["schema"] != VERSION:
+            if manifest["format"] != FORMAT or manifest["schema"] not in (8, VERSION):
                 raise ValueError("离线包版本不匹配")
             required = sum(package.getinfo(name).file_size for name in FILES.values())
             if required >= shutil.disk_usage(work).free:
@@ -105,7 +105,7 @@ def restore(source: Path, target: Path):
                     if tables != TABLES[path.stem]:
                         raise ValueError(f"{name} 数据表不匹配")
                     version = db.execute("PRAGMA user_version").fetchone()[0]
-                    if version != VERSION or db.execute(
+                    if version != manifest["schema"] or db.execute(
                         "PRAGMA quick_check"
                     ).fetchall() != [("ok",)]:
                         raise ValueError(f"{name} 数据库校验失败")

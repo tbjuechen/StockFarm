@@ -199,3 +199,11 @@ uv run --locked ruff format --check stockfarm tests
 ### 数据源状态
 
 `GET /api/metadata/sources/health` 返回四个来源的状态、说明、时间戳和检测耗时。自动检查共享 5 分钟缓存，`?refresh=true` 重新检测网络和本地文件，并发请求合并。BaoStock 读取最近元数据任务结果，不额外登录，耗时为空。详见[检测方式与字段覆盖](../../docs/data-sources.md)。
+
+### 东方财富 F10 财务数据
+
+先同步证券资料。平台不会自动发起财务任务。
+
+- `GET /api/financial/status` 返回当前年份、每年表数、已提交批次、匹配行数和最后提交时间。
+- `POST /api/financial/backfill` 例如 `{"start":1990,"end":2026,"full":false,"qps":2,"workers":3}`。报告年度不超过当年，全任务共享 0.2–5 QPS，下载线程 1–5。返回 202 和进程 ID，沿用进程管理查看及取消。
+- `GET /api/financial/reports/600000.SH?period=20250930` 返回可选报告期及该期各表最新版本，省略 period 默认最新报告期。fields 沿用来源单位，缺项不补零。

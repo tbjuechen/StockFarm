@@ -17,6 +17,7 @@ def test_first_start_and_restart(tmp_path, monkeypatch):
             "system",
             "user",
             "snapshots",
+            "financial",
         }
         with connection(root / "user.db") as db, db:
             db.execute("INSERT INTO watchlist_groups(name, created_at) VALUES ('A', 1)")

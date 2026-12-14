@@ -137,12 +137,25 @@ class ProcessManager:
             run.log(f"进程已启动 · PID {run.pid}")
             await asyncio.wait_for(_watch(process, run, self.writes), timeout)
             daily = run.datasets == ("bars_1d",)
+            financial = run.datasets == ("financial",)
             if run.stop.is_set():
                 run.finish(
                     "cancelled",
                     "进程已停止，已提交的数据保留"
-                    if daily
+                    if daily or financial
                     else "进程已停止，未提交本次数据",
+                )
+            elif financial:
+                metric = run.transfers.get(1, {})
+                if (
+                    process.returncode
+                    or run.step != 2
+                    or metric.get("rows") != metric.get("total")
+                ):
+                    raise RuntimeError("财务回补中断，已提交批次保留，请查看日志")
+                run.finish(
+                    "succeeded",
+                    f"财务回补完成 · 匹配 {metric['records']:,} 条，新写 {metric['committed']:,} 条",
                 )
             elif daily:
                 reconcile = run.options.get(
