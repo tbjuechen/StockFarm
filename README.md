@@ -44,7 +44,7 @@ npm run dev --prefix source/frontend
 
 在[进程管理](http://localhost:5173/#/processes)点击**一键初始化**。任务按需刷新 BaoStock 元数据，导入通达信历史量价，再用 [Qlib 配套包](https://github.com/xu-duqing/investment_data/releases)补充复权参考和 15 项指标。首次下载和缓存需要数 GB 空间。可用本地文件，配置见[后端指南](source/backend/README.md#组合任务与-qlib)。
 
-收盘数据发布后手动点击**每日增量**，用一个 BaoStock 下载进程核对最近一个开放交易日，再更新 Qlib。漏掉多个交易日时，在“日 K 回补”中选择 BaoStock 按交易日补齐指定区间。两种组合任务都保留已提交批次，某一步失败后可单独重试该来源。
+收盘数据发布后手动点击**每日增量**，用一个 BaoStock 下载进程核对最近一个开放交易日，完成后结束任务。漏掉多个交易日时，在“日 K 回补”中选择 BaoStock 按交易日补齐指定区间。两种组合任务都保留已提交批次，某一步失败后可单独重试该来源。
 
 在[进程管理 → 日 K 回补](http://localhost:5173/#/daily)中选择数据源、日期和更新模式。首次打开默认选择通达信整包和全部历史。请先同步交易日历和证券资料。
 

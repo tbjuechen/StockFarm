@@ -4,7 +4,7 @@ import { count, type Run, type Transfer } from "../api/processes";
 const props = defineProps<{ run: Run; clock: number }>();
 const source = computed(() => props.run.options?.source);
 const enrichment = computed(() =>
-  ["qlib", "update", "bootstrap"].includes(source.value ?? ""),
+  ["qlib", "bootstrap"].includes(source.value ?? ""),
 );
 const enriched = computed(
   () => props.run.transfers[props.run.stages.length - 2],

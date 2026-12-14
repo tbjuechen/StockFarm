@@ -235,7 +235,7 @@ def query_daily_history_k_AStock(date):
             assert not plan(db, day, day).days
             assert plan(db, 20261210, day).days == [20261210]
         assert client.post("/api/daily/pipeline/update").status_code == 202
-        assert wait_state(client, "succeeded")["transfers"]["4"]["reused"] == 1
+        assert "4" not in wait_state(client, "succeeded")["transfers"]
         assert (
             client.post(
                 "/api/daily/backfill",

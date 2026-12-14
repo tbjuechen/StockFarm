@@ -4,6 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from stockfarm.services.backfill.schedule import Schedule
 from stockfarm.storage.repositories.instruments.metadata import backfill_readiness
 
 router = APIRouter(prefix="/api/processes", tags=["processes"])
@@ -49,6 +50,18 @@ async def history(
             "priority": request.app.state.priority.summary(),
         }
     return page
+
+
+@router.get("/schedule")
+async def schedule(request: Request):
+    scheduler = request.app.state.metadata
+    return {"settings": scheduler.settings, "enabled": scheduler.enabled}
+
+
+@router.put("/schedule")
+async def configure(request: Request, settings: Schedule):
+    request.app.state.metadata.configure(settings)
+    return await schedule(request)
 
 
 @router.get("/{run_id}")

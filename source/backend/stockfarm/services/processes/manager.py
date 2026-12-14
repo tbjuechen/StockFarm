@@ -162,7 +162,7 @@ class ProcessManager:
                     "strategy"
                 ) == "stock" and not run.options.get("symbol")
                 source = run.options.get("source")
-                combined = source in ("bootstrap", "update")
+                combined = source == "bootstrap"
                 step = (
                     PIPELINE_IMPORT
                     if combined

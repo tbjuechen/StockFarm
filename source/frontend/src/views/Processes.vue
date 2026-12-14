@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UpdateSchedule from "../components/UpdateSchedule.vue";
 import FinancialBackfill from "../components/FinancialBackfill.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import PerformanceStrip from "../components/PerformanceStrip.vue";
@@ -190,7 +191,7 @@ function pipeline(action: "bootstrap" | "update") {
     "daily/pipeline/" + action,
     action === "bootstrap"
       ? "同步元数据，导入通达信历史量价和 Qlib 因子、估值。首次需下载数 GB 文件，继续吗？"
-      : "更新最近一个已开放的交易日，并同步 Qlib。缺少匹配增量时会下载全量包，继续吗？",
+      : "按需同步元数据，并用 BaoStock 更新最近一个已开放交易日的日 K，继续吗？",
   );
 }
 async function submitTask(path: string, message: string) {
@@ -293,6 +294,7 @@ onUnmounted(() => {
       }}
     </p>
     <p v-if="online && shortcutHint" role="status">{{ shortcutHint }}</p>
+    <UpdateSchedule />
     <section
       v-for="item in collectors"
       :key="item.key"

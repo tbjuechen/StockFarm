@@ -55,7 +55,7 @@ curl 'http://127.0.0.1:8000/api/metadata/instruments?limit=10&offset=0'
 ### 组合任务与 Qlib
 
 - `POST /api/daily/pipeline/bootstrap` 按需同步元数据、增量导入通达信历史量价、同步 Qlib。
-- `POST /api/daily/pipeline/update` 按需同步元数据、用单个 BaoStock Worker 核对上海时间 18 点截止规则下最近一个交易日、同步 Qlib。已完成的交易日直接跳过。两个入口均为手动操作，返回 202 与任务 ID，已有数据任务时返回 409。
+- `POST /api/daily/pipeline/update` 按需同步元数据、用单个 BaoStock Worker 核对上海时间 18 点截止规则下最近一个交易日。已完成的交易日直接跳过。两个入口均为手动操作，返回 202 与任务 ID，已有数据任务时返回 409。
 - 单独回补在 `POST /api/daily/plan` 和 `POST /api/daily/backfill` 使用 `source: "qlib"`、`start`、`end` 和 `mode`。计划数表示待扫描的交易日，文件与股票匹配、复用数在执行时确定。全量模式重新校验全包并替换选定范围内匹配股票的 Qlib 记录。
 
 默认从 [investment_data Releases](https://github.com/xu-duqing/investment_data/releases) 读取最新日期版本。也可设置 `STOCKFARM_QLIB_DIR` 指向以 `YYYY-MM-DD` 命名的本地版本目录，内含同版本的 `qlib_bin.tar.gz` 和 `daily_basic_qlib_features.tar.gz`。已有匹配基线时可提供 `qlib_bin_delta.tar.gz` 和 `daily_basic_qlib_features_delta.tar.gz`。离线目录缺少所需文件时任务失败，不联网补包。元数据和通达信使用各自的来源配置。
@@ -216,3 +216,5 @@ uv run --locked ruff format --check stockfarm tests
 后端默认每 30 秒按上海时间检查计划。交易日 18:30 起通过 BaoStock 按日增量更新当天日 K，每天 21:00 起通过东方财富 F10 刷新当年和上一年财报（2 QPS、3 个下载线程）。两项任务可并行，沿用各自的写入进程。设置 `STOCKFARM_INCREMENTAL_AUTO=0` 可关闭这两项定时任务。
 
 当日启动晚于计划时间、元数据尚未就绪或来源被占用时，当天条件满足后补触发。进程历史标记为「定时」，每项每天只触发一次，失败或取消后需手动重试。跨日不补跑遗漏日期。
+
+在进程管理的「定时增量」中分别设置开关和北京时间。保存后立即重查计划，并持久化至 `data/schedule.json`。

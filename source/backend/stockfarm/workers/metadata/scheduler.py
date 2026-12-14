@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from stockfarm.services.backfill.options import DailyBackfill, FinancialBackfill
+from stockfarm.services.backfill.schedule import Schedule
 from stockfarm.services.metadata.selection import ALL, stages
 from stockfarm.storage.backends.sqlite import data_directory, initialize_databases
 from stockfarm.storage.repositories.calendars.month import trading_day
@@ -59,12 +60,27 @@ class MetadataScheduler:
         self.manager = manager
         self.pending = None
         self.path = data_directory() / "metadata.db"
+        self.settings_path = self.path.with_name("schedule.json")
+        self.settings = (
+            Schedule.model_validate_json(self.settings_path.read_bytes())
+            if self.settings_path.exists()
+            else Schedule()
+        )
+        self.changed = asyncio.Event()
+        self.enabled = os.getenv("STOCKFARM_INCREMENTAL_AUTO", "1") != "0"
         self.running = False
         self.error = None
         self.requested = asyncio.Event()
         self.jobs: dict[str, asyncio.Task] = {}
         self.idle = asyncio.Event()
         self.idle.set()
+
+    def configure(self, settings):
+        temp = self.settings_path.with_suffix(".tmp")
+        temp.write_text(settings.model_dump_json())
+        temp.replace(self.settings_path)
+        self.settings = settings
+        self.changed.set()
 
     def blocked(self, source: str) -> bool:
         if self.running or self.requested.is_set():
@@ -153,7 +169,7 @@ class MetadataScheduler:
         if source == "bootstrap":
             stages = ["基础元数据", "下载整包", "导入量价", *stages]
         elif source == "update":
-            stages = ["基础元数据", "按日更新", "日 K 完成", *stages]
+            stages = ["基础元数据", "按日更新", "日 K 完成"]
         name = {
             "bootstrap": "一键初始化",
             "update": "每日增量",
@@ -290,9 +306,19 @@ class MetadataScheduler:
     async def schedule_updates(self, now):
         day = now.date()
         due = set()
-        if (now.hour, now.minute) >= (18, 30) and not self.blocked("baostock"):
+        settings = self.settings
+        clock = now.strftime("%H:%M")
+        if (
+            settings.daily
+            and clock >= settings.daily_time
+            and not self.blocked("baostock")
+        ):
             due.add("bars_1d")
-        if now.hour >= 21 and not self.blocked("f10"):
+        if (
+            settings.financial
+            and clock >= settings.financial_time
+            and not self.blocked("f10")
+        ):
             due.add("financial")
         if not due:
             return
@@ -310,8 +336,10 @@ class MetadataScheduler:
                 trading_day, self.path, int(day.strftime("%Y%m%d"))
             )
         ):
+            if settings is not self.settings:
+                return
             self.request_daily(DailyBackfill(start=day, end=day), trigger="定时")
-        if "financial" in due and ready["financial"]:
+        if settings is self.settings and "financial" in due and ready["financial"]:
             self.request_financial(
                 FinancialBackfill(start=day.year - 1, end=day.year), trigger="定时"
             )
@@ -319,14 +347,18 @@ class MetadataScheduler:
     async def update_loop(self):
         while True:
             try:
+                self.changed.clear()
                 await self.schedule_updates(datetime.now(SHANGHAI))
             except Exception:
                 logger.exception("Incremental scheduler check failed")
-            await asyncio.sleep(30)
+            try:
+                await asyncio.wait_for(self.changed.wait(), 30)
+            except TimeoutError:
+                pass
 
     async def run(self):
         updates = None
-        if os.getenv("STOCKFARM_INCREMENTAL_AUTO", "1") != "0":
+        if self.enabled:
             updates = asyncio.create_task(self.update_loop())
         try:
             await self.metadata_loop()

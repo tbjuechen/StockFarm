@@ -52,6 +52,8 @@ def main(start: str, end: str, mode: str, source: str) -> None:
     step = 0
     if source != "qlib":
         first, last = prices(root, source, last)
+        if source == "update":
+            return
         step = PIPELINE_QLIB
 
     def log(message: str):

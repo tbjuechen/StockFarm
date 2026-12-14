@@ -51,3 +51,21 @@ def test_incremental_schedule(tmp_path, monkeypatch):
         )
 
     asyncio.run(check())
+
+
+def test_schedule_settings(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from stockfarm.main import app
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    url = "/api/processes/schedule"
+    with TestClient(app) as client:
+        config = client.get(url).json()["settings"]
+        config.update(daily=False, financial_time="22:15")
+        assert client.put(url, json=config).is_success
+        assert (
+            client.put(url, json={**config, "daily_time": "17:00"}).status_code == 422
+        )
+    with TestClient(app) as client:
+        assert client.get(url).json()["settings"] == config
