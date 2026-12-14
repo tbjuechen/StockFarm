@@ -19,6 +19,7 @@ import {
 } from "../api/processes";
 
 interface IntradayStatus {
+  sources?: { watchlist: number; indices: number; foreground: number };
   closed: boolean;
   manual: boolean;
   paused: boolean;
@@ -38,10 +39,14 @@ interface IntradayStatus {
     qps: number;
   } | null;
 }
-const intraday = ref<IntradayStatus>();
-const intradayBusy = ref(false);
-const intradayError = ref("");
-const market = computed(() => intraday.value?.market);
+const collectors = ref(
+  ["priority", "market"].map((key) => ({
+    key,
+    status: undefined as IntradayStatus | undefined,
+    busy: false,
+    error: "",
+  })),
+);
 const ready = ref({ financial: false, daily: false });
 const pipelineBusy = ref(false),
   marketBusy = ref(false);
@@ -116,14 +121,16 @@ async function refresh() {
       busy_sources?: string[];
       items: Run[];
       performance: PerformanceSample | null;
-      resident?: { market?: IntradayStatus };
+      resident?: Record<string, IntradayStatus>;
     }>(
       `processes/history?performance=true&scope=${scope}&limit=${limit}&offset=${offset.value}`,
     );
     const data = result.items;
     if (seq !== sequence) return;
     sample.value = result.performance;
-    if (!intradayBusy.value) intraday.value = result.resident?.market;
+    for (const item of collectors.value) {
+      if (!item.busy) item.status = result.resident?.[item.key];
+    }
     total.value = result.total;
     active.value = result.active;
     ready.value = result.ready ?? { financial: false, daily: false };
@@ -155,20 +162,20 @@ async function refresh() {
     if (!stopped && seq === sequence) timer = window.setTimeout(refresh, 1000);
   }
 }
-async function toggleIntraday() {
-  const state = intraday.value;
-  if (!online.value || !state?.closed || intradayBusy.value) return;
-  intradayBusy.value = true;
-  intradayError.value = "";
+async function toggleIntraday(item: (typeof collectors.value)[number]) {
+  const state = item.status;
+  if (!online.value || !state?.closed || item.busy) return;
+  item.busy = true;
+  item.error = "";
   try {
-    intraday.value = await request<IntradayStatus>(
-      `intraday/override?enabled=${!state.manual}`,
+    item.status = await request<IntradayStatus>(
+      `intraday/override?enabled=${!state.manual}&priority=${item.key === "priority"}`,
       "POST",
     );
   } catch (e) {
-    intradayError.value = e instanceof Error ? e.message : "切换失败";
+    item.error = e instanceof Error ? e.message : "切换失败";
   } finally {
-    intradayBusy.value = false;
+    item.busy = false;
     if (!stopped) void refresh();
   }
 }
@@ -286,32 +293,41 @@ onUnmounted(() => {
       }}
     </p>
     <p v-if="online && shortcutHint" role="status">{{ shortcutHint }}</p>
-    <section class="resident" aria-labelledby="market-heading">
+    <section
+      v-for="item in collectors"
+      :key="item.key"
+      class="resident"
+      :aria-labelledby="item.key + '-heading'"
+    >
       <div class="resident-header">
         <div>
-          <h2 id="market-heading">全市场分时采集</h2>
+          <h2 :id="item.key + '-heading'">
+            {{
+              item.key === "priority" ? "自选与指数实时采集" : "全市场分时采集"
+            }}
+          </h2>
           <span class="muted"
-            >置顶 · 独立进程{{
-              intraday?.pid ? ` · PID ${intraday.pid}` : ""
-            }}，不占用 API 进程与个股秒级更新</span
+            >独立进程{{
+              item.status?.pid ? ` · PID ${item.status.pid}` : ""
+            }}</span
           >
         </div>
         <span
           class="badge"
           :class="
-            online && intraday?.alive && !intraday.paused ? 'running' : ''
+            online && item.status?.alive && !item.status.paused ? 'running' : ''
           "
         >
           {{
             !online
               ? "未连接"
-              : !intraday
+              : !item.status
                 ? "状态不可用"
-                : !intraday.alive
+                : !item.status.alive
                   ? "进程未运行"
-                  : intraday.paused
+                  : item.status.paused
                     ? "休市暂停"
-                    : intraday.manual
+                    : item.status.manual
                       ? "休市手动采集"
                       : "交易时段自动采集"
           }}
@@ -320,46 +336,58 @@ onUnmounted(() => {
           <input
             type="checkbox"
             role="switch"
-            :checked="intraday?.manual ?? false"
-            :disabled="!online || !intraday?.closed || intradayBusy"
-            aria-describedby="intraday-help"
-            @click.prevent="toggleIntraday"
+            :checked="item.status?.manual ?? false"
+            :disabled="!online || !item.status?.closed || item.busy"
+            :aria-describedby="item.key + '-help'"
+            @click.prevent="toggleIntraday(item)"
           />
           休市采集
         </label>
       </div>
-      <p id="intraday-help" class="muted">
-        仅在休市时可切换，开市后自动恢复正常采集并清除手动设置。
+      <p :id="item.key + '-help'" class="muted">
+        <template v-if="online && item.status?.sources">
+          自选 {{ item.status.sources.watchlist }} · 指数
+          {{ item.status.sources.indices }} · 前台
+          {{ item.status.sources.foreground }} · 去重后
+          {{ item.status.market?.size }} 个标的
+        </template>
+        <template v-else
+          >仅在休市时可切换，开市后自动恢复正常采集并清除手动设置。</template
+        >
       </p>
-      <div v-if="online && market" class="resident-stats">
+      <div v-if="online && item.status?.market" class="resident-stats">
         <span
-          >缓存 {{ count(market.cached) }} / {{ count(market.size) }} 只</span
+          >缓存 {{ count(item.status.market.cached) }} /
+          {{ count(item.status.market.size) }} 只</span
         >
         <span
-          >最近一批 {{ count(market.received) }} /
-          {{ count(market.requested) }} 只</span
+          >最近一批 {{ count(item.status.market.received) }} /
+          {{ count(item.status.market.requested) }} 只</span
         >
-        <span>每批最多 {{ count(market.batch_size) }} 只</span>
+        <span>每批最多 {{ count(item.status.market.batch_size) }} 只</span>
         <span>{{
-          intraday?.manual && intraday.interval
-            ? `约 ${intraday.interval} 秒 / 批`
-            : `上限 ${market.qps} 请求 / 秒`
+          item.status?.manual && item.status.interval
+            ? `约 ${item.status.interval} 秒 / 批`
+            : `上限 ${item.status.market.qps} 请求 / 秒`
         }}</span>
         <span
-          >可用节点 {{ market.healthy_nodes }} / {{ market.total_nodes }}</span
+          >可用节点 {{ item.status.market.healthy_nodes }} /
+          {{ item.status.market.total_nodes }}</span
         >
         <span
           >最近成功
           {{
-            market.last_success_at == null ? "—" : time(market.last_success_at)
+            item.status.market.last_success_at == null
+              ? "—"
+              : time(item.status.market.last_success_at)
           }}</span
         >
       </div>
-      <p v-if="online && market?.error" class="resident-error">
-        采集错误：{{ market.error }}
+      <p v-if="online && item.status?.market?.error" class="resident-error">
+        采集错误：{{ item.status.market.error }}
       </p>
-      <p v-if="intradayError" class="resident-error" role="alert">
-        {{ intradayError }}
+      <p v-if="item.error" class="resident-error" role="alert">
+        {{ item.error }}
       </p>
     </section>
     <PerformanceStrip :sample="online ? sample : null" />
