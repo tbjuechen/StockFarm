@@ -42,9 +42,22 @@ watch(
     if (!ready) adjustment.value = "不复权";
   },
 );
+const shanghaiDay = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+});
+const provisional = computed(() => {
+  const bar = props.snapshot?.bar;
+  if (
+    !bar ||
+    bar.volume <= 0 ||
+    bar.trade_date <= (props.bars.at(-1)?.trade_date ?? 0)
+  )
+    return;
+  if (dateLabel(bar.trade_date) === shanghaiDay.format(new Date())) return bar;
+});
 const daily = computed(() =>
   adjustBars(
-    props.bars,
+    provisional.value ? [...props.bars, provisional.value] : props.bars,
     props.factors ?? [],
     props.adjustmentReady ? adjustment.value : "不复权",
   ),
@@ -121,7 +134,26 @@ function zoom(factor: number) {
     );
 }
 watch(ma, updateMA);
-watch(data, render, { flush: "post" });
+watch(
+  [data, period, adjustment, () => props.bars, () => props.factors],
+  ([rows, p, a, b, f], [old, op, oa, ob, of]) => {
+    const last = rows.at(-1);
+    if (
+      chart &&
+      provisional.value &&
+      last &&
+      p === op &&
+      a === oa &&
+      b === ob &&
+      f === of &&
+      rows.length === old.length &&
+      last.timestamp === old.at(-1)?.timestamp
+    ) {
+      chart.updateData({ ...last, turnover: last.turnover ?? undefined });
+    } else render();
+  },
+  { flush: "post" },
+);
 let resetOnReveal = false;
 watch(minute, (hidden) => {
   if (hidden) resetOnReveal = true;
@@ -217,7 +249,7 @@ onBeforeUnmount(() => {
         <option>后复权</option>
       </select>
       <span v-else-if="!minute" class="raw">不复权</span>
-      <div v-if="!minute && bars.length" class="tools">
+      <div v-if="!minute && daily.length" class="tools">
         <button
           :disabled="!averages.length"
           :aria-pressed="ma && !!averages.length"
@@ -239,12 +271,15 @@ onBeforeUnmount(() => {
       <Intraday v-if="snapshot" :snapshot="snapshot" />
       <div v-else class="empty">{{ status || "暂无分时数据" }}</div>
     </template>
-    <div v-else-if="!bars.length" class="empty">
+    <div v-else-if="!daily.length" class="empty">
       本地暂无日 K 数据。点击上方“{{ syncLabel }}”下载历史行情。
     </div>
-    <div v-show="!minute && bars.length">
+    <div v-show="!minute && daily.length">
       <div v-if="selected" class="legend">
         <b>{{ dateLabel(selected.trade_date) }}</b>
+        <span class="raw" v-if="selected.trade_date === provisional?.trade_date"
+          >分时暂算 · {{ snapshot?.time }}</span
+        >
         <span
           v-for="(label, key) in {
             open: '开',
