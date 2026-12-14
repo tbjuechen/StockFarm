@@ -16,6 +16,7 @@ from stockfarm.storage.repositories.bars.daily import (
     target_stock,
     trading_bounds,
 )
+from stockfarm.storage.repositories.instruments.metadata import backfill_readiness
 from stockfarm.workers.metadata.scheduler import SHANGHAI
 
 router = APIRouter(prefix="/api/daily", tags=["daily"])
@@ -60,6 +61,8 @@ def preview(request: Request, body: Backfill):
 
 @router.post("/backfill", status_code=202)
 async def backfill(request: Request, body: Backfill):
+    if not backfill_readiness(request.app.state.metadata.path)["daily"]:
+        raise HTTPException(409, "请先同步证券资料和交易日历")
     info = preview(request, body)
     if not info["pending"]:
         raise HTTPException(409, "所选区间没有需要回补的交易日")
@@ -71,6 +74,11 @@ async def backfill(request: Request, body: Backfill):
 
 @router.post("/pipeline/{action}", status_code=202)
 async def pipeline(request: Request, action: Literal["bootstrap", "update"]):
+    if (
+        action == "update"
+        and not backfill_readiness(request.app.state.metadata.path)["daily"]
+    ):
+        raise HTTPException(409, "请先同步证券资料和交易日历")
     run_id = request.app.state.metadata.request_pipeline(action, cutoff().isoformat())
     if not run_id:
         raise HTTPException(409, "同一数据源或互斥任务正在执行")

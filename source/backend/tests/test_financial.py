@@ -115,12 +115,16 @@ def test_platform_backfill(tmp_path, monkeypatch):
             db.execute("BEGIN IMMEDIATE")
             task = client.post(url, json=params)
             assert task.status_code == 202
-            assert client.get("/api/processes/history").json()["financial_busy"]
+            state = client.get("/api/processes/history").json()
+            assert state["financial_busy"] and not state["pipeline_busy"]
+            assert not state["busy_sources"]
             cancel = f"/api/processes/{task.json()['id']}/cancel"
             assert client.post(cancel).status_code == 202
             wait_state(client, "cancelled")
             db.rollback()
         assert client.get("/api/financial/status").json()["batches"] == 0
+        ready = client.get("/api/processes/history").json()["ready"]
+        assert ready == {"financial": True, "daily": True}
         task = client.post(url, json=params)
         assert task.status_code == 202
         assert client.post(url, json=params).status_code == 409
@@ -135,3 +139,18 @@ def test_platform_backfill(tmp_path, monkeypatch):
         assert body["records"]["income"]["dataset"] == "BINCOME"
         assert client.post(url, json=params).status_code == 202
         assert wait_state(client, "succeeded")["transfers"]["1"]["total"] == 0
+
+
+def test_missing_metadata_blocks_backfills(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    with TestClient(app) as client:
+        state = client.get("/api/processes/history").json()
+        assert state["ready"] == {"financial": False, "daily": False}
+        assert (
+            client.post("/api/financial/backfill", json={"end": 2020}).status_code
+            == 409
+        )
+        assert client.post("/api/daily/pipeline/update").status_code == 409
+        for source in ("tdx", "baostock", "qlib"):
+            body = {"source": source, "start": "2020-01-01", "end": "2020-01-02"}
+            assert client.post("/api/daily/backfill", json=body).status_code == 409

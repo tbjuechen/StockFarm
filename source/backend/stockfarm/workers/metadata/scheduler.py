@@ -64,12 +64,17 @@ class MetadataScheduler:
     def blocked(self, source: str) -> bool:
         if self.running or self.requested.is_set():
             return True
+        # F10 takes a symbol snapshot and never uses the market writer.
+        if source == "f10":
+            return bool(self.jobs.keys() & {"offline", "f10"})
+        if source in ("bootstrap", "update"):
+            return bool(self.jobs.keys() - {"f10"})
         # Composite tasks refresh mappings and use multiple providers.
         if not self.jobs:
             return False
         return (
             source in self.jobs
-            or source in ("bootstrap", "update", "metadata", "offline")
+            or source in ("metadata", "offline")
             or bool(self.jobs.keys() & {"bootstrap", "update", "offline"})
         )
 

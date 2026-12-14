@@ -1,4 +1,6 @@
+import json
 import time
+import zlib
 
 import psutil
 import pytest
@@ -7,6 +9,7 @@ from test_archive import fixture, seed
 from test_qlib import CAL, DAY, NEXT, full
 
 from stockfarm.main import app
+from stockfarm.providers.eastmoney.f10 import TABLES, page_file
 from stockfarm.storage.repositories.bars.daily import store
 
 
@@ -52,6 +55,19 @@ def test_independent_backfills_share_writer(tmp_path, monkeypatch, cancel):
             "tdx",
             "qlib",
         ]
+        if cancel is None:
+            cache = tmp_path / "f10" / "pages"
+            cache.mkdir(parents=True)
+            empty = zlib.compress(
+                json.dumps({"count": 0, "pages": 1, "data": []}).encode()
+            )
+            for table in TABLES:
+                page_file(cache, table, 2020, 1).write_bytes(empty)
+            response = client.post(
+                "/api/financial/backfill", json={"start": 2020, "end": 2020}
+            )
+            assert response.status_code == 202
+            wait(client, response.json()["id"], "state", "succeeded")
         if cancel == "crash":
             pid = client.get("/api/processes/" + tdx).json()["writer_pid"]
             psutil.Process(pid).kill()

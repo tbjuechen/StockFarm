@@ -4,6 +4,8 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from stockfarm.storage.repositories.instruments.metadata import backfill_readiness
+
 router = APIRouter(prefix="/api/processes", tags=["processes"])
 
 
@@ -23,6 +25,13 @@ async def history(
     manager = request.app.state.processes
     page = await asyncio.to_thread(manager.history.page, scope, limit, offset)
     scheduler = request.app.state.metadata
+    page["ready"] = (
+        await asyncio.to_thread(backfill_readiness, scheduler.path)
+        if "offline" not in scheduler.jobs
+        else {"daily": False, "financial": False}
+    )
+    page["pipeline_busy"] = scheduler.blocked("bootstrap")
+    page["market_busy"] = scheduler.blocked("metadata")
     page["financial_busy"] = scheduler.blocked("f10")
     page["busy_sources"] = [
         source for source in ("tdx", "qlib", "baostock") if scheduler.blocked(source)
