@@ -129,3 +129,12 @@ uv run --locked --directory source/backend python -m stockfarm.offline export "$
 ### 分时留存
 
 全市场采集运行时，按证券、来源交易日和分钟保存 09:30–11:30、13:00–15:00 内每分钟最后收到的有效报价至 data/intraday.db。同一分钟按来源时间取最新，累计成交量为股，累计成交额接口返回元。停机或没有报价的分钟不补齐。通过 GET /api/intraday/600000.SH/history?day=20261215 查询，省略 day 返回最近有数据的一天。自选股最新视图每 10 秒读取本地报价，历史日期使用日 K。
+
+## 自动打包
+
+[Package StockFarm](.github/workflows/package.yml) 在提交到 main、推送 v 开头的标签、创建或更新 PR 及手动运行时分别打包前后端。在 GitHub Actions 对应运行的 Artifacts 区域下载。
+
+- `stockfarm-frontend` 包含构建后的静态文件。解压至站点根目录，将同域的 `/api/` 请求原样反向代理到后端。
+- `stockfarm-backend` 包含 Python 源码、数据库迁移和依赖锁文件。安装 uv 后在解压根目录执行 `uv run --locked --no-dev --directory source/backend uvicorn stockfarm.main:app`。首次运行需下载依赖。升级时可用 `STOCKFARM_DATA_DIR` 指定独立的持久化数据目录。
+
+工作流只发布构建产物，不自动部署到服务器。

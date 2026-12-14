@@ -1,0 +1,67 @@
+name: Package StockFarm
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: source/frontend/package-lock.json
+      - run: npm ci --prefix source/frontend
+      - run: npm run build --prefix source/frontend
+      - run: test -s source/frontend/dist/index.html
+      - uses: actions/upload-artifact@v6
+        with:
+          name: stockfarm-frontend
+          path: source/frontend/dist/
+          if-no-files-found: error
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: '3.12'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.13'
+      - run: uv run --locked --directory source/backend ruff check stockfarm tests
+      - run: uv run --locked --directory source/backend ruff format --check stockfarm tests
+      - run: uv run --locked --directory source/backend --extra offline pytest -q
+      - name: Stage tracked backend files and verify the isolated application
+        shell: bash
+        env:
+          STOCKFARM_METADATA_AUTO: '0'
+          STOCKFARM_MARKET_AUTO: '0'
+          STOCKFARM_INCREMENTAL_AUTO: '0'
+        run: |
+          mkdir package
+          git archive HEAD source/backend/{stockfarm,pyproject.toml,uv.lock,README.md} | tar -x -C package
+          export STOCKFARM_DATA_DIR="$RUNNER_TEMP/smoke-data"
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/smoke-venv" PYTHONDONTWRITEBYTECODE=1
+          uv run --locked --no-dev --directory package/source/backend python - <<'PY'
+          from fastapi.testclient import TestClient
+          from stockfarm.main import app
+          with TestClient(app) as client:
+              assert client.get("/api/health").json() == {"status": "ok"}
+          PY
+      - uses: actions/upload-artifact@v6
+        with:
+          name: stockfarm-backend
+          path: package/
+          if-no-files-found: error
