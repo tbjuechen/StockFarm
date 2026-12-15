@@ -85,6 +85,8 @@ def evaluate(tree, inputs, mask):
                 "negative": np.negative,
                 "positive": np.positive,
             }[op](x)
+        # An active stock with pre-listing observations is still in the universe.
+        why[(mask == VALID) & (why == OUTSIDE)] = SHORT
         why[mask != 0] = mask[mask != 0]
         why[(why == 0) & ~np.isfinite(result)] = INVALID
         result[why != 0] = np.nan

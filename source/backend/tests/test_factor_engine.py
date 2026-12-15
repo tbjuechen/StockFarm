@@ -50,3 +50,86 @@ def test_results_and_publication(tmp_path):
     assert values(tmp_path, "avg")["items"][0]["value"] == 10.5
     assert collect(tmp_path, True)["bytes"] > 0
     assert values(tmp_path, "avg", release_id=first)["items"][0]["value"] == 10
+
+
+def test_code_change_and_new_listing(tmp_path):
+    from benchmarks.pipeline import sample
+
+    days = sample(tmp_path, 3, 570)
+    switch = 20250217
+    previous = days[days.index(switch) - 1]
+    with store(tmp_path) as db, db:
+        for i, code in enumerate(("300114", "302132"), 1):
+            db.execute(
+                "UPDATE meta.instruments SET exchange='SZ',symbol=?,code=? WHERE id=?",
+                (code + ".SZ", code, i),
+            )
+        db.execute("UPDATE meta.instruments SET list_date=? WHERE id=3", (switch,))
+        db.execute("UPDATE bars_1d SET high=300000, close=100000*instrument_id")
+    with reg.catalog(tmp_path, True) as db:
+        job = reg.register(db, "change", "收益", "RET(close,1)", {})
+    publish(tmp_path, start(tmp_path, job["job_id"]))
+    result = values(tmp_path, "change", day=switch)
+    assert result["total"] == 2
+    assert result["coverage"][0]["listed"] == 2
+    assert result["items"][1]["reason"] == "窗口不足"
+    assert result["items"][0]["value"] == 1.0
+    for code in ("300114.SZ", "302132.SZ"):
+        pair = values(tmp_path, "change", code, previous, switch)["items"]
+        assert [item["symbol"] for item in pair] == ["300114.SZ", "302132.SZ"]
+        assert pair[-1] == result["items"][0]
+    assert (
+        preview(tmp_path, "adj_close", "302132.SZ", day=switch)["items"][0]["reason"]
+        == "复权未核对"
+    )
+
+
+def test_correction_and_append_match_full_and_scalar(tmp_path):
+    from benchmarks.pipeline import add, sample
+
+    days = sample(tmp_path, 6, 310)
+    with reg.catalog(tmp_path, True) as db:
+        job = reg.register(db, "score", "排名", "rank(ret(close,5))", {})
+    initial = start(tmp_path, job["job_id"])
+    publish(tmp_path, initial)
+    correction = days[30]
+    with store(tmp_path) as db, db:
+        db.execute(
+            "UPDATE bars_1d SET low=50000, close=50000 WHERE trade_date=? AND instrument_id=2",
+            (correction,),
+        )
+        changed(db, "prices", correction, correction)
+    add(tmp_path, days[-1:], 6)
+    with reg.catalog(tmp_path, True) as db:
+        inc, full = (
+            reg.enqueue(db, job["version_id"], m) for m in ("incremental", "full")
+        )
+    plan = start(tmp_path, inc)
+    inc_id = publish(tmp_path, plan)
+    assert plan[3][days[100] // 100] == initial[3][days[100] // 100]
+    assert plan[3][correction // 100][0] != initial[3][correction // 100][0]
+    publish(tmp_path, start(tmp_path, full))
+
+    def price(d, pk):
+        if pk == 2 and d == correction:
+            return 5.0
+        return (100000 + pk * d % 90000) / 10000
+
+    for pk in range(1, 7):
+        code = f"{599999 + pk}.SH"
+        actual = values(tmp_path, "score", code)
+        prior = values(tmp_path, "score", code, release_id=inc_id)
+        assert actual["items"] == prior["items"]
+        assert actual["coverage"] == prior["coverage"]
+        for i, row in enumerate(actual["items"]):
+            assert row["day"] == days[i]
+            if i < 5:
+                assert row["value"] is None and row["reason"] == "窗口不足"
+            else:
+                returns = [
+                    price(days[i], j) / price(days[i - 5], j) - 1 for j in range(1, 7)
+                ]
+                value = returns[pk - 1]
+                lower = sum(r < value for r in returns)
+                ties = sum(r == value for r in returns)
+                assert row["value"] == (lower + (ties - 1) / 2) / 5
