@@ -204,8 +204,16 @@ def topology(request: Request, key: str, version_id: str | None = None):
         version = dict(row)
         bindings = reg.dependencies(db, version["id"])
         tree = parse(version["formula"], bindings)
+        with store(request.app.state.factors.root) as market:
+            stale_ids = reg.stale_versions(reg.versions(db), calendar(market)[1])
+        status = "unavailable" if version.get("state") == "failed" else ("stale" if version["id"] in stale_ids else "normal")
+        refs = []
+        for candidate in db.execute("SELECT v.id,v.key,v.revision,f.name FROM factor_versions v JOIN factors f USING(key)"):
+            if candidate["id"] == version["id"]: continue
+            if version["id"] in reg.dependencies(db, candidate["id"]):
+                refs.append({"key": candidate["key"], "name": candidate["name"], "version_id": candidate["id"], "revision": candidate["revision"]})
         nodes = [{"id": "factor:" + key, "type": "factor", "label": version["name"],
-                  "key": key, "version_id": version["id"], "revision": version["revision"]}]
+                  "key": key, "version_id": version["id"], "revision": version["revision"], "status": status, "referenced_by": refs}]
         edges = []
         seen = {nodes[0]["id"]}
         seq = 0
@@ -219,7 +227,7 @@ def topology(request: Request, key: str, version_id: str | None = None):
                     dep = db.execute("SELECT key,name,revision FROM factor_versions WHERE id=?", (bindings[node.value],)).fetchone()
                     ident = "factor:" + node.value + ":" + bindings[node.value]
                     item = {"id": ident, "type": "factor", "label": dep["name"] if dep else node.value,
-                            "key": node.value, "version_id": bindings[node.value], "revision": dep["revision"] if dep else None}
+                            "key": node.value, "version_id": bindings[node.value], "revision": dep["revision"] if dep else None, "status": "normal"}
                 else:
                     return
             elif node.op == "number":
@@ -235,7 +243,7 @@ def topology(request: Request, key: str, version_id: str | None = None):
                 for child in node.args:
                     add(child, ident)
         add(tree, "factor:" + key)
-        return {"root": nodes[0], "nodes": nodes, "edges": edges}
+        return {"root": nodes[0], "nodes": nodes, "edges": edges, "referenced_by": refs}
 
 
 @router.get("/jobs/{job}")
