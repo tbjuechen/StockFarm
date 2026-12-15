@@ -8,6 +8,7 @@ import sys
 from contextlib import suppress
 
 from stockfarm.services.factors.market import calendar
+from stockfarm.services.factors.results import collect
 from stockfarm.storage.repositories import factors as reg
 from stockfarm.storage.repositories.bars.daily import store
 from stockfarm.storage.repositories.changes import cursor
@@ -147,7 +148,12 @@ class FactorWorker:
                 await asyncio.sleep(0.05)
 
     async def run(self):
-        await asyncio.to_thread(recover, self.root)
+        async with self.lock, self.readers:
+            await asyncio.to_thread(recover, self.root)
+            try:
+                await asyncio.to_thread(collect, self.root, True)
+            except Exception:
+                logger.exception("未完成因子结果清理，保留待删记录供下次重试")
         while True:
             await self.wake.wait()
             self.wake.clear()

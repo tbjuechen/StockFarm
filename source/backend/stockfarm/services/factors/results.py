@@ -97,7 +97,7 @@ def collect(root, execute=False):
         if execute:
             db.executemany("DELETE FROM factor_releases WHERE id=?", expired)
             db.execute(
-                "DELETE FROM coverage_months WHERE NOT EXISTS(SELECT 1 FROM release_months WHERE block_id=coverage_months.id)"
+                "DELETE FROM coverage_months WHERE id NOT IN (SELECT block_id FROM release_months)"
             )
         pending = list(db.execute("SELECT version_id FROM pending_delete"))
         versions = list(db.execute("SELECT id FROM factor_versions"))

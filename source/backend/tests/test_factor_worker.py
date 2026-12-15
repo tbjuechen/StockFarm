@@ -106,3 +106,31 @@ def test_same_cursor_rebuild_propagates_and_start_date_invalidates(
     with TestClient(app):
         newest = wait_for(tmp_path, "double", second["current_release"])
         assert newest["first_date"] == 20261211
+
+
+def test_restart_cleans_abandoned_blocks_and_pending_files(tmp_path, monkeypatch):
+    from test_factor_engine import start
+
+    from stockfarm.services.factors.engine import publish
+    from stockfarm.storage.repositories import tiles
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    populate(tmp_path)
+    with reg.catalog(tmp_path, True) as db:
+        one = reg.register(db, "keep", "保留", "close", {})
+        two = reg.register(db, "discard", "删除", "close", {})
+    for job in (one, two):
+        publish(tmp_path, start(tmp_path, job["job_id"]))
+    with reg.catalog(tmp_path, True) as db:
+        reg.remove(db, "discard")
+        interrupted = reg.enqueue(db, one["version_id"], "full")
+    orphan = start(tmp_path, interrupted)[3][202612][0]
+    old = values(tmp_path, "keep")["release_id"]
+    with TestClient(app):
+        wait_for(tmp_path, "keep", old)
+        assert not tiles.path(tmp_path, two["version_id"]).exists()
+        with tiles.blocks(tmp_path, one["version_id"]) as db:
+            assert not db.execute(
+                "SELECT 1 FROM tiles WHERE block=?", (orphan,)
+            ).fetchone()
+        assert values(tmp_path, "keep", release_id=old)["items"][0]["value"] == 10
