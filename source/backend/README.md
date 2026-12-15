@@ -155,6 +155,8 @@ curl -X POST http://127.0.0.1:8000/api/daily/plan \
 | --- | --- |
 | `metadata.db` | 证券资料、代码映射、交易日历、交易状态、数据源及同步版本 |
 | `daily.db` | 不复权日 K、估值、停牌原始字段、复权因子与回补检查点 |
+| `factors.db` | 因子版本、证券列、任务、发布与按月覆盖清单 |
+| `factors/<version_id>.db` | 按需创建，每个公式版本独立存放按月压缩的结果 |
 | `system.db` | 进程历史与日志、同步任务、检查点、缺口与错误 |
 | `user.db` | 自选分组、自选股与中证指数成分快照 |
 | `financial.db` | 东方财富 F10 报表、主要指标与导入记录 |
@@ -186,7 +188,15 @@ curl -X POST http://127.0.0.1:8000/api/daily/plan \
 - **实时调度** · 计划由独立子进程通过 asyncio 管理两路采集。秒级池默认最多 500 只，每秒一轮。全市场默认每批 500 只、每秒一批。腾讯总目标为 2 QPS，以上均为拟定的可配置默认值。
 - **回补** · 独立进程按交易日或股票批次写入行情，按日核对覆盖。增量模式检查首次运行前、停机期间和尾部的缺口。全量模式重新获取指定区间，校验通过后覆盖。日 K 来源为 BaoStock，秒级快照缺失单独记录。
 
-统计、因子、回测、模拟盘和 AI 策略留到后续阶段。进程边界与数据口径见[架构设计](../../docs/architecture.md)。
+## 日频因子服务
+
+[因子 API](stockfarm/api/factors.py)挂载于 `/api/factors`。可先访问 `GET /api/factors/readiness` 核对行情范围，`POST /api/factors/validate` 校验表达式，注册时传入校验返回的 `bindings` 和唯一的 `Idempotency-Key` 请求头。HTTP 202 表示已入队。查询已发布结果时使用 `GET /api/factors/{key}/values`，翻页时带上首次返回的 `release_id`。
+
+- `STOCKFARM_FACTOR_AUTO=0` 暂停自动追赶。手动排队和已登记任务仍执行。
+- `STOCKFARM_FACTOR_START=YYYYMMDD` 设置开放日历的起算下界。更改后重新核对范围。在此之前上市且无法核实历史复权的证券，后复权值保留为空。
+- `POST /api/factors/maintenance/gc` 预览回收量，加 `?execute=true` 执行。外部手工修订行情后，调用 `POST /api/factors/maintenance/reconcile` 排队全量核对所有版本。
+
+[验证记录](../../docs/factor-implementation.md)包含压测命令和当前限制。统计、回测、模拟盘和 AI 策略留到后续阶段。进程边界与数据口径见[架构设计](../../docs/architecture.md)。
 
 ## 开发检查
 
