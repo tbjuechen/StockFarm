@@ -58,6 +58,7 @@ def next_delay(snapshot, now):
 class MetadataScheduler:
     def __init__(self, manager):
         self.manager = manager
+        self.factors = None
         self.pending = None
         self.path = data_directory() / "metadata.db"
         self.settings_path = self.path.with_name("schedule.json")
@@ -128,6 +129,8 @@ class MetadataScheduler:
 
     async def import_file(self, run, upload):
         try:
+            if self.factors:
+                await self.factors.drain()
             # The resident writer holds both WAL connections even when idle.
             await self.manager.writes.close()
             await self.manager.execute(
@@ -154,6 +157,8 @@ class MetadataScheduler:
                 await self.manager.writes.start()
             finally:
                 self.jobs.pop("offline", None)
+                if self.factors:
+                    self.factors.wake.set()
                 self.idle.set()
 
     def request_pipeline(
@@ -300,6 +305,8 @@ class MetadataScheduler:
             logger.exception("Daily backfill interrupted")
         finally:
             self.jobs.pop(run.options["source"])
+            if self.factors:
+                self.factors.wake.set()
             if not self.jobs:
                 self.idle.set()
 
@@ -421,3 +428,5 @@ class MetadataScheduler:
                 logger.exception("Metadata refresh failed, retaining cached data")
             finally:
                 self.running = False
+                if self.factors:
+                    self.factors.wake.set()

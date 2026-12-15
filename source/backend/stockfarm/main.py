@@ -20,6 +20,7 @@ from .services.source_health import SourceHealth
 from .storage.backends.sqlite import data_directory, initialize_databases
 from .storage.repositories.bars.daily import ensure_index
 from .storage.repositories.processes import History
+from .workers.factors.scheduler import FactorWorker
 from .workers.metadata.scheduler import MetadataScheduler
 
 
@@ -46,10 +47,16 @@ async def lifespan(app: FastAPI):
     if os.getenv("STOCKFARM_MARKET_AUTO", "1") != "0":
         await app.state.market.start()
         await app.state.priority.start()
+    app.state.factors = FactorWorker(app.state.metadata)
+    app.state.metadata.factors = app.state.factors
+    factors = create_task(app.state.factors.run())
     worker = create_task(app.state.metadata.run())
     try:
         yield
     finally:
+        factors.cancel()
+        with suppress(CancelledError):
+            await factors
         worker.cancel()
         await app.state.priority.close()
         await app.state.market.close()

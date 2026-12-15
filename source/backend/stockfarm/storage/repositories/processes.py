@@ -78,11 +78,18 @@ class History:
             for key, raw in pending:
                 run = json.loads(raw)
                 committed = key in confirmed
+                if run.get("datasets") == ["factor"]:
+                    with connection(self.path.with_name("factors.db")) as factors:
+                        committed = bool(
+                            factors.execute(
+                                "SELECT 1 FROM factor_releases WHERE run_id=?", (key,)
+                            ).fetchone()
+                        )
                 state = "failed"
                 message = "上次服务异常退出，任务中断"
                 if committed:
                     state = "succeeded"
-                    message = "已从元数据版本确认事务提交"
+                    message = "已从发布版本确认事务提交"
                     run["step"] = len(run["stages"])
                 elif run["state"] == "committing":
                     state = "unknown"
@@ -160,7 +167,7 @@ class History:
                            WHERE l.run_id = r.id AND l.message LIKE '%BaoStock 10001011%'
                        )
                 FROM process_runs r
-                WHERE json_extract(r.summary, '$.datasets[0]') <> 'bars_1d'
+                WHERE json_extract(r.summary, '$.datasets[0]') IN ('trading_calendar','instruments','instrument_status','industries')
                   AND json_extract(r.summary, '$.state') <> 'cancelled'
                 ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1
             """).fetchone()
