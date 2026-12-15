@@ -3,7 +3,8 @@ from fastapi.testclient import TestClient
 
 from benchmarks.pipeline import run, sample
 from stockfarm.main import app
-from stockfarm.services.factors.diagnosis import evaluate
+from stockfarm.services.factors import diagnosis
+from stockfarm.services.factors.diagnosis import composite, evaluate, for_bucket
 from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories import factors as reg
 from stockfarm.storage.repositories import watchlists
@@ -14,14 +15,14 @@ def test_direction_and_excess():
     x = np.tile(np.arange(30, dtype=float), (200, 1))
     prices = (1 + x / 10000) ** np.arange(200)[:, None]
     for sign in [1, -1]:
-        result = evaluate(x * sign, prices, list(range(200)), 1, 4)
+        result = for_bucket(evaluate(x * sign, prices, list(range(200)), 1), 5)
         assert result["direction"] == sign
         assert result["score"] == 3
         assert all(result["same"]) and all(result["matches"])
         assert result["signal"] == ("偏多" if sign == 1 else "偏空")
         assert result["segments"][0]["start"] == 120
-    assert evaluate(x, prices, list(range(200)), 60, 0) is None
-    assert evaluate(x * 0, prices, list(range(200)), 1, 0) is None
+    assert evaluate(x, prices, list(range(200)), 60) is None
+    assert evaluate(x * 0, prices, list(range(200)), 1) is None
 
 
 def test_stock_diagnosis(tmp_path, monkeypatch):
@@ -44,22 +45,50 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
     with TestClient(app) as c:
         r = c.get(url)
         assert r.status_code == 200, r.text
-        report = r.json()
+        assert r.json()["missing"] == 2 and not r.json()["items"]
+        report = c.post(url).json()
+        assert report["filled"] == 2
+
+        def forbidden(*args):
+            raise AssertionError("read must not recompute")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(diagnosis, "panel", forbidden)
+            patch.setattr(diagnosis, "evaluate", forbidden)
+            assert c.post(url).json()["filled"] == 0
+            assert (
+                c.get(url.replace("600000", "600001") + "?horizon=10").json()["items"][
+                    1
+                ]["test"]["observations"]
+                == 23
+            )
+            assert c.get(url + "?page=1").json()["summary"] == report["summary"]
+
         assert report["count"] == 32
         avg, move = report["items"]
         assert avg["percentile"] is None
         assert avg["description_only"] and avg["test"] is None
-        assert move["value"] == move["history"][-1]
+        assert move["value"] is not None
         assert len(move["test"]["segments"]) == 8
         assert move["test"]["observations"] == 47
         assert c.get(url + "?pool=top2000").json()["count"] == 0
-        outside = c.get(url + f"?pool={gid}").json()
+        outside = c.post(url + f"?pool={gid}").json()
         assert outside["count"] == 1 and outside["items"][0]["value"] is None
+        with connection(tmp_path / "user.db") as db, db:
+            watchlists.save(db, gid, days[-2], {"600000.SH": "changed"})
+        changed = c.get(url + f"?pool={gid}").json()
+        assert changed["missing"] == 2 and not changed["items"]
+        assert c.get(url).json()["missing"] == 0
+        with reg.catalog(tmp_path, True) as db:
+            db.execute("DELETE FROM diagnosis_results WHERE pool='all' AND key='move'")
+        partial = c.get(url).json()
+        assert partial["missing"] == 1 and partial["summary"] is None
+        assert c.post(url).json()["filled"] == 1
         assert c.get(url + "?horizon=0").status_code == 409
 
         with reg.catalog(tmp_path, True) as db:
             db.execute("UPDATE factors SET archived=1 WHERE key='entry'")
-        no_price = c.get(url).json()
+        no_price = c.post(url).json()
         assert "adj_open" in no_price["message"]
         assert no_price["items"][1]["test"] is None
         assert no_price["items"][1]["value"] == move["value"]
@@ -67,3 +96,49 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
             db.execute("UPDATE factor_releases SET cursor='{}'")
         stale = c.get(url).json()
         assert stale["skipped"] == 2 and not stale["items"]
+
+
+def test_majority_and_quality_weights():
+    def item(avg, hits, score):
+        result = for_bucket(
+            {
+                "win_rates": [0.5],
+                "groups": [avg],
+                "score": score,
+                "segments": [{"means": [avg if i < hits else -avg]} for i in range(8)],
+            },
+            1,
+        )
+        return {"description_only": False, "test": result}
+
+    rows = [item(1, 5, 0), item(-1, 6, 2), item(1, 4, 3), item(1, 8, None)]
+    assert composite(rows)["score"] == -50
+    assert composite(rows[2:])["score"] is None
+    assert composite([rows[0]] * 12 + [rows[1]])["score"] == 60
+
+
+def test_equal_weight_groups():
+    # Unequal group sizes, so the benchmark must weight each stock equally.
+    x = np.tile(np.arange(31, dtype=float), (200, 1))
+    prices = (1 + x / 10000) ** np.arange(200)[:, None]
+    result = evaluate(x, prices, list(range(200)), 1)
+    np.testing.assert_allclose(
+        result["groups"],
+        (np.array([3, 9.5, 15.5, 21.5, 27.5]) - 15) / 10000,
+        atol=1e-12,
+    )
+
+
+def test_market_cap_tag(tmp_path):
+    days = sample(tmp_path, 501, 3)
+    with store(tmp_path) as db, db:
+        db.execute(
+            "INSERT INTO qlib_daily(instrument_id,trade_date,total_mv,factor_base) SELECT id,?,id,1 FROM meta.instruments",
+            (days[-2],),
+        )
+        mapping = dict(db.execute("SELECT symbol,id FROM meta.instruments"))
+        _, stamp, members = diagnosis.universe(
+            tmp_path, db, "top500", days[-2], mapping
+        )
+        assert stamp == days[-2] and len(members) == 500 and "600000.SH" not in members
+        assert not diagnosis.universe(tmp_path, db, "top500", days[-1], mapping)[2]

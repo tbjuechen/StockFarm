@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from stockfarm.services.factors import operators
-from stockfarm.services.factors.diagnosis import diagnosis
+from stockfarm.services.factors.diagnosis import HORIZONS, diagnosis
 from stockfarm.services.factors.formula import (
     CROSS,
     FIELDS,
@@ -259,6 +259,7 @@ async def reconcile(request: Request):
 
 
 @router.get("/diagnosis/stock/{symbol}")
+@router.post("/diagnosis/stock/{symbol}")
 async def stock_diagnosis(
     request: Request,
     symbol: str,
@@ -266,13 +267,15 @@ async def stock_diagnosis(
     horizon: int = 5,
     page: int = Query(0, ge=0),
 ):
-    if horizon not in (1, 5, 10, 20, 60):
+    if horizon not in HORIZONS:
         raise ValueError("持有期无效")
     worker = request.app.state.factors
-    async with worker.readers:
-        return await asyncio.to_thread(
-            diagnosis, worker.root, symbol, pool, horizon, page
-        )
+    if request.method == "POST":
+        async with worker.readers:
+            return await asyncio.to_thread(
+                diagnosis, worker.root, symbol, pool, horizon, page, fill=True
+            )
+    return await asyncio.to_thread(diagnosis, worker.root, symbol, pool, horizon, page)
 
 
 @router.get("/{key}/values")

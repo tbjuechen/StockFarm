@@ -91,6 +91,7 @@ def restore(source: Path, target: Path):
                 10,
                 11,
                 12,
+                13,
                 VERSION,
             ):
                 raise ValueError("离线包版本不匹配")
