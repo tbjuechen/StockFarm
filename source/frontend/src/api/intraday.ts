@@ -17,29 +17,9 @@ export interface Snapshot {
   }[];
 }
 
-export interface NodeStatus {
-  name: string;
-  state: "ok" | "cooldown";
-  cooldown: number;
-  error: string;
-}
-
-export interface FeedStatus {
-  state: "connecting" | "ok" | "retrying" | "backoff" | "paused";
-  node: string;
-  healthy_nodes: number;
-  total_nodes: number;
-  failures: number;
-  retry_in: number;
-  last_error: string;
-  updated_at: number | null;
-  nodes: NodeStatus[];
-}
-
 export function useIntraday(quote: Ref<Quote | undefined>) {
   const snapshot = shallowRef<Snapshot>();
-  const source = ref<"tencent" | "local" | "retained" | null>(null);
-  const feed = shallowRef<FeedStatus>();
+  const source = ref<"local" | "retained" | null>(null);
   let timer: number,
     generation = 0,
     activeSymbol = "";
@@ -51,7 +31,6 @@ export function useIntraday(quote: Ref<Quote | undefined>) {
       activeSymbol = stock?.symbol ?? "";
       snapshot.value = undefined;
       source.value = null;
-      feed.value = undefined;
     }
     if (!stock || stock.status !== "LISTED" || document.hidden) return;
     const path = "intraday/" + encodeURIComponent(stock.symbol) + "/heartbeat";
@@ -61,27 +40,15 @@ export function useIntraday(quote: Ref<Quote | undefined>) {
       try {
         const data = await request<{
           snapshot: Snapshot | null;
-          error: boolean;
-          source?: "tencent" | "local" | null;
           version: string;
-          status?: FeedStatus;
         }>(path + "?version=" + version, "POST");
         if (id !== generation) return;
         version = data.version;
         if (data.snapshot) snapshot.value = data.snapshot;
-        source.value =
-          data.source ??
-          (snapshot.value
-            ? data.error || data.status?.state !== "ok"
-              ? "retained"
-              : "tencent"
-            : null);
-        feed.value = data.status;
+        source.value = version ? "local" : null;
+        if (!version) snapshot.value = undefined;
       } catch {
-        if (id === generation) {
-          if (source.value === "tencent") source.value = "retained";
-          feed.value = undefined;
-        }
+        if (id === generation && snapshot.value) source.value = "retained";
       }
       if (id === generation)
         timer = window.setTimeout(
@@ -98,5 +65,5 @@ export function useIntraday(quote: Ref<Quote | undefined>) {
     clearTimeout(timer);
     document.removeEventListener("visibilitychange", resume);
   });
-  return { snapshot, source, feed };
+  return { snapshot, source };
 }

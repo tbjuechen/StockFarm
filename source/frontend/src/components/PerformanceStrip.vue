@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { bytes, type PerformanceSample } from "../api/processes";
 const databases = {
-  intraday: "全市场分时",
-  snapshots: "看板分时",
+  intraday: "分时",
   daily: "日 K",
   financial: "财务",
   factors: "因子",

@@ -135,7 +135,7 @@ curl -X POST http://127.0.0.1:8000/api/daily/plan \
 进程管理每秒请求一次 `GET /api/processes/history?performance=true`。多个页面共用采样结果，不单独启动监控进程，也不保存性能历史。首次打开或间隔超过 5 秒时，速率和 CPU 等待第二次采样。
 
 - 系统显示整机 CPU 和内存使用率。网络显示整机所有接口的收发速率，包含回环流量。
-- StockFarm 汇总后端及采样时存活的子孙进程。默认常驻进程包括 API、共享写库和全市场采集进程。分时同步在 API 内异步执行，不增加操作系统进程数。`GET /api/processes/history?performance=true` 通过 `resident` 返回常驻进程 PID、写库忙闲和订阅状态。CPU 以整机逻辑核总算力为分母，内存为常驻内存 RSS 之和，共享页可能重复计算。短于采样间隔的进程可能漏计。
+- StockFarm 汇总后端及采样时存活的子孙进程。默认常驻进程包括 API、共享写库、全市场和实时采集进程。`GET /api/processes/history?performance=true` 通过 `resident` 返回常驻进程 PID、写库忙闲和订阅状态。CPU 以整机逻辑核总算力为分母，内存为常驻内存 RSS 之和，共享页可能重复计算。短于采样间隔的进程可能漏计。
 - SQLite 读统计每秒返回结果集的查询次数，写统计每秒受影响的行数，包括进程管理自身的读写及回滚前的变更。采集进程通过进度事件上报，批量入库时可能出现峰值。两项指标反映应用层负载，无法直接换算为磁盘吞吐量。
 
 ## 首次启动与重启
@@ -160,8 +160,7 @@ curl -X POST http://127.0.0.1:8000/api/daily/plan \
 | `system.db` | 进程历史与日志、同步任务、检查点、缺口与错误 |
 | `user.db` | 自选分组、自选股与中证指数成分快照 |
 | `financial.db` | 东方财富 F10 报表、主要指标与导入记录 |
-| `snapshots.db` | 腾讯看板按标的和交易日保存的分时序列 |
-| `intraday.db` | 腾讯全市场分钟采样及最新报价 |
+| `intraday.db` | 全市场与实时采集共用的分钟序列及最新报价 |
 
 查看 [数据库迁移](stockfarm/storage/migrations)。如需单独初始化数据库，可运行 `uv run --locked python -m stockfarm.storage`。
 
@@ -182,8 +181,8 @@ curl -X POST http://127.0.0.1:8000/api/daily/plan \
 ### 实现约定
 
 - **元数据** · 单独判断是否已有有效元数据版本。首次同步失败后仍需重试。
-- **看板心跳** · `POST /api/intraday/{symbol}/heartbeat?version=...` 订阅本地在市股票或上证指数。返回 `version`、`snapshot`、`source` 和 `error`。尚未收到数据或版本未变时快照为空；来源独立于数据版本。打开个股后独立按秒获取，休市也不受全市场开关控制；连续 6 秒没有心跳即停止发起请求。每只标的最新分时写入 `snapshots.db`，远端未返回或失败时可回退到本地快照。
-- **全市场批采** · API 启动时默认拉起独立子进程（`stockfarm.workers.realtime.market`，不占用 API 事件循环，崩溃自动重启；测试环境可设 `STOCKFARM_MARKET_AUTO=0` 关闭）。开市期间以独立的 1 QPS 节拍轮转沪深在市 A 股，每批最多 500 只，在 `qt.gtimg.cn` 和 `web.sqt.gtimg.cn` 之间轮询负载均衡。批量报价不覆盖个股分时。状态（含 PID）通过 `GET /api/processes/history?performance=true` 的 `resident.market` 返回，进程页置顶显示；个股秒级更新（`resident.intraday`）与其节点、QPS 互相独立。个股分时按「标的 + 交易日」写入 `snapshots.db` 的 `intraday_days`。
+- **看板心跳** · `POST /api/intraday/{symbol}/heartbeat?version=...` 订阅本地在市股票或上证指数。返回 `version`、`snapshot`、`source` 和 `error`。尚未收到数据或版本未变时快照为空；来源独立于数据版本。可见页面每秒续期，6 秒无心跳后退出临时订阅。API 仅读取 intraday.db。
+- **全市场批采** · API 启动时默认拉起独立子进程（`stockfarm.workers.realtime.market`，不占用 API 事件循环，崩溃自动重启；测试环境可设 `STOCKFARM_MARKET_AUTO=0` 关闭）。开市期间以独立的 1 QPS 节拍轮转沪深在市 A 股，每批最多 500 只，在 `qt.gtimg.cn` 和 `web.sqt.gtimg.cn` 之间轮询负载均衡。全市场任务另以每秒最多一次的速度补齐当日缺失分钟。状态（含 PID）通过 `GET /api/processes/history?performance=true` 的 `resident.market` 返回，进程页置顶显示；个股秒级更新（`resident.intraday`）与其节点、QPS 互相独立。个股分时按「标的 + 交易日」写入 `snapshots.db` 的 `intraday_days`。
 - **休市控制** · 进程管理置顶栏通过 `POST /api/intraday/override?enabled=true` 临时开启休市全市场批采，传 `false` 恢复暂停。每 10 秒一批，开盘或重启后自动清除手动设置。
 - **实时调度** · 计划由独立子进程通过 asyncio 管理两路采集。秒级池默认最多 500 只，每秒一轮。全市场默认每批 500 只、每秒一批。腾讯总目标为 2 QPS，以上均为拟定的可配置默认值。
 - **回补** · 独立进程按交易日或股票批次写入行情，按日核对覆盖。增量模式检查首次运行前、停机期间和尾部的缺口。全量模式重新获取指定区间，校验通过后覆盖。日 K 来源为 BaoStock，秒级快照缺失单独记录。

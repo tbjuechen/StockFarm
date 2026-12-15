@@ -17,7 +17,6 @@ def test_first_start_and_restart(tmp_path, monkeypatch):
             "daily",
             "system",
             "user",
-            "snapshots",
             "financial",
             "intraday",
         }

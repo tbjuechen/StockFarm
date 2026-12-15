@@ -123,6 +123,7 @@ def parse(payload: dict, code: str) -> dict:
                 "time": minute,
                 "price": price,
                 "volume": volume - previous,
+                "turnover": number(amount),
                 "average": number(amount) / volume
                 if volume and code != "sh000001"
                 else None,
