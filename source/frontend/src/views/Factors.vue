@@ -158,12 +158,69 @@ const ops: Record<string, string> = {
   ABS: "绝对值",
   LOG: "自然对数",
 };
+type Rule = { source: string; params: string[]; label: string };
+const custom = ref<Record<string, Rule>>({});
+const signatures = ref<Record<string, string[]>>({});
+const manager = ref<HTMLDialogElement>();
+const selectedOp = ref(""),
+  code = ref(""),
+  description = ref(""),
+  message = ref("");
+const readonlyOp = computed(() => Object.hasOwn(ops, selectedOp.value));
+const allOps = computed(
+  () =>
+    Object.fromEntries([
+      ...Object.entries(ops),
+      ...Object.entries(custom.value).map(([k, v]) => [
+        k.toUpperCase(),
+        v.label,
+      ]),
+    ]) as Record<string, string>,
+);
+async function loadOps() {
+  const data = await factors<{
+    custom?: Record<string, Rule>;
+    signatures?: Record<string, string[]>;
+  }>("/catalog");
+  custom.value = data.custom ?? {};
+  signatures.value = data.signatures ?? {};
+}
+function selectOp(id: string) {
+  selectedOp.value = id;
+  const rule = custom.value[id.toLowerCase()];
+  description.value = allOps.value[id] ?? "均线偏离度";
+  code.value =
+    rule?.source ??
+    (id
+      ? id + "(" + (signatures.value[id.toLowerCase()] ?? []).join(", ") + ")"
+      : "def bias(x, n):\n    return x / MA(x, n) - 1");
+  message.value = "";
+}
+async function openOps() {
+  await loadOps();
+  selectOp("MA");
+  manager.value?.showModal();
+}
+async function saveOp() {
+  try {
+    const id = await factors<string>("/catalog/operators", "POST", {
+      source: code.value,
+      label: description.value.trim(),
+      base: custom.value[selectedOp.value.toLowerCase()]?.source,
+    });
+    await loadOps();
+    selectOp(id.toUpperCase());
+    message.value = "已保存，可在算子目录插入";
+  } catch (e) {
+    message.value = (e as Error).message;
+  }
+}
 const directory = ref<"字段" | "衍生字段" | "算子" | "因子">("字段");
 const entries = computed(() =>
   directory.value === "字段"
     ? groups[group.value]
     : directory.value === "算子"
-      ? ops
+      ? allOps.value
       : Object.fromEntries(
           latest.value
             .filter(
@@ -272,14 +329,16 @@ function insert(token: string) {
   const a = node.selectionStart,
     b = node.selectionEnd;
   let text = token;
-  if (token in ops) {
+  if (Object.hasOwn(allOps.value, token)) {
     const param = formula.value.slice(a, b) || "close";
+    const id = token.toLowerCase();
+    const params = custom.value[id]?.params ?? signatures.value[id] ?? ["x"];
     text =
       token +
       "(" +
-      param +
-      (["CORR", "COV"].includes(token) ? ", volume" : "") +
-      (["ABS", "LOG", "RANK", "ZSCORE"].includes(token) ? "" : ", 20") +
+      params
+        .map((p) => (p === "x" ? param : p === "y" ? "volume" : "20"))
+        .join(", ") +
       ")";
   }
   formula.value = formula.value.slice(0, a) + text + formula.value.slice(b);
@@ -466,7 +525,7 @@ function schedulePoll() {
 onMounted(async () => {
   document.title = "因子研究 · StockFarm";
   await run(async () => {
-    await refresh();
+    await Promise.all([refresh(), loadOps()]);
     if (list.value.length) await show(list.value[0]);
     else await validate();
   });
@@ -481,6 +540,56 @@ onUnmounted(() => {
 </script>
 <template>
   <main class="wrap research">
+    <dialog ref="manager" class="op-manager">
+      <div class="row between">
+        <h2>算子管理</h2>
+        <button @click="manager?.close()">关闭</button>
+      </div>
+      <div class="row">
+        <select
+          aria-label="选择算子"
+          :value="selectedOp"
+          @change="selectOp(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">新建自定义算子</option>
+          <optgroup
+            v-for="system in [true, false]"
+            :key="String(system)"
+            :label="system ? '系统算子 · 只读' : '自定义算子'"
+          >
+            <option
+              v-for="id in Object.keys(allOps).filter(
+                (k) => Object.hasOwn(ops, k) === system,
+              )"
+              :key="id"
+              :value="id"
+            >
+              {{ id }} · {{ allOps[id] }}
+            </option>
+          </optgroup></select
+        ><button @click="selectOp('')">＋ 自定义算子</button>
+      </div>
+      <label
+        >说明<input v-model="description" :readonly="readonlyOp" maxlength="80"
+      /></label>
+      <label
+        >{{ readonlyOp ? "系统算子 · 只读签名" : "Python 函数"
+        }}<textarea
+          v-model="code"
+          :readonly="readonlyOp"
+          rows="5"
+          spellcheck="false"
+        />
+      </label>
+      <p class="muted">
+        x 和 y 为序列，n 为窗口。支持 x、x,y、x,n 或 x,y,n。函数只写一条
+        return，可组合四则运算与系统算子。修改仅影响新公式，已注册版本保留展开结果。
+      </p>
+      <p role="status">{{ message }}</p>
+      <button v-if="!readonlyOp" class="primary" @click="saveOp">
+        保存算子
+      </button>
+    </dialog>
     <header class="heading">
       <div>
         <h1>因子研究</h1>
@@ -498,8 +607,10 @@ onUnmounted(() => {
           }}</span><button
           class="outline"
           :disabled="busy"
-          @click="run(cleanup)"
+          @click="run(openOps)"
         >
+          算子管理</button
+        ><button class="outline" :disabled="busy" @click="run(cleanup)">
           清理存储</button
         ><button
           class="outline"
@@ -1121,6 +1232,33 @@ pre {
 .tabs .chosen {
   color: #08775f;
   border-color: currentColor;
+}
+.op-manager {
+  width: min(540px, 92vw);
+  box-sizing: border-box;
+  border: none;
+  border-radius: 14px;
+  padding: 22px;
+  color: inherit;
+}
+.op-manager::backdrop {
+  background: #14372f55;
+}
+.op-manager label,
+.op-manager p {
+  display: block;
+  margin: 16px 0;
+  line-height: 1.6;
+}
+.op-manager input,
+.op-manager textarea,
+.op-manager select {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.op-manager textarea {
+  font: 14px/1.6 monospace;
+  width: 100%;
 }
 .field-groups {
   margin-top: 10px;
