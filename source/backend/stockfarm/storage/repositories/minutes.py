@@ -88,3 +88,93 @@ def latest(path, symbols):
                 ).fetchone()
             )
         }
+
+
+def snapshot(path, symbol, version):
+    with connection(path) as db:
+        db.execute("BEGIN")
+        quote = db.execute(
+            "SELECT trade_date,received_at,payload FROM latest_quotes WHERE symbol=?",
+            (symbol,),
+        ).fetchone()
+        if not quote:
+            return None, "", None
+        day, received, payload = quote
+        count = db.execute(
+            "SELECT count(*) FROM minute_quotes WHERE symbol=? AND trade_date=?",
+            (symbol, day),
+        ).fetchone()[0]
+        # A repair inserts rows without advancing the latest quote.
+        current = f"{day}-{received}-{count}"
+        if version == current:
+            return None, current, received
+        result = json.loads(payload)
+        points = result["points"] = []
+        previous = 0
+        for minute, price, volume, amount in db.execute(
+            "SELECT minute,price,volume,amount FROM minute_quotes WHERE symbol=? AND trade_date=? ORDER BY minute",
+            (symbol, day),
+        ):
+            points.append(
+                {
+                    "time": f"{minute:04d}",
+                    "price": price / 10000,
+                    "volume": max(0, volume - previous),
+                    "average": amount / 100 / volume
+                    if volume and symbol != "000001.SH"
+                    else None,
+                }
+            )
+            previous = volume
+        return result, current, received
+
+
+def trading_minutes():
+    for start in (570, 780):
+        for t in range(start, start + 121):
+            yield t // 60 * 100 + t % 60
+
+
+MINUTES = tuple(trading_minutes())
+
+
+def missing(path, symbol, day, before):
+    with connection(path) as db:
+        existing = {
+            row[0]
+            for row in db.execute(
+                "SELECT minute FROM minute_quotes WHERE symbol=? AND trade_date=?",
+                (symbol, day),
+            )
+        }
+    return any(m < before and m not in existing for m in MINUTES)
+
+
+def fill(path, symbol, day, points, received, authorize=None):
+    volume = 0
+    rows = []
+    for point in points:
+        minute = int(point["time"])
+        if minute not in MINUTES:
+            raise ValueError("invalid trading minute")
+        volume += point["volume"]
+        rows.append(
+            (
+                symbol,
+                day,
+                minute,
+                minute * 100,
+                received,
+                round(point["price"] * 10000),
+                volume,
+                round(point["turnover"] * 100),
+            )
+        )
+    with connection(path) as db, db:
+        db.executemany(
+            """INSERT INTO minute_quotes VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(symbol,trade_date,minute) DO NOTHING""",
+            rows,
+        )
+        if authorize:
+            authorize()

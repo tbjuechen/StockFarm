@@ -4,6 +4,8 @@ import math
 import re
 from dataclasses import dataclass
 
+from .builtin import NUMPY, names
+
 QLIB_FIELDS = (
     "turnover_rate",
     "turnover_rate_f",
@@ -37,13 +39,11 @@ FIELDS = QLIB_FIELDS + (
     "adj_low",
     "adj_close",
 )
-POINT = ("abs", "log")
-CROSS = ("rank", "zscore")
-LAG = ("ref", "ret", "delta")
-PAIR = ("corr", "cov")
-WINDOW = (
-    LAG + PAIR + ("ts_rank", "decay_linear", "median", "ma", "sum", "min", "max", "std")
-)
+POINT = names("point")
+CROSS = names("cross")
+LAG = names("lag", "ref")
+PAIR = names("pair")
+WINDOW = LAG + PAIR + names("rolling")
 RESERVED = set(
     FIELDS
     + POINT
@@ -129,6 +129,19 @@ def parse(source: str, known=()):
             result = node(
                 "positive" if word == "+" else "negative", (expression(3, depth + 1),)
             )
+        elif word == "np" and tokens[index][0] == ".":
+            take(".")
+            name = "np." + take()
+            if name not in NUMPY:
+                raise FormulaError("未开放的 NumPy 函数", start, end)
+            take("(")
+            args = []
+            for i in range(NUMPY[name][1]):
+                if i:
+                    take(",")
+                args.append(expression(0, depth + 1))
+            take(")")
+            result = node(name, tuple(args))
         elif word in POINT + CROSS + WINDOW:
             take("(")
             args = (expression(0, depth + 1),)

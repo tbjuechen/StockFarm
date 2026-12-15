@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from stockfarm.services.factors import operators
+from stockfarm.services.factors import builtin, operators
 from stockfarm.services.factors.diagnosis import HORIZONS, diagnosis
 from stockfarm.services.factors.formula import (
     CROSS,
@@ -102,6 +102,8 @@ def catalog(request: Request):
     with reg.catalog(request.app.state.factors.root) as db:
         return {
             "fields": FIELDS,
+            "system": builtin.catalog(),
+            "numpy": {k: arity for k, (_, arity) in builtin.NUMPY.items()},
             "custom": operators.read(request.app.state.factors.root),
             "signatures": {k: operators.signature(k) for k in operators.SYSTEM},
             "operators": POINT + CROSS + WINDOW,

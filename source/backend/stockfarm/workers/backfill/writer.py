@@ -85,6 +85,8 @@ def authorize():
 
 def execute(db, root: Path, raw: bytes):
     operation, args, kwargs = BatchReader(io.BytesIO(raw)).load()
+    if operation == "fill_minutes":
+        return minutes.fill(root / "intraday.db", *args, authorize=authorize)
     if operation == "minutes":
         return minutes.save(root / "intraday.db", *args, authorize=authorize)
     if operation == "qlib":

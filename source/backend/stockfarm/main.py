@@ -37,8 +37,7 @@ async def lifespan(app: FastAPI):
     app.state.metadata = MetadataScheduler(app.state.processes)
     app.state.market_hours = MarketHours(app.state.metadata.path)
     app.state.feed = IntradayFeed(
-        market_hours=app.state.market_hours,
-        snapshot_path=data_directory() / "snapshots.db",
+        data_directory() / "intraday.db", app.state.market_hours
     )
     app.state.market = MarketProcess(writes=app.state.processes.writes)
     app.state.priority = MarketProcess(
@@ -61,7 +60,6 @@ async def lifespan(app: FastAPI):
         worker.cancel()
         await app.state.priority.close()
         await app.state.market.close()
-        await app.state.feed.close()
         with suppress(CancelledError):
             await worker
         await app.state.processes.writes.close()

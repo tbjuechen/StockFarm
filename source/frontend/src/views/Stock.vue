@@ -123,8 +123,8 @@ async function load() {
 onMounted(load);
 const isIndex = computed(() => quote.value?.asset_type === "INDEX");
 const syncLabel = computed(() => (isIndex.value ? "同步指数" : "同步该股"));
-const { snapshot, source, feed } = useIntraday(quote);
-const showNodes = ref(false);
+const { snapshot, source } = useIntraday(quote);
+
 const latest = computed(() => quote.value?.bars.at(-1));
 const valuation = computed(() => {
   const b = latest.value;
@@ -173,27 +173,10 @@ const status = computed(() =>
 const intradayLabel = computed(() => {
   const data = snapshot.value;
   if (!data) return status.value;
-  const label =
-    source.value === "tencent"
-      ? "腾讯分时"
-      : source.value === "local"
-        ? "本地分时"
-        : "上次分时";
+  const label = source.value === "local" ? "本地分时" : "上次分时";
   return `${label} · ${dateLabel(data.bar.trade_date)} ${data.time}`;
 });
-const feedTone = computed(() => {
-  if (!snapshot.value || source.value !== "tencent") return "muted";
-  const s = feed.value;
-  return s && s.healthy_nodes < s.total_nodes ? "degraded" : "ok";
-});
-const feedSummary = computed(() => {
-  const s = feed.value;
-  if (!s) return "";
-  const parts = [];
-  if (s.node) parts.push(s.node);
-  if (s.total_nodes > 0) parts.push(`节点 ${s.healthy_nodes}/${s.total_nodes}`);
-  return parts.join(" · ");
-});
+const feedTone = computed(() => source.value === "local" ? "ok" : "muted");
 const delta = computed(() =>
   bar.value?.prev_close ? bar.value.close - bar.value.prev_close : null,
 );
@@ -420,64 +403,6 @@ const metrics = computed<
             <span v-if="!live && latest" class="muted">
               本地收盘 · {{ dateLabel(latest.trade_date) }}
             </span>
-            <button
-              v-if="feed && quote.status !== 'DELISTED'"
-              type="button"
-              class="feed-pill"
-              :class="feedTone"
-              :aria-expanded="showNodes"
-              @click="showNodes = !showNodes"
-              title="查看腾讯行情集群节点与退避状态"
-            >
-              {{ feedSummary }} {{ showNodes ? "▴" : "▾" }}
-            </button>
-          </div>
-        </div>
-        <div
-          v-if="showNodes && feed && quote.status !== 'DELISTED'"
-          class="feed-panel"
-        >
-          <div class="feed-head">
-            <span>
-              {{
-                feed.state === "backoff"
-                  ? `指数退避中 · 连续失败 ${feed.failures} 次 · 约 ${Math.ceil(feed.retry_in)}s 后重试`
-                  : feed.state === "retrying"
-                    ? `连续失败 ${feed.failures} 次`
-                    : feed.state === "ok"
-                      ? "上次腾讯分时请求成功"
-                      : "尚无成功的腾讯分时响应"
-              }}
-            </span>
-            <span v-if="feed.last_error" class="feed-err"
-              >最近异常：{{ feed.last_error }}</span
-            >
-          </div>
-          <div class="feed-nodes">
-            <div
-              v-for="node in feed.nodes"
-              :key="node.name"
-              class="feed-node"
-              :class="{
-                active: feed.node === node.name && node.state === 'ok',
-                cooling: node.state === 'cooldown',
-              }"
-            >
-              <span
-                class="feed-dot"
-                :class="node.state === 'ok' ? 'ok' : 'warn'"
-              ></span>
-              <span class="node-name">{{ node.name }}</span>
-              <span class="node-state">
-                {{
-                  node.state === "ok"
-                    ? feed.node === node.name
-                      ? "当前使用"
-                      : "可用"
-                    : `冷却 ${node.cooldown}s${node.error ? " · " + node.error : ""}`
-                }}
-              </span>
-            </div>
           </div>
         </div>
         <div class="metrics" :class="{ index: isIndex }">
@@ -724,93 +649,8 @@ i {
   flex: none;
   background: #0b966f;
 }
-.feed-dot.degraded {
-  background: #d48806;
-}
-.feed-dot.warn {
-  background: #d9532f;
-}
 .feed-dot.muted {
   background: #95a7b2;
-}
-.feed-pill {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  line-height: 1.5;
-  background: #e7f4ef;
-  color: #08775f;
-  border: 1px solid #cde8dd;
-  white-space: nowrap;
-}
-.feed-pill.degraded {
-  background: #fdf4e3;
-  color: #9e6200;
-  border-color: #f0d7a8;
-}
-.feed-pill.warn {
-  background: #fdece8;
-  color: #b84220;
-  border-color: #f3c8bc;
-}
-.feed-pill.muted {
-  background: #eef3f5;
-  color: #5e727e;
-  border-color: #dce4e8;
-}
-.feed-panel {
-  margin: -8px 0 16px;
-  padding: 10px 14px;
-  border-radius: 7px;
-  background: #f9fbfc;
-  border: 1px solid #e6edf0;
-  font-size: 12px;
-}
-.feed-head {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  color: #526875;
-  margin-bottom: 8px;
-}
-.feed-err {
-  color: #b84220;
-}
-.feed-nodes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.feed-node {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 6px;
-  background: white;
-  border: 1px solid #e2eaee;
-  color: #324a56;
-}
-.feed-node.active {
-  border-color: #13957b;
-  background: #f2fbf8;
-}
-.feed-node.cooling {
-  border-color: #f2d0c5;
-  background: #fff9f7;
-}
-.node-name {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  font-weight: 550;
-}
-.node-state {
-  color: #6b7f8b;
-  font-size: 11px;
-}
-.feed-node.cooling .node-state {
-  color: #b84220;
 }
 .metrics {
   display: grid;

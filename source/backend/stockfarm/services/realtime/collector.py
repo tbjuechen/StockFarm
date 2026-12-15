@@ -17,6 +17,7 @@ from stockfarm.storage.repositories.instruments.catalog import market_symbols
 
 from .market import MarketPool, RequestClock
 from .nodes import FETCH_ERRORS, Node, NodePolicy, older
+from .repair import MinuteRepair
 from .session import MarketHours
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,7 @@ class MarketCollector(NodePolicy):
         metadata_path: Path | None = None,
         *,
         submit_minutes=None,
+        submit_repair=None,
         priority=False,
         batch_endpoints=BATCH_ENDPOINTS,
         batch_size=BATCH_SIZE,
@@ -64,6 +66,12 @@ class MarketCollector(NodePolicy):
         self.last_success_at = None
         self.wake = asyncio.Event()
         self.task = None
+        self.repair_task = None
+        self.repair = (
+            MinuteRepair(metadata_path.with_name("intraday.db"), submit_repair)
+            if not priority and submit_repair and metadata_path
+            else None
+        )
 
     @property
     def paused(self):
@@ -88,6 +96,8 @@ class MarketCollector(NodePolicy):
 
     def start(self):
         self.task = asyncio.create_task(self._loop())
+        if self.repair:
+            self.repair_task = asyncio.create_task(self.repair.run(self))
 
     def refresh_priority(self):
         symbols = self.foreground | self.indices | self.watched
@@ -156,6 +166,8 @@ class MarketCollector(NodePolicy):
             if data and self.submit_minutes:
                 try:
                     await self.submit_minutes(data, market.last_success_at)
+                    if self.repair:
+                        self.repair.enqueue(data)
                 except RuntimeError:
                     market.error = "分时写入失败，本批未保存"
                     logger.exception("Cannot persist market minutes")
@@ -188,6 +200,9 @@ class MarketCollector(NodePolicy):
         }
 
     async def close(self):
+        if self.repair_task:
+            self.repair_task.cancel()
+            await asyncio.gather(self.repair_task, return_exceptions=True)
         if self.task:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)

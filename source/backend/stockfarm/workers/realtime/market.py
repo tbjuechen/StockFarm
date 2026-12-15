@@ -9,6 +9,7 @@ import logging
 import pickle
 import sqlite3
 import sys
+from functools import partial
 
 from stockfarm.services.realtime.collector import MarketCollector
 from stockfarm.storage.backends.sqlite import data_directory
@@ -38,19 +39,23 @@ async def _commands(collector: MarketCollector, stop: asyncio.Event, report, rec
 async def amain():
     receipts = asyncio.Queue(maxsize=1)
 
-    async def submit_minutes(batch, received):
-        raw = pickle.dumps(("minutes", (batch, received), {}), protocol=5)
-        # Header and body must not interleave with the status reporter.
-        print("MINUTES", len(raw), flush=True)
-        sys.stdout.buffer.write(raw)
-        sys.stdout.buffer.flush()
-        reply = await receipts.get()
-        if "error" in reply:
-            raise RuntimeError(reply["error"])
+    lock = asyncio.Lock()
+
+    async def submit(operation, *args):
+        async with lock:
+            raw = pickle.dumps((operation, args, {}), protocol=5)
+            # Header and body must not interleave with the status reporter.
+            print("MINUTES", len(raw), flush=True)
+            sys.stdout.buffer.write(raw)
+            sys.stdout.buffer.flush()
+            reply = await receipts.get()
+            if "error" in reply:
+                raise RuntimeError(reply["error"])
 
     collector = MarketCollector(
         data_directory() / "metadata.db",
-        submit_minutes=submit_minutes,
+        submit_minutes=partial(submit, "minutes"),
+        submit_repair=partial(submit, "fill_minutes"),
         priority="--priority" in sys.argv,
     )
     stop = asyncio.Event()

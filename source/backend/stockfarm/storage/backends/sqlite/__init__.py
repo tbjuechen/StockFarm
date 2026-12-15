@@ -13,7 +13,7 @@ ROOT = STORAGE.parents[3]
 MIGRATIONS = STORAGE / "migrations"
 VERSION = 14
 CHANGE_TABLES = {"input_state", "change_log"}
-FIRST_VERSION = {"snapshots": 7, "financial": 9, "intraday": 11, "factors": 12}
+FIRST_VERSION = {"financial": 9, "intraday": 11, "factors": 12}
 TABLES = {
     "metadata": CHANGE_TABLES
     | {
@@ -43,7 +43,6 @@ TABLES = {
         "sync_errors",
     },
     "user": {"watchlist_groups", "watchlist_items", "watchlist_snapshots"},
-    "snapshots": {"intraday_days"},
     "intraday": {"minute_quotes", "latest_quotes"},
     "financial": {"financial_reports", "financial_imports"},
     "factors": {

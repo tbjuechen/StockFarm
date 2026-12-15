@@ -1,6 +1,6 @@
 import asyncio
 from itertools import pairwise
-from time import monotonic, sleep
+from time import monotonic
 
 import httpx
 import pytest
@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from stockfarm.main import app
 from stockfarm.providers.tencent.intraday import parse
-from stockfarm.services.realtime import collector, intraday
+from stockfarm.services.realtime import collector
 
 
 def http_error(status_code, url):
@@ -64,227 +64,11 @@ def test_heartbeat(tmp_path, monkeypatch):
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("STOCKFARM_METADATA_AUTO", "0")
 
-    async def offline(*args):
-        raise ValueError
-
-    monkeypatch.setattr(intraday, "fetch", offline)
     with TestClient(app) as client:
         assert client.post("/api/intraday/000001.SZ/heartbeat").status_code == 404
         body = client.post("/api/intraday/000001.SH/heartbeat").json()
         assert body["snapshot"] is None
         assert body["source"] is None
-        assert body["status"]["total_nodes"] == 3
-
-
-def test_heartbeat_restores_local_snapshot_after_api_restart(tmp_path, monkeypatch):
-    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
-    symbol = "000001.SH"
-    code = "sh000001"
-    heartbeat = f"/api/intraday/{symbol}/heartbeat"
-    q = [""] * 39
-    q[2:7] = ["000001", "10.2", "10", "10.1", "12"]
-    q[30] = "20261211130100"
-    q[33:35] = ["10.3", "10"]
-    q[37:39] = ["1.2", "2"]
-    snapshot = parse(
-        {
-            "data": {
-                code: {
-                    "qt": {code: q},
-                    "data": {
-                        "date": "20261211",
-                        "data": ["0930 10.1 10 10100", "1301 10.2 12 12140"],
-                    },
-                }
-            }
-        },
-        code,
-    )
-    online = True
-
-    async def fetch(client, requested, url):
-        assert requested == symbol
-        if not online:
-            raise httpx.ConnectError("offline")
-        return snapshot
-
-    async def closed():
-        return False
-
-    def await_source(client, source, *, version="", error=False):
-        deadline = monotonic() + 3
-        while True:
-            response = client.post(heartbeat, params={"version": version})
-            assert response.status_code == 200
-            body = response.json()
-            if body["source"] == source and body["error"] == error:
-                return body
-            assert monotonic() < deadline, body
-            sleep(0.01)
-
-    monkeypatch.setattr(intraday, "fetch", fetch)
-    with TestClient(app) as client:
-        monkeypatch.setattr(app.state.market_hours, "is_open", closed)
-        assert client.get("/api/processes/history?performance=true").json()["resident"][
-            "market"
-        ]["paused"]
-        first = await_source(client, "tencent")
-        assert first["snapshot"] == snapshot
-        assert first["version"]
-        online = False
-        fallback = await_source(client, "local", version=first["version"], error=True)
-        assert fallback["version"] == first["version"]
-        assert fallback["snapshot"] is None
-
-    with TestClient(app) as client:
-        restored = await_source(client, "local", error=True)
-        assert restored["snapshot"] == first["snapshot"]
-        assert restored["version"]
-
-
-def test_shared_polling_and_expiry(monkeypatch):
-    async def run():
-        feed = intraday.IntradayFeed(
-            interval=0.01,
-            ttl=0.06,
-            endpoints=(("n1", "https://n1.example"),),
-            jitter=0.0,
-            node_cooldown=0.0,
-        )
-        calls = []
-
-        async def fake(client, symbol, url):
-            calls.append((symbol, url))
-            return {
-                "bar": {"trade_date": 20260105},
-                "time": "10:00:00" if len(calls) == 1 else "09:30:00",
-            }
-
-        monkeypatch.setattr(intraday, "fetch", fake)
-        try:
-            feed.heartbeat("000001.SZ")
-            feed.heartbeat("000001.SZ")
-            assert len(feed.tasks) == 1
-            await asyncio.sleep(0.025)
-            state = feed.heartbeat("000001.SZ")
-            assert state["error"] and state["snapshot"]["time"] == "10:00:00"
-            assert state["status"]["last_error"] == "行情时间倒退"
-            assert feed.heartbeat("000001.SZ", state["version"])["snapshot"] is None
-            await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=1)
-            assert not feed.active
-        finally:
-            await feed.close()
-
-    asyncio.run(run())
-
-
-def test_node_failover_and_waf_cooldown(monkeypatch):
-    async def run():
-        endpoints = (
-            ("node-a", "https://a.example"),
-            ("node-b", "https://b.example"),
-            ("node-c", "https://c.example"),
-        )
-        feed = intraday.IntradayFeed(
-            interval=0.01,
-            ttl=0.12,
-            endpoints=endpoints,
-            jitter=0.0,
-            rate_limit_cooldown=10.0,
-        )
-        seen = []
-        # Deterministic shuffle that puts the 501 node first on round 1.
-        monkeypatch.setattr(intraday.random, "shuffle", lambda items: None)
-
-        async def fake(client, symbol, url):
-            seen.append(url)
-            if url == "https://a.example":
-                raise http_error(501, url)
-            return {"bar": {"trade_date": 20260105}, "time": "10:00:00"}
-
-        monkeypatch.setattr(intraday, "fetch", fake)
-        try:
-            feed.heartbeat("600129.SH")
-            await asyncio.sleep(0.035)
-            state = feed.heartbeat("600129.SH")
-            assert not state["error"]
-            assert state["snapshot"]["time"] == "10:00:00"
-            assert state["status"]["state"] == "ok"
-            assert state["status"]["node"] == "node-b"
-            assert state["status"]["healthy_nodes"] == 2
-            assert state["status"]["total_nodes"] == 3
-            nodes = {n["name"]: n for n in state["status"]["nodes"]}
-            assert nodes["node-a"]["state"] == "cooldown"
-            assert nodes["node-a"]["cooldown"] > 0
-            assert "501" in nodes["node-a"]["error"]
-            assert nodes["node-b"]["state"] == "ok"
-            # Blocked node-a was only attempted once and stayed in cooldown afterwards.
-            assert seen.count("https://a.example") == 1
-            assert seen.count("https://b.example") >= 2
-        finally:
-            await feed.close()
-
-    asyncio.run(run())
-
-
-def test_backoff_jitter_and_expiry_during_backoff(monkeypatch):
-    async def run():
-        endpoints = (
-            ("node-a", "https://a.example"),
-            ("node-b", "https://b.example"),
-        )
-        feed = intraday.IntradayFeed(
-            interval=0.05,
-            ttl=0.08,
-            endpoints=endpoints,
-            jitter=0.25,
-            max_backoff=5.0,
-            rate_limit_cooldown=2.0,
-        )
-        calls = 0
-
-        async def fake(client, symbol, url):
-            nonlocal calls
-            calls += 1
-            raise http_error(501, url)
-
-        monkeypatch.setattr(intraday, "fetch", fake)
-        try:
-            feed.heartbeat("600129.SH")
-            await asyncio.sleep(0.02)
-            state = feed.heartbeat("600129.SH")
-            assert state["error"]
-            assert state["status"]["state"] == "backoff"
-            assert state["status"]["failures"] == 1
-            assert state["status"]["healthy_nodes"] == 0
-            assert state["status"]["retry_in"] > 0
-            assert "501" in state["status"]["last_error"]
-            # Even while backing off for seconds, stopping heartbeats must expire promptly.
-            await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=0.5)
-            assert not feed.active
-            assert calls == 2
-        finally:
-            await feed.close()
-
-    asyncio.run(run())
-
-
-def test_random_node_distribution(monkeypatch):
-    feed = intraday.IntradayFeed(
-        interval=1.0,
-        endpoints=(
-            ("node-a", "https://a.example"),
-            ("node-b", "https://b.example"),
-            ("node-c", "https://c.example"),
-        ),
-        jitter=0.3,
-    )
-    first_picks = {feed._candidates(0.0)[0].name for _ in range(40)}
-    assert len(first_picks) > 1
-    delays = {round(feed._jittered(1.0), 4) for _ in range(20)}
-    assert len(delays) > 1
-    assert all(0.7 <= d <= 1.3 for d in delays)
-    asyncio.run(feed.close())
 
 
 def test_shanghai_sessions_and_calendar_refresh(tmp_path):
@@ -315,35 +99,6 @@ def test_shanghai_sessions_and_calendar_refresh(tmp_path):
             db.execute("""INSERT INTO trading_calendar(exchange,trade_date,is_open)
                         VALUES ('SH',20261001,0)""")
         assert not await opened("2026-10-01T02:01:00Z")
-
-    asyncio.run(run())
-
-
-def test_detail_polls_during_closed_session(monkeypatch):
-    async def run():
-        feed = intraday.IntradayFeed(interval=0.05, ttl=0.25, jitter=0.0)
-        fetched = asyncio.Queue()
-
-        async def fake(*args):
-            fetched.put_nowait(feed.closed)
-            return {"bar": {"trade_date": 20261211}, "time": "15:00:00"}
-
-        monkeypatch.setattr(intraday, "fetch", fake)
-        symbol = "000001.SH"
-        try:
-            feed.closed = True
-            state = feed.heartbeat(symbol)
-            assert state["status"]["state"] == "connecting"
-            assert await asyncio.wait_for(fetched.get(), timeout=0.5) is True
-            state = feed.heartbeat(symbol)
-            assert state["source"] == "tencent"
-            assert state["snapshot"]["time"] == "15:00:00"
-            sub = feed.active[symbol]
-            assert 0 < sub.next_attempt - intraday.monotonic() <= feed.interval
-            await asyncio.wait_for(asyncio.gather(*feed.tasks), timeout=0.5)
-            assert not feed.active
-        finally:
-            await feed.close()
 
     asyncio.run(run())
 
@@ -467,16 +222,9 @@ def test_market_pool_rotation_and_reload():
     assert pool.batch() == ["600009.SH", "600006.SH"]
 
 
-def test_market_batch_qps_and_detail_isolation(monkeypatch):
+def test_market_batch_qps_and_cooldown(monkeypatch):
     async def run():
         clock_interval = 0.08
-        feed = intraday.IntradayFeed(
-            interval=0.01,
-            ttl=0.5,
-            endpoints=(("node-a", "https://node-a"), ("node-b", "https://node-b")),
-            jitter=0.0,
-            rate_limit_cooldown=10.0,
-        )
         market = collector.MarketCollector(
             batch_endpoints=("node-a", "node-b"),
             batch_size=2,
@@ -487,15 +235,9 @@ def test_market_batch_qps_and_detail_isolation(monkeypatch):
         symbol = "600000.SH"
         market.market.reload([symbol, "600004.SH", "600006.SH"])
         batch_calls = []
-        detail_calls = []
         batch_snapshot = {
             "time": "10:00:00",
             "bar": {"trade_date": 20261211, "close": 10.2},
-        }
-        detail_snapshot = {
-            "time": "09:59:00",
-            "bar": {"trade_date": 20261211, "close": 10.1},
-            "points": [{"time": "0959", "price": 10.1, "volume": 100, "average": 10.1}],
         }
 
         async def fake_batch(client, symbols, host):
@@ -504,21 +246,12 @@ def test_market_batch_qps_and_detail_isolation(monkeypatch):
                 raise http_error(501, f"https://{host}/q=...")
             return {s: batch_snapshot for s in symbols}
 
-        async def fake_detail(client, requested, url):
-            assert requested == symbol
-            detail_calls.append((url, intraday.monotonic()))
-            if url == "https://node-a":
-                raise http_error(429, url)
-            return detail_snapshot
-
         async def wait_for_count(calls, count):
             async with asyncio.timeout(1):
                 while len(calls) < count:
                     await asyncio.sleep(0.005)
 
-        monkeypatch.setattr(intraday.random, "shuffle", lambda items: None)
         monkeypatch.setattr(collector, "fetch_batch", fake_batch)
-        monkeypatch.setattr(intraday, "fetch", fake_detail)
         try:
             market.start()
             await wait_for_count(batch_calls, 4)
@@ -529,26 +262,6 @@ def test_market_batch_qps_and_detail_isolation(monkeypatch):
                 "node-a",
             ]
             assert market.market.snapshots[symbol] == batch_snapshot
-            initial = feed.heartbeat(symbol)
-            assert initial["snapshot"] is None and initial["source"] is None
-
-            await wait_for_count(detail_calls, 4)
-            state = feed.heartbeat(symbol)
-            assert state["snapshot"] == detail_snapshot
-            assert market.market.snapshots[symbol] == batch_snapshot
-            assert [url for url, _ in detail_calls[:4]] == [
-                "https://node-a",
-                "https://node-b",
-                "https://node-b",
-                "https://node-b",
-            ]
-            detail_nodes = {n["name"]: n for n in state["status"]["nodes"]}
-            assert detail_nodes["node-a"]["state"] == "cooldown"
-            assert "429" in detail_nodes["node-a"]["error"]
-            assert detail_nodes["node-b"]["state"] == "ok"
-            success_times = [ts for _, ts in detail_calls[1:]]
-            assert min(b - a for a, b in pairwise(success_times)) < clock_interval
-
             await wait_for_count(batch_calls, 5)
             assert batch_calls[4][0] == "node-a"
             for (_, prev), (_, curr) in pairwise(batch_calls):
@@ -566,13 +279,10 @@ def test_market_batch_qps_and_detail_isolation(monkeypatch):
 
             market._session(True)
             paused_count = len(batch_calls)
-            detail_count = len(detail_calls)
             await asyncio.sleep(clock_interval * 2)
             assert len(batch_calls) == paused_count
-            assert len(detail_calls) > detail_count
         finally:
             await market.close()
-            await feed.close()
 
     asyncio.run(run())
 
@@ -605,37 +315,7 @@ def test_market_process_runs_separately_and_stops(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
-def test_snapshots_are_stored_per_trading_day(tmp_path):
-    from stockfarm.storage.backends.sqlite import initialize_databases
-    from stockfarm.storage.repositories.snapshots import intraday as store
-
-    initialize_databases(tmp_path)
-    path = tmp_path / "snapshots.db"
-
-    def snap(day, time, price):
-        return {
-            "time": time,
-            "bar": {"trade_date": day},
-            "points": [{"time": time, "price": price}],
-        }
-
-    store.save(path, {"000001.SZ": (snap(20261210, "15:00:00", 1), 1)})
-    store.save(path, {"000001.SZ": (snap(20261211, "10:00:00", 2), 2)})
-    store.save(path, {"000001.SZ": (snap(20261211, "10:01:00", 3), 3)})
-    # An older write must not replace a newer minute on the same day.
-    store.save(path, {"000001.SZ": (snap(20261211, "09:59:00", 9), 4)})
-    assert store.load(path, "000001.SZ", 20261210)["points"][0]["price"] == 1
-    assert store.load(path, "000001.SZ", 20261211)["points"][0]["price"] == 3
-    assert store.load(path, "000001.SZ")["bar"]["trade_date"] == 20261211
-    assert store.load(path, "000002.SZ") is None
-
-
-def test_star_market_volume_and_legacy_snapshot(tmp_path):
-    import json
-    import sqlite3
-
-    from stockfarm.storage.repositories.snapshots import intraday as snapshots
-
+def test_star_market_volume():
     code = "sh688001"
     q = [""] * 39
     q[2:7] = ["688001", "10", "10", "10", "1200"]
@@ -647,23 +327,6 @@ def test_star_market_volume_and_legacy_snapshot(tmp_path):
     assert result["bar"]["volume"] == 1200
     assert [p["volume"] for p in result["points"]] == [1000, 200]
     assert result["points"][-1]["average"] == 10
-    path = tmp_path / "snapshots.db"
-    with sqlite3.connect(path) as db:
-        db.execute("CREATE TABLE intraday_days(symbol,trade_date,payload)")
-        db.execute(
-            "INSERT INTO intraday_days VALUES ('688001.SH',20260105,?)",
-            (json.dumps(result),),
-        )
-    assert snapshots.load(path, "688001.SH") == result
-    result["bar"]["volume"] *= 100
-    for point in result["points"]:
-        point["volume"] *= 100
-        point["average"] /= 100
-    with sqlite3.connect(path) as db:
-        db.execute("UPDATE intraday_days SET payload=?", (json.dumps(result),))
-    fixed = snapshots.load(path, "688001.SH")
-    assert fixed["bar"]["volume"] == 1200
-    assert fixed["points"][-1]["average"] == 10
 
 
 def test_market_minutes_survive_restart(tmp_path):
@@ -726,6 +389,12 @@ async def fetch(*args):
 collector.MarketHours.is_open = opened
 collector.market_symbols = lambda path: ["600000.SH"]
 collector.fetch_batch = fetch
+from stockfarm.services.realtime import repair
+repair.today = lambda: 20260105
+async def full(*args):
+    return {"bar":{"trade_date":20260105},"points":[
+        {"time":"0930","volume":100,"price":9,"turnover":900}]}
+repair.fetch = full
 main()
 """
 
@@ -748,7 +417,7 @@ main()
                 async with asyncio.timeout(6):
                     while True:
                         points = minutes.history(path, "600000.SH", 20260105)["points"]
-                        if points and points[0]["price"] == price:
+                        if [p["price"] for p in points] == [9, price]:
                             break
                         await asyncio.sleep(0.05)
                 assert writes.process is writer
@@ -817,3 +486,64 @@ main()
             await handle.close()
 
     asyncio.run(check())
+
+
+def test_heartbeat_local_repair_and_expiry(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from stockfarm.services.realtime import repair
+    from stockfarm.storage.repositories import minutes
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_MARKET_AUTO", "0")
+    monkeypatch.setattr(repair, "today", lambda: 20260105)
+    symbol = "000001.SH"
+    path = tmp_path / "intraday.db"
+    url = f"/api/intraday/{symbol}/heartbeat"
+    batch = {
+        symbol: {
+            "time": "09:32:15",
+            "bar": {
+                "trade_date": 20260105,
+                "volume": 300,
+                "close": 12,
+                "turnover": 3300,
+            },
+        }
+    }
+    points = [
+        {"time": f"093{i}", "volume": 100, "price": 10 + i, "turnover": 1000 * (i + 1)}
+        for i in range(3)
+    ]
+
+    async def fetch(*args):
+        return {"bar": {"trade_date": 20260105}, "points": points}
+
+    async def submit(*args):
+        minutes.fill(path, *args)
+
+    monkeypatch.setattr(repair, "fetch", fetch)
+    with TestClient(app) as client:
+        assert not (tmp_path / "snapshots.db").exists()
+        minutes.save(path, batch, 10)
+        first = client.post(url).json()
+        assert first["source"] == "local"
+        query = url + "?version=" + first["version"]
+        assert client.post(query).json()["snapshot"] is None
+        job = repair.MinuteRepair(path, submit)
+        job.enqueue(batch)
+        asyncio.run(job.step(SimpleNamespace(paused=False, client=None)))
+        job.enqueue(batch)
+        assert not job.pending
+        assert not minutes.missing(path, symbol, 20260105, 932)
+        data = client.post(query).json()
+        assert data["version"] != first["version"]
+        assert [p["volume"] for p in data["snapshot"]["points"]] == [100, 100, 100]
+        points[0]["price"] = 1
+        minutes.fill(path, symbol, 20260105, points, 11)
+        assert client.post(url).json() == data
+        assert len(app.state.feed.active) == 1
+        app.state.feed.active[symbol].expires = 0
+        assert app.state.feed.summary()["symbols"] == 0
+    with TestClient(app) as client:
+        assert client.post(url).json() == data
