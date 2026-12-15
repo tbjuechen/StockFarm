@@ -111,7 +111,7 @@ def months(days):
     return result
 
 
-def affected(days, prior, changes, history, adjusted):
+def affected(days, prior, changes, history, adjusted, uses_qlib=True):
     groups = months(days)
     if changes is None:
         return set(groups)
@@ -121,6 +121,8 @@ def affected(days, prior, changes, history, adjusted):
         if m not in prior or prior[m][1]["days"] != dates
     }
     for kind, a, b in changes:
+        if kind == "qlib" and not uses_qlib:
+            continue
         left = bisect_left(days, a)
         right = bisect_right(days, b) + history
         if adjusted and kind in ("daily", "status", "prices"):
@@ -255,6 +257,7 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
             changes,
             full["history"],
             bool(bindings) or any(f.startswith("adj_") for f in fields),
+            full["qlib"],
         )
         share = (
             batch is not None

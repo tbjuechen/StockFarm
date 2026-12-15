@@ -31,6 +31,8 @@ def factor_result_bytes(directory: Path) -> int | None:
             if path.suffix == ".db" and path.is_file():
                 size = database_bytes(path)
                 if size is None:
+                    if not path.exists():
+                        continue
                     return None
                 total += size
     except FileNotFoundError:

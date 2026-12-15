@@ -10,6 +10,7 @@ from uuid import uuid4
 from stockfarm.services.factors.formula import (
     FIELDS,
     KEY,
+    QLIB_FIELDS,
     RESERVED,
     FormulaError,
     parse,
@@ -68,13 +69,15 @@ def describe(db, formula, key=None, bindings=None):
     bound = {k: known[k] for k in sorted(refs)}
     nodes = 0
     cross = False
+    qlib = False
 
     def visit(expr, links, path):
-        nonlocal nodes, cross
+        nonlocal nodes, cross, qlib
         nodes += sum(1 for _ in expr.walk())
         if nodes > 4096 or len(path) > 64:
             raise FormulaError("依赖过多")
         cross |= expr.cross
+        qlib |= bool(expr.names.intersection(QLIB_FIELDS))
 
         def lookback(n):
             if n.op == "name" and n.value in links:
@@ -97,7 +100,13 @@ def describe(db, formula, key=None, bindings=None):
     history = visit(tree, bound, [key] if key else [])
     if history > 2500:
         raise FormulaError("展开依赖后回看超过 2500 天")
-    return {"bindings": bound, "history": history, "cross": cross, "nodes": nodes}
+    return {
+        "bindings": bound,
+        "history": history,
+        "cross": cross,
+        "qlib": qlib,
+        "nodes": nodes,
+    }
 
 
 def enqueue(
