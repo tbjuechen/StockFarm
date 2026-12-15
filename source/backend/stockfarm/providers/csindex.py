@@ -6,7 +6,7 @@ from datetime import datetime
 import httpx
 import xlrd
 
-SIZES = {"000300": 300, "000905": 500, "000852": 1000, "000016": 50}
+SIZES = {"000300": 300, "000905": 500, "000906": 800, "000852": 1000, "000016": 50}
 URL = "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/cons/{}cons.xls"
 
 

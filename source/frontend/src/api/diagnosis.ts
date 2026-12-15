@@ -9,7 +9,7 @@ export const examples = [
   ],
   ["bias_20", "MA20 乖离率", "adj_close/MA(adj_close,20)-1", "经典指标"],
   ["ma_spread", "均线偏离率", "MA(adj_close,5)/MA(adj_close,20)-1", "经典指标"],
-  ["volume_ratio", "相对成交量", "volume/MA(REF(volume,1),5)", "经典指标"],
+  ["relative_volume_5", "相对成交量", "volume/MA(REF(volume,1),5)", "经典指标"],
   ["return_5", "五日收益率", "RET(adj_close,5)", "经典指标"],
   ["volatility_20", "20 日波动率", "STD(RET(adj_close,1),20)", "经典指标"],
   [
@@ -54,6 +54,7 @@ export interface Diagnosis {
   pools: { id: string; name: string }[];
   date: number | null;
   snapshot: number | null;
+  source: string;
   total: number;
   count: number;
   skipped: number;

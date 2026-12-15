@@ -11,7 +11,7 @@ from stockfarm.storage.repositories import factors as registry
 from stockfarm.storage.repositories import tiles, watchlists
 from stockfarm.storage.repositories.bars.daily import store
 
-from .calculate import rank
+from .builtin import RANK as rank
 from .identity import identity
 from .market import calendar
 
@@ -128,6 +128,13 @@ def universe(root, market, pool, day, mapping):
         members = set(mapping)
         if pool in {c["id"] for c in choices[1:]}:
             stamp, snapshot = watchlists.latest(db, int(pool), day)
+            if (
+                stamp is None
+                and db.execute(
+                    "SELECT index_code FROM watchlist_groups WHERE id=?", (int(pool),)
+                ).fetchone()[0]
+            ):
+                stamp, snapshot = watchlists.latest(db, int(pool), watchlists.today())
             members &= {identity(s) for s in snapshot}
     choices.extend(
         {"id": f"top{n}", "name": f"总市值 TOP{n}"} for n in (500, 1000, 2000)
@@ -272,6 +279,7 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
         response = {
             "pools": choices,
             "snapshot": stamp,
+            "source": status["source"],
             "count": len(members),
             "total": len(factors),
             "skipped": len(active) - len(published),
@@ -323,6 +331,8 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
         return result
     response["missing"] = len(missing)
     notes = []
+    if stamp and stamp > days[-1]:
+        notes.append("成分快照晚于因子日期，仅作当前成分回看，存在前视偏差。")
     if missing:
         notes.append(f"{len(missing)} 项待补充，补齐前不展示综合评价。")
     if not price:

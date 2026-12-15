@@ -149,3 +149,29 @@ def test_market_cap_tag(tmp_path):
         )
         assert stamp == days[-2] and len(members) == 500 and "600000.SH" not in members
         assert not diagnosis.universe(tmp_path, db, "top500", days[-1], mapping)[2]
+
+
+def test_index_snapshot_dates(tmp_path, monkeypatch):
+    days = sample(tmp_path, 2, 3)
+    monkeypatch.setattr(watchlists, "today", lambda: days[-1])
+    with connection(tmp_path / "user.db") as db, db:
+        assert (
+            db.execute(
+                "SELECT id FROM watchlist_groups WHERE index_code='000906'"
+            ).fetchone()[0]
+            == -5
+        )
+        watchlists.save(db, -1, days[-1], {"600001.SH": "new"})
+        watchlists.save(db, 0, days[-1], {"600001.SH": "new"})
+    mapping = {"600000.SH": 0, "600001.SH": 1}
+    assert not diagnosis.universe(tmp_path, None, "0", days[1], mapping)[2]
+    assert diagnosis.universe(tmp_path, None, "-1", days[1], mapping)[1:] == (
+        days[-1],
+        ["600001.SH"],
+    )
+    with connection(tmp_path / "user.db") as db, db:
+        watchlists.save(db, -1, days[0], {"600000.SH": "old"})
+    assert diagnosis.universe(tmp_path, None, "-1", days[1], mapping)[1:] == (
+        days[0],
+        ["600000.SH"],
+    )

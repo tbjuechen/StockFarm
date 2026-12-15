@@ -445,7 +445,7 @@ def test_priority_process_tracks_foreground_and_groups(tmp_path, monkeypatch):
         save(db, -1, 20200101, {"600001.SH": "B"})
     watched, indices = priority_symbols(tmp_path)
     assert watched == {"600000.SH"}
-    assert len(indices) == 8 and "000300.SH" in indices
+    assert len(indices) == 9 and {"000300.SH", "000906.SH"} <= indices
 
     async def check():
         feed = SimpleNamespace(
@@ -468,7 +468,7 @@ main()
         await handle.start()
         try:
             async with asyncio.timeout(8):
-                while not handle.status or handle.status["market"]["size"] != 10:
+                while not handle.status or handle.status["market"]["size"] != 11:
                     await asyncio.sleep(0.05)
                 assert handle.status["sources"]["foreground"] == 2
                 assert handle.status["market"]["qps"] == 1
@@ -477,11 +477,11 @@ main()
                     save(db, 0, 20200101, {})
                 while handle.status["sources"] != {
                     "watchlist": 0,
-                    "indices": 8,
+                    "indices": 9,
                     "foreground": 1,
                 }:
                     await asyncio.sleep(0.05)
-                assert handle.status["market"]["size"] == 9
+                assert handle.status["market"]["size"] == 10
         finally:
             await handle.close()
 

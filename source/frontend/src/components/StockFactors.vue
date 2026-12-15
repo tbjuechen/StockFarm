@@ -263,7 +263,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
           </button>
         </div>
         <small v-if="report?.date && !busy && !error"
-          >{{ date(report.date) }} · {{ report.count }} 只{{
+          >{{ report.source === "qlib" ? "Qlib" : "BaoStock" }} · {{ date(report.date) }} · {{ pool === "all" ? "历史证券列" : "池内匹配" }} {{ report.count }} 只{{
             report.snapshot ? " · 固定成分 " + date(report.snapshot) : ""
           }}</small
         >
