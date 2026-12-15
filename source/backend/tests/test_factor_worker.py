@@ -44,3 +44,37 @@ def test_recover_auto_update(tmp_path, monkeypatch):
         wait_for(tmp_path, "avg", first["current_release"])
         assert values(tmp_path, "twice")["items"][0]["value"] == 21
         assert app.state.processes.history.metadata_result() is None
+
+
+def test_batch_recovers_after_cancellation(tmp_path, monkeypatch):
+    import asyncio
+
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+    from stockfarm.workers.factors.scheduler import FactorWorker
+    from stockfarm.workers.metadata.scheduler import MetadataScheduler
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    populate(tmp_path)
+    with reg.catalog(tmp_path, True) as db:
+        for key in ("alpha", "beta", "gamma"):
+            reg.register(db, key, key, "close", {})
+
+    async def run():
+        manager = ProcessManager(History(tmp_path / "system.db"))
+        worker = FactorWorker(MetadataScheduler(manager))
+        task = asyncio.create_task(worker.process_queue())
+        while not worker.current and not task.done():
+            await asyncio.sleep(0)
+        assert worker.current.cancel()
+        await asyncio.wait_for(task, 12)
+        cancelled, b, c = manager.runs.values()
+        assert cancelled.state == "cancelled"
+        assert b.state == c.state == "succeeded" and b.pid == c.pid
+        assert cancelled.pid != b.pid
+        with reg.catalog(tmp_path) as db:
+            versions = {v["key"]: v for v in reg.versions(db)}
+            assert not versions["alpha"]["current_release"]
+            assert versions["alpha"]["state"] == "cancelled"
+
+    asyncio.run(run())

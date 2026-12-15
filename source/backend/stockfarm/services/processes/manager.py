@@ -120,22 +120,30 @@ class ProcessManager:
         self.runs[run.id] = run
         return run
 
-    async def execute(self, run, command, env, timeout=600):
-        process = None
+    async def execute(self, run, command, env, timeout=600, *, session=None):
+        process = session
         try:
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                env=env,
-                start_new_session=os.name == "posix",
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-            )
+            if session is not None:
+                process.stdin.write((run.id + "\n").encode())
+                await process.stdin.drain()
+            else:
+                process = await asyncio.create_subprocess_exec(
+                    *command,
+                    env=env,
+                    start_new_session=os.name == "posix",
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                )
             run.pid = process.pid
             if not run.stop.is_set():
                 run.state = "running"
             run.log(f"进程已启动 · PID {run.pid}")
-            await asyncio.wait_for(_watch(process, run, self.writes), timeout)
+            completed = await asyncio.wait_for(
+                _watch(process, run, self.writes), timeout
+            )
+            if session is not None and not run.stop.is_set() and completed != run.id:
+                raise RuntimeError("子进程未确认任务结果")
             daily = run.datasets == ("bars_1d",)
             financial = run.datasets == ("financial",)
             if run.stop.is_set():
@@ -239,7 +247,7 @@ async def _watch(process, run, writes):
             await asyncio.gather(reader, return_exceptions=True)
             await _terminate(process)
         else:
-            await reader
+            return await reader
     finally:
         reader.cancel()
         cancel.cancel()
@@ -257,6 +265,10 @@ async def _read(process, run, writes):
         event = json.loads(text.removeprefix("SF_EVENT "))
         if run.stop.is_set():
             continue
+        if event["kind"] == "published":
+            if run.state != "committing" or event.get("run_id") != run.id:
+                raise RuntimeError("无效的发布确认")
+            return run.id
         if event["kind"] == "financial_writer":
             run.writer_pid = event["pid"]
         elif event["kind"] == "write":

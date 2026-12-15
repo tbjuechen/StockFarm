@@ -151,20 +151,40 @@ class FactorWorker:
             await self.wake.wait()
             self.wake.clear()
             try:
-                async with self.lock:
-                    if self.busy():
-                        continue
-                    job = await asyncio.to_thread(next_job, self.root, self.auto)
-                    if not job or self.busy():
-                        continue
-                    await self.execute(job)
-                    self.wake.set()
+                await self.process_queue()
             except Exception:
                 logger.exception("因子队列异常")
                 await asyncio.sleep(2)
                 self.wake.set()
 
-    async def execute(self, job):
+    async def process_queue(self):
+        """Reuse a child only until the queue empties or market updates take priority."""
+        child = None
+        try:
+            while not self.busy():
+                async with self.lock:
+                    job = await asyncio.to_thread(next_job, self.root, self.auto)
+                    if not job or self.busy():
+                        return
+                    if child is None or child.returncode is not None:
+                        child = await asyncio.create_subprocess_exec(
+                            *COMMAND,
+                            "batch",
+                            env=self.env,
+                            start_new_session=os.name == "posix",
+                            stdin=asyncio.subprocess.PIPE,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.STDOUT,
+                        )
+                    if self.busy():
+                        return
+                    await self.execute(job, child)
+        finally:
+            if child and child.returncode is None:
+                child.stdin.close()
+                await child.wait()
+
+    async def execute(self, job, child):
         with reg.catalog(self.root, True) as db:
             if reg.job_info(db, job["job_id"])["state"] != "queued":
                 return
@@ -177,10 +197,14 @@ class FactorWorker:
                 "UPDATE factor_jobs SET run_id=?,state='running' WHERE id=?",
                 (run.id, job["job_id"]),
             )
+        interrupted = False
         try:
             await self.manager.execute(
-                run, [*COMMAND, job["job_id"]], self.env, timeout=None
+                run, COMMAND, self.env, timeout=None, session=child
             )
+        except asyncio.CancelledError:
+            interrupted = True
+            raise
         except Exception:
             logger.exception("因子计算未完成 %s", run.id)
         finally:
@@ -198,7 +222,8 @@ class FactorWorker:
                     )
                     state = "failed"
                     if (
-                        "offline" in self.scheduler.jobs
+                        interrupted
+                        or "offline" in self.scheduler.jobs
                         or "行情已变化" in error
                         or "等待上游" in error
                     ):
