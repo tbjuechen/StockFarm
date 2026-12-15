@@ -18,7 +18,11 @@ FIELDS = (
 )
 POINT = ("abs", "log")
 CROSS = ("rank", "zscore")
-WINDOW = ("ref", "ret", "ma", "sum", "min", "max", "std")
+LAG = ("ref", "ret", "delta")
+PAIR = ("corr", "cov")
+WINDOW = (
+    LAG + PAIR + ("ts_rank", "decay_linear", "median", "ma", "sum", "min", "max", "std")
+)
 RESERVED = set(
     FIELDS
     + POINT
@@ -48,7 +52,7 @@ class Node:
     def history(self):
         extra = 0
         if self.op in WINDOW:
-            extra = self.value - (self.op not in ("ref", "ret"))
+            extra = self.value - (self.op not in LAG)
         return extra + max((a.history for a in self.args), default=0)
 
     def walk(self):
@@ -106,7 +110,10 @@ def parse(source: str, known=()):
             )
         elif word in POINT + CROSS + WINDOW:
             take("(")
-            child = expression(0, depth + 1)
+            args = (expression(0, depth + 1),)
+            if word in PAIR:
+                take(",")
+                args += (expression(0, depth + 1),)
             n = 0
             if word in WINDOW:
                 take(",")
@@ -119,7 +126,7 @@ def parse(source: str, known=()):
                     error("窗口必须为 1 到 1250 的整数", "INVALID_WINDOW")
                 n = int(take())
             take(")")
-            result = node(word, (child,), n)
+            result = node(word, args, n)
         elif word in allowed:
             result = node("name", (), word)
         elif word[0] in "0123456789." and word != ".":

@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .formula import CROSS, WINDOW
+from .formula import CROSS, LAG, PAIR, WINDOW
 
 VALID, OUTSIDE, SUSPENDED, MISSING, UNVERIFIED, SHORT, INVALID = range(7)
 REASONS = (
@@ -21,6 +21,19 @@ def rank(values):
         return 0.5
     _, index, counts = np.unique(values, return_inverse=True, return_counts=True)
     return ((np.cumsum(counts) - (counts + 1) / 2) / (len(values) - 1))[index]
+
+
+def paired(op, a, b):
+    # Shift before centering so constant decimal inputs have exactly zero variance.
+    a = a - a[0]
+    b = b - b[0]
+    a -= a.mean(axis=0)
+    b -= b.mean(axis=0)
+    product = (a * b).sum(axis=0)
+    if op == "cov":
+        return product / len(a)
+    scale = np.linalg.norm(a, axis=0) * np.linalg.norm(b, axis=0)
+    return np.clip(product / scale, -1, 1)
 
 
 def evaluate(tree, inputs, mask, memo=None):
@@ -45,7 +58,7 @@ def evaluate(tree, inputs, mask, memo=None):
             return np.where(mask, np.nan, n.value), mask
         x, reason = compute(n.args[0])
         why = reason.copy()
-        if len(n.args) == 2:
+        if len(n.args) == 2 and op not in PAIR:
             y, other = compute(n.args[1])
             why = np.where(why, why, other)
             result = {"+": np.add, "-": np.subtract, "*": np.multiply, "/": np.divide}[
@@ -70,23 +83,40 @@ def evaluate(tree, inputs, mask, memo=None):
             t = int(n.value)
             result = np.full(shape, np.nan)
             why = np.full(shape, SHORT, dtype=np.uint8)
-            if op in ("ref", "ret"):
+            if op in LAG:
                 result[t:] = x[:-t]
                 why[t:] = reason[:-t]
-                if op == "ret":
-                    result[t:] = x[t:] / x[:-t] - 1
+                if op != "ref":
+                    result[t:] = x[t:] / x[:-t] - 1 if op == "ret" else x[t:] - x[:-t]
                     why[t:] = np.where(reason[t:], reason[t:], reason[:-t])
             else:
+                if op in PAIR:
+                    y, other = compute(n.args[1])
+                    reason = np.where(reason, reason, other)
+                if op == "decay_linear":
+                    weights = np.arange(1, t + 1, dtype=float)
+                    weights /= weights.sum()
                 fn = {
+                    "median": np.median,
                     "ma": np.mean,
                     "min": np.min,
                     "max": np.max,
                     "sum": np.sum,
                     "std": np.std,
-                }[op]
+                }.get(op)
                 for i in range(t - 1, len(x)):
                     window = slice(i - t + 1, i + 1)
-                    result[i] = fn(x[window], axis=0)
+                    a = x[window]
+                    if op in PAIR:
+                        result[i] = paired(op, a, y[window])
+                    elif op == "ts_rank":
+                        less = (a < a[-1]).sum(axis=0)
+                        ties = (a == a[-1]).sum(axis=0)
+                        result[i] = (less + (ties - 1) / 2) / (t - 1) if t > 1 else 0.5
+                    elif op == "decay_linear":
+                        result[i] = np.einsum("i,ij->j", weights, a)
+                    else:
+                        result[i] = fn(a, axis=0)
                     why[i] = reason[window].max(axis=0)
         else:
             result = {

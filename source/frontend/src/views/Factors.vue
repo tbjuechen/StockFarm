@@ -83,6 +83,12 @@ const ops: Record<string, string> = {
   REF: "前 N 日的值",
   RET: "N 日收益率",
   MA: "移动均值",
+  DELTA: "与 N 日前的差值",
+  TS_RANK: "当日在窗口内的百分位排名",
+  DECAY_LINEAR: "线性加权均值，近期权重更高",
+  MEDIAN: "滚动中位数",
+  CORR: "滚动相关系数",
+  COV: "滚动总体协方差",
   STD: "总体标准差",
   SUM: "区间合计",
   MAX: "区间最大",
@@ -209,6 +215,7 @@ function insert(token: string) {
       token +
       "(" +
       param +
+      (["CORR", "COV"].includes(token) ? ", volume" : "") +
       (["ABS", "LOG", "RANK", "ZSCORE"].includes(token) ? "" : ", 20") +
       ")";
   }
