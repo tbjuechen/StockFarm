@@ -122,7 +122,16 @@ def job_info(db, job):
 
 
 def register(
-    db, key, name, formula, bindings, auto_update=True, base=None, request_key=None
+    db,
+    key,
+    name,
+    formula,
+    bindings,
+    auto_update=True,
+    base=None,
+    request_key=None,
+    *,
+    preserve=None,
 ):
     digest = sha256(
         json.dumps(
@@ -138,9 +147,10 @@ def register(
         return job_info(db, prior["id"])
     if not name.strip() or not key:
         raise FormulaError("请输入名称和标识")
-    if any(defaults(db).get(k) != v for k, v in bindings.items()):
+    known = defaults(db) | (preserve or {})
+    if any(known.get(k) != v for k, v in bindings.items()):
         raise ValueError("引用版本已变化，请重新校验")
-    if describe(db, formula, key)["bindings"] != bindings:
+    if describe(db, formula, key, known)["bindings"] != bindings:
         raise ValueError("上游绑定不匹配，请重新校验")
     latest = db.execute(
         "SELECT id,revision FROM factor_versions WHERE key=? ORDER BY revision DESC LIMIT 1",
@@ -179,13 +189,33 @@ def versions(db):
     return [
         dict(row)
         for row in db.execute("""
-        SELECT v.*,f.name,f.auto_update,f.archived,f.default_version_id,r.first_date,r.last_date,r.cursor,
+        SELECT v.*,f.name,f.auto_update,f.archived,f.default_version_id,r.first_date,r.last_date,r.cursor,r.upstream,
             j.id job_id,j.run_id,j.state,j.error
         FROM factor_versions v JOIN factors f USING(key)
         LEFT JOIN factor_releases r ON r.id=v.current_release
         LEFT JOIN factor_jobs j ON j.rowid=(SELECT rowid FROM factor_jobs WHERE version_id=v.id ORDER BY rowid DESC LIMIT 1)
         ORDER BY v.rowid DESC""")
     ]
+
+
+def stale_versions(items, status):
+    """Propagate changed inputs and republished upstreams through pinned versions."""
+    versions = {v["id"]: v for v in items}
+    target = json.dumps(status["input_cursor"])
+    stale = set()
+    # Registration only allows binding to already published (older) versions.
+    for item in reversed(items):
+        if (
+            item["cursor"] != target
+            or item["first_date"] != status["ready_start"]
+            or item["last_date"] != status["latest_available"]
+            or any(
+                dep in stale or versions[dep]["current_release"] != release
+                for dep, release in json.loads(item["upstream"] or "{}").items()
+            )
+        ):
+            stale.add(item["id"])
+    return stale
 
 
 def remove(db, key, version=None):

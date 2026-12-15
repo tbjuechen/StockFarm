@@ -78,3 +78,31 @@ def test_batch_recovers_after_cancellation(tmp_path, monkeypatch):
             assert versions["alpha"]["state"] == "cancelled"
 
     asyncio.run(run())
+
+
+def test_same_cursor_rebuild_propagates_and_start_date_invalidates(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_FACTOR_AUTO", "1")
+    populate(tmp_path)
+    with reg.catalog(tmp_path, True) as db:
+        reg.register(db, "original", "原值", "close", {})
+    with TestClient(app):
+        original = wait_for(tmp_path, "original")
+    with reg.catalog(tmp_path, True) as db:
+        reg.register(db, "double", "两倍", "original * 2", reg.defaults(db))
+    with TestClient(app):
+        first = wait_for(tmp_path, "double")
+    with store(tmp_path) as db, db:
+        # Simulate an out-of-band repair followed by a manual full rebuild.
+        db.execute("UPDATE bars_1d SET close=110000 WHERE trade_date=20261211")
+    with reg.catalog(tmp_path, True) as db:
+        reg.enqueue(db, original["id"], "full")
+    with TestClient(app):
+        second = wait_for(tmp_path, "double", first["current_release"])
+        assert values(tmp_path, "double")["items"][0]["value"] == 22
+    monkeypatch.setenv("STOCKFARM_FACTOR_START", "20261211")
+    with TestClient(app):
+        newest = wait_for(tmp_path, "double", second["current_release"])
+        assert newest["first_date"] == 20261211

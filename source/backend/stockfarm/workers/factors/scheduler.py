@@ -33,7 +33,9 @@ def next_job(root, auto):
             return None
         target = json.dumps(status["input_cursor"])
     with reg.catalog(root, True) as db:
-        versions = {v["id"]: v for v in reg.versions(db)}
+        items = reg.versions(db)
+        stale = reg.stale_versions(items, status)
+        versions = {v["id"]: v for v in items}
         active = {
             v: j
             for v, j in db.execute(
@@ -42,9 +44,8 @@ def next_job(root, auto):
         }
 
         def visit(v):
-            item = versions[v]
             job = active.get(v)
-            if not job and item["cursor"] == target:
+            if not job and v not in stale:
                 return None
             if not job:
                 if db.execute(
@@ -54,7 +55,7 @@ def next_job(root, auto):
                     return None
                 job = active[v] = reg.enqueue(db, v, target=target)
             for dep in reg.dependencies(db, v).values():
-                if versions[dep]["cursor"] != target:
+                if dep in stale or dep in active:
                     db.execute(
                         "UPDATE factor_jobs SET state='blocked',error=? WHERE id=?",
                         ("等待上游 " + versions[dep]["key"], job),

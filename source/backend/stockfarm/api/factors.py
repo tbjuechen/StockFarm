@@ -1,7 +1,6 @@
 """Local factor research endpoints. Only the service can select worker commands."""
 
 import asyncio
-import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -18,7 +17,6 @@ from stockfarm.services.factors.market import calendar
 from stockfarm.services.factors.results import collect, values
 from stockfarm.storage.repositories import factors as reg
 from stockfarm.storage.repositories.bars.daily import store
-from stockfarm.storage.repositories.changes import cursor
 
 
 async def errors():
@@ -114,11 +112,11 @@ async def preview(request: Request, body: Preview):
 def index(request: Request):
     worker = request.app.state.factors
     with store(worker.root) as market, reg.catalog(worker.root) as db:
-        state = cursor(market)
         items = reg.versions(db)
+        stale = reg.stale_versions(items, calendar(market)[1])
         for v in items:
             v["bindings"] = reg.dependencies(db, v["id"])
-            v["stale"] = not v["cursor"] or json.loads(v["cursor"]) != state
+            v["stale"] = v["id"] in stale
             if v["current_release"]:
                 v["coverage"] = reg.one(
                     db,
@@ -296,7 +294,15 @@ async def upgrade(request: Request, key: str, selected: list[str]):
                 raise ValueError(f"{name} 未引用该因子的旧版本")
             bindings[key] = defaults[key]
             jobs.append(
-                reg.register(db, name, name, v["formula"], bindings, base=v["id"])
+                reg.register(
+                    db,
+                    name,
+                    name,
+                    v["formula"],
+                    bindings,
+                    base=v["id"],
+                    preserve={k: b for k, b in bindings.items() if k != key},
+                )
             )
     worker.wake.set()
     return {"jobs": jobs}
