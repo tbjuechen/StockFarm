@@ -1,8 +1,18 @@
+import tomllib
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
 from stockfarm.main import app
 from stockfarm.storage.backends.sqlite import connection
+
+
+def test_api_version_matches_package():
+    project = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
+    )
+    assert app.openapi()["info"]["version"] == project["project"]["version"]
 
 
 def test_first_start_and_restart(tmp_path, monkeypatch):
