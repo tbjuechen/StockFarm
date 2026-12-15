@@ -1,0 +1,135 @@
+"""Immutable, independently checksummed monthly factor blocks."""
+
+import json
+import re
+import sqlite3
+from contextlib import closing, contextmanager
+from hashlib import sha256
+from pathlib import Path
+
+import numpy as np
+import zstandard as zstd
+
+from stockfarm.services.factors.calculate import OUTSIDE, REASONS, SUSPENDED
+
+WIDTH = 128
+
+
+def path(root: Path, version: str):
+    if not re.fullmatch("[0-9a-f]{32}", version):
+        raise ValueError("无效的版本标识")
+    return root / "factors" / (version + ".db")
+
+
+@contextmanager
+def blocks(root, version, write=False):
+    p = path(root, version)
+    if write:
+        p.parent.mkdir(exist_ok=True)
+    elif not p.exists():
+        raise ValueError("结果库不存在，请全量重建")
+    uri = p.resolve().as_uri() + ("?mode=rwc" if write else "?mode=ro")
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        schema = db.execute("PRAGMA user_version").fetchone()[0]
+        if not schema and write:
+            db.executescript("""
+            PRAGMA auto_vacuum=INCREMENTAL;
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS tiles(
+                block TEXT, bucket INTEGER, cols INTEGER, digest BLOB, data BLOB,
+                PRIMARY KEY(block,bucket)
+            ) WITHOUT ROWID;
+            PRAGMA user_version=1;
+            """)
+        elif schema != 1:
+            raise ValueError("不支持的结果库版本")
+        yield db
+
+
+def summary(days, values, why, mask):
+    stats = []
+    for day, x, w, m in zip(days, values, why, mask, strict=True):
+        listed = int(np.sum(m != OUTSIDE))
+        paused = int(np.sum(m == SUSPENDED))
+        stats.append(
+            {
+                "day": day,
+                "listed": listed,
+                "suspended": paused,
+                "expected": listed - paused,
+                "bars": int(np.sum(m == 0)),
+                "valid": int(np.isfinite(x).sum()),
+                "reasons": np.bincount(w, minlength=len(REASONS)).tolist(),
+            }
+        )
+    return {"days": days, "width": WIDTH, "columns": values.shape[1], "coverage": stats}
+
+
+def checksum(block, bucket, cols, stats, blob):
+    layout = [block, bucket, cols, stats["days"], stats["width"], stats["columns"]]
+    return sha256(json.dumps(layout).encode() + blob).digest()
+
+
+def save(db, block, stats, values, why):
+    compressor = zstd.ZstdCompressor(level=1, threads=0)
+    with db:
+        for i in range(0, values.shape[1], WIDTH):
+            a = values[:, i : i + WIDTH]
+            b = why[:, i : i + WIDTH]
+            blob = compressor.compress(
+                a.astype("<f8", copy=False).tobytes() + b.tobytes()
+            )
+            bucket = i // WIDTH
+            cols = a.shape[1]
+            db.execute(
+                "INSERT INTO tiles VALUES(?,?,?,?,?)",
+                (block, bucket, cols, checksum(block, bucket, cols, stats, blob), blob),
+            )
+
+
+def read(db, block, stats, slot=None):
+    width = stats["width"]
+    n = len(stats["days"])
+    size = stats["columns"]
+    result = np.full((n, 1 if slot is not None else size), np.nan)
+    why = np.full(result.shape, OUTSIDE, dtype=np.uint8)
+    wanted = (
+        range((size + width - 1) // width)
+        if slot is None
+        else ([slot // width] if slot < size else [])
+    )
+    for bucket in wanted:
+        row = db.execute(
+            "SELECT cols,digest,data FROM tiles WHERE block=? AND bucket=?",
+            (block, bucket),
+        ).fetchone()
+        if (
+            not row
+            or row[0] != min(width, size - bucket * width)
+            or row[1] != checksum(block, bucket, row[0], stats, row[2])
+        ):
+            raise ValueError("结果分块缺失或校验失败，请全量重建")
+        cols = row[0]
+        buf = zstd.ZstdDecompressor().decompress(row[2])
+        x = np.frombuffer(buf, dtype="<f8", count=n * cols).reshape(n, cols)
+        w = np.frombuffer(buf, dtype=np.uint8, offset=n * cols * 8).reshape(n, cols)
+        if slot is not None:
+            result[:, 0] = x[:, slot % width]
+            why[:, 0] = w[:, slot % width]
+        else:
+            pos = slice(bucket * width, bucket * width + cols)
+            result[:, pos] = x
+            why[:, pos] = w
+    return result, why
+
+
+def manifest(db, release):
+    return {
+        month: (block, json.loads(stats))
+        for month, block, stats in db.execute(
+            """
+        SELECT m.month,m.block_id,c.stats FROM release_months m JOIN coverage_months c ON m.block_id=c.id
+        WHERE release_id=? ORDER BY m.month""",
+            (release,),
+        )
+    }
