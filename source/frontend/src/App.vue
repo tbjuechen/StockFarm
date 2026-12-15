@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, onUnmounted, defineAsyncComponent } from "vue";
+import { version } from "../package.json";
 import MetadataCatalog from "./views/MetadataCatalog.vue";
 import Processes from "./views/Processes.vue";
 import Instruments from "./views/Instruments.vue";
@@ -108,7 +109,8 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
     <aside>
       <strong
         ><img src="/logo.svg" alt="" width="32" height="32" /><span
-          >StockFarm</span
+          class="brand-text"
+          >StockFarm<small class="version">v{{ version }}</small></span
         ></strong
       >
       <button
@@ -237,6 +239,18 @@ aside {
 }
 strong {
   padding: 0 6px;
+}
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+.version {
+  margin: 3px 0 0;
+  color: #788892;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
 }
 aside nav {
   display: grid;
