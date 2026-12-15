@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   factors,
   type Version,
@@ -32,6 +32,7 @@ const targets = computed(() =>
   latest.value.filter(
     (v) =>
       current.value &&
+      !v.archived &&
       v.bindings[current.value.key] &&
       v.bindings[current.value.key] !== current.value.default_version_id,
   ),
@@ -112,18 +113,28 @@ const coverage = computed(() => result.value?.coverage.at(-1));
 const chart = computed(() => {
   const rows = result.value?.items ?? [];
   const nums = rows.flatMap((r) => (r.value === null ? [] : [r.value]));
+  if (!nums.length) return { path: "", dots: [] as { x: number; y: number }[] };
   const low = Math.min(...nums),
     high = Math.max(...nums);
-  return rows
-    .map((r, i) =>
-      r.value === null
-        ? ""
-        : (i && rows[i - 1].value !== null ? "L" : "M") +
-          (i * 800) / Math.max(1, rows.length - 1) +
-          "," +
-          (high === low ? 60 : 110 - ((r.value - low) * 100) / (high - low)),
-    )
+  const coords = rows.map((r, i) =>
+    r.value === null
+      ? null
+      : {
+          x:
+            rows.length === 1
+              ? 400
+              : (i * 800) / Math.max(1, rows.length - 1),
+          y: high === low ? 60 : 110 - ((r.value - low) * 100) / (high - low),
+        },
+  );
+  const path = coords
+    .map((p, i) => (p ? (i && coords[i - 1] ? "L" : "M") + p.x + "," + p.y : ""))
     .join(" ");
+  const dots = coords.filter(
+    (p, i): p is { x: number; y: number } =>
+      p !== null && !coords[i - 1] && !coords[i + 1],
+  );
+  return { path, dots };
 });
 let resultGeneration = 0;
 const oldTitle = document.title;
@@ -219,7 +230,13 @@ function edit(v?: Version) {
   error.value = "";
   report.value = undefined;
   syntax.value = "";
-  if (v) void validate();
+  clearTimeout(debounce);
+  if (v) {
+    void nextTick(() => {
+      clearTimeout(debounce);
+      void validate();
+    });
+  }
 }
 function parameters() {
   if (mode.value === "market") return { day: toNumber(day.value) };
@@ -299,8 +316,33 @@ async function save() {
     token,
   );
   await refresh();
-  await show(versions.value.find((x) => x.id === job.version_id)!);
+  const created = versions.value.find((x) => x.id === job.version_id);
+  if (created) await show(created);
   notice.value = "已登记计算任务，可在进程管理中查看进度。";
+}
+async function cleanup() {
+  const preview = await factors<{
+    bytes: number;
+    releases: number;
+    files: number;
+  }>("/maintenance/gc", "POST");
+  if (!preview.bytes && !preview.releases && !preview.files) {
+    notice.value = "暂无可回收的过期结果或待删文件。";
+    return;
+  }
+  const mb = (preview.bytes / 1048576).toFixed(2);
+  if (
+    !confirm(
+      `预计清理 ${preview.releases} 个过期发布、${preview.files} 个待删文件，约 ${mb} MB，确认执行？`,
+    )
+  )
+    return;
+  const done = await factors<{ bytes: number; releases: number; files: number }>(
+    "/maintenance/gc?execute=true",
+    "POST",
+  );
+  await refresh();
+  notice.value = `已回收 ${done.releases} 个过期发布与 ${done.files} 个文件（约 ${(done.bytes / 1048576).toFixed(2)} MB）。`;
 }
 async function command(path: string, method: string, body?: unknown) {
   await factors(path, method, body);
@@ -318,6 +360,29 @@ async function remove(v: Version) {
   )
     await command("/" + v.key + (all ? "" : "/versions/" + v.id), "DELETE");
 }
+let alive = true;
+function schedulePoll() {
+  const interval =
+    versions.value.some(active) || status.value?.busy ? 3000 : 15000;
+  timer = window.setTimeout(async () => {
+    if (!alive) return;
+    if (!document.hidden && !busy.value) {
+      const before = current.value?.current_release;
+      try {
+        await refresh();
+        if (
+          !editing.value &&
+          current.value?.current_release &&
+          before !== current.value.current_release
+        )
+          await query();
+      } catch (e) {
+        error.value = (e as Error).message;
+      }
+    }
+    if (alive) schedulePoll();
+  }, interval);
+}
 onMounted(async () => {
   document.title = "因子研究 · StockFarm";
   await run(async () => {
@@ -325,25 +390,12 @@ onMounted(async () => {
     if (list.value.length) await show(list.value[0]);
     else await validate();
   });
-  timer = window.setInterval(async () => {
-    if (document.hidden || busy.value) return;
-    const before = current.value?.current_release;
-    try {
-      await refresh();
-      if (
-        !editing.value &&
-        current.value?.current_release &&
-        before !== current.value.current_release
-      )
-        await query();
-    } catch (e) {
-      error.value = (e as Error).message;
-    }
-  }, 3000);
+  if (alive) schedulePoll();
 });
 onUnmounted(() => {
+  alive = false;
   document.title = oldTitle;
-  clearInterval(timer);
+  clearTimeout(timer);
   clearTimeout(debounce);
 });
 </script>
@@ -363,7 +415,9 @@ onUnmounted(() => {
             status.ready
               ? "行情就绪至 " + formatDate(status.latest_available)
               : "行情待补齐"
-          }}</span><button class="primary" :disabled="busy" @click="edit()">
+          }}</span><button class="outline" :disabled="busy" @click="run(cleanup)">
+          清理存储
+        </button><button class="primary" :disabled="busy" @click="edit()">
           ＋ 新建因子
         </button>
       </div>
@@ -729,11 +783,25 @@ onUnmounted(() => {
           <div v-if="!result.items.length" class="empty">所选区间没有记录</div>
           <template v-else>
             <svg
-              v-if="mode === 'series' && chart.trim()"
+              v-if="mode === 'series' && (chart.path.trim() || chart.dots.length)"
               viewBox="0 0 800 120"
               aria-label="本页因子曲线"
             >
-              <path :d="chart" fill="none" stroke="#08775f" stroke-width="2" />
+              <path
+                v-if="chart.path.trim()"
+                :d="chart.path"
+                fill="none"
+                stroke="#08775f"
+                stroke-width="2"
+              />
+              <circle
+                v-for="(dot, i) in chart.dots"
+                :key="i"
+                :cx="dot.x"
+                :cy="dot.y"
+                r="3.5"
+                fill="#08775f"
+              />
             </svg>
             <div class="scroll">
               <table>
