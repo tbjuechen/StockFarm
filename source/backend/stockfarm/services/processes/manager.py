@@ -46,6 +46,8 @@ class Run:
         self.step = 0
         self.transfers: dict[int, TransferMetrics] = {}
         self.logs = deque(maxlen=500)
+        self.error_code = None
+        self.error_message = None
         self.stop = asyncio.Event()
         self.log("任务已创建")
 
@@ -120,7 +122,9 @@ class ProcessManager:
         self.runs[run.id] = run
         return run
 
-    async def execute(self, run, command, env, timeout=600, *, session=None):
+    async def execute(
+        self, run, command, env, timeout=600, *, session=None, can_commit=None
+    ):
         process = session
         try:
             if session is not None:
@@ -140,7 +144,7 @@ class ProcessManager:
                 run.state = "running"
             run.log(f"进程已启动 · PID {run.pid}")
             completed = await asyncio.wait_for(
-                _watch(process, run, self.writes), timeout
+                _watch(process, run, self.writes, can_commit), timeout
             )
             if session is not None and not run.stop.is_set() and completed != run.id:
                 raise RuntimeError("子进程未确认任务结果")
@@ -237,8 +241,8 @@ async def _terminate(process):
     await process.communicate()
 
 
-async def _watch(process, run, writes):
-    reader = asyncio.create_task(_read(process, run, writes))
+async def _watch(process, run, writes, can_commit=None):
+    reader = asyncio.create_task(_read(process, run, writes, can_commit))
     cancel = asyncio.create_task(run.stop.wait())
     try:
         await asyncio.wait([reader, cancel], return_when=asyncio.FIRST_COMPLETED)
@@ -254,7 +258,7 @@ async def _watch(process, run, writes):
         await asyncio.gather(reader, cancel, return_exceptions=True)
 
 
-async def _read(process, run, writes):
+async def _read(process, run, writes, can_commit=None):
     reads = changes = 0
     async for raw in process.stdout:
         text = raw.decode(errors="replace").strip()
@@ -269,6 +273,11 @@ async def _read(process, run, writes):
             if run.state != "committing" or event.get("run_id") != run.id:
                 raise RuntimeError("无效的发布确认")
             return run.id
+        if event["kind"] == "error":
+            run.error_code = event.get("code")
+            run.error_message = event.get("message")
+            run.log(run.error_message or "执行失败", "error")
+            continue
         if event["kind"] == "financial_writer":
             run.writer_pid = event["pid"]
         elif event["kind"] == "write":
@@ -276,6 +285,14 @@ async def _read(process, run, writes):
         elif event["kind"] in ("commit", "day_commit"):
             if run.state != "running":
                 raise RuntimeError("Invalid commit request")
+            if (
+                event["kind"] == "commit"
+                and can_commit is not None
+                and not can_commit()
+            ):
+                process.stdin.write(b"RETRY\n")
+                await process.stdin.drain()
+                continue
             # No await between checking cancellation and granting the commit.
             if event["kind"] == "commit":
                 run.state = "committing"

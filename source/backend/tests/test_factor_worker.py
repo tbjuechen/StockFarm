@@ -134,3 +134,47 @@ def test_restart_cleans_abandoned_blocks_and_pending_files(tmp_path, monkeypatch
                 "SELECT 1 FROM tiles WHERE block=?", (orphan,)
             ).fetchone()
         assert values(tmp_path, "keep", release_id=old)["items"][0]["value"] == 10
+
+
+def test_busy_commit_requeues_without_unknown_state(tmp_path, monkeypatch):
+    import asyncio
+    import os
+
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+    from stockfarm.workers.factors.scheduler import COMMAND, FactorWorker
+    from stockfarm.workers.metadata.scheduler import MetadataScheduler
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    populate(tmp_path)
+    with reg.catalog(tmp_path, True) as db:
+        job = reg.register(db, "retry_me", "重试", "close", {})
+
+    async def run():
+        manager = ProcessManager(History(tmp_path / "system.db"))
+        scheduler = MetadataScheduler(manager)
+        worker = FactorWorker(scheduler)
+        scheduler.running = True
+        child = await asyncio.create_subprocess_exec(
+            *COMMAND,
+            "batch",
+            env=worker.env,
+            start_new_session=os.name == "posix",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        await worker.execute(job, child)
+        first = next(iter(manager.runs.values()))
+        assert first.state == "failed"
+        assert first.error_code == "STALE_INPUT"
+        with reg.catalog(tmp_path) as db:
+            info = reg.job_info(db, job["job_id"])
+            assert info["state"] == "queued" and info["error"] is None
+        scheduler.running = False
+        await asyncio.wait_for(worker.process_queue(), 12)
+        with reg.catalog(tmp_path) as db:
+            info = reg.job_info(db, job["job_id"])
+            assert info["state"] == "succeeded"
+
+    asyncio.run(run())

@@ -207,7 +207,12 @@ class FactorWorker:
         interrupted = False
         try:
             await self.manager.execute(
-                run, COMMAND, self.env, timeout=None, session=child
+                run,
+                COMMAND,
+                self.env,
+                timeout=None,
+                session=child,
+                can_commit=lambda: not self.busy(),
             )
         except asyncio.CancelledError:
             interrupted = True
@@ -222,18 +227,18 @@ class FactorWorker:
                     if run.state != "succeeded":
                         run.finish("succeeded", "已核实因子发布")
                 else:
-                    error = (
+                    error = run.error_message or (
                         run.logs[-2]["message"]
                         if len(run.logs) > 1
                         else run.logs[-1]["message"]
                     )
+                    retryable = run.error_code in (
+                        "STALE_INPUT",
+                        "UPSTREAM_PENDING",
+                        "SQLITE_LOCKED",
+                    )
                     state = "failed"
-                    if (
-                        interrupted
-                        or "offline" in self.scheduler.jobs
-                        or "行情已变化" in error
-                        or "等待上游" in error
-                    ):
+                    if interrupted or "offline" in self.scheduler.jobs or retryable:
                         state = "queued"
                     elif run.stop.is_set():
                         state = "cancelled"

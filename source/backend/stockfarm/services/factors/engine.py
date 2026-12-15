@@ -18,6 +18,17 @@ from .identity import code_at, identity, listings
 from .market import Market, checked_days
 
 
+class RetryableFactorError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def cursor_matches(root, state) -> bool:
+    with store(root) as market:
+        return state == cursor(market)
+
+
 def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None):
     with store(root) as market, registry.catalog(root) as db:
         market.execute("BEGIN")
@@ -187,7 +198,7 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
                     (dep,),
                 )
                 if json.loads(release["cursor"]) != state:
-                    raise ValueError("等待上游更新")
+                    raise RetryableFactorError("UPSTREAM_PENDING", "等待上游更新")
                 upstream[dep] = release["id"]
                 sources[key] = (
                     connections.enter_context(tiles.blocks(root, dep)),
@@ -302,7 +313,7 @@ def publish(root, plan):
     with store(root) as market, market:
         market.execute("BEGIN IMMEDIATE")
         if state != cursor(market):
-            raise ValueError("行情已变化，等待重算")
+            raise RetryableFactorError("STALE_INPUT", "行情已变化，等待重算")
         with registry.catalog(root, True) as db:
             active = registry.job_info(db, job["job_id"])
             if active["run_id"] != job["run_id"] or active["state"] not in (
@@ -319,7 +330,7 @@ def publish(root, plan):
                     )["current_release"]
                     != previous
                 ):
-                    raise ValueError("上游已变化")
+                    raise RetryableFactorError("UPSTREAM_PENDING", "上游已变化")
             db.execute(
                 "INSERT INTO factor_releases VALUES(?,?,?,?,?,?,?,?)",
                 (
