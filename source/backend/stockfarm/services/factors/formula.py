@@ -4,7 +4,28 @@ import math
 import re
 from dataclasses import dataclass
 
-FIELDS = (
+QLIB_FIELDS = (
+    "turnover_rate",
+    "turnover_rate_f",
+    "volume_ratio",
+    "pe",
+    "pe_ttm",
+    "pb",
+    "ps",
+    "ps_ttm",
+    "dv_ratio",
+    "dv_ttm",
+    "total_share",
+    "float_share",
+    "free_share",
+    "total_mv",
+    "circ_mv",
+)
+FIELDS = QLIB_FIELDS + (
+    "prev_close",
+    "is_st",
+    "pct_chg",
+    "pcf_ncf_ttm",
     "open",
     "high",
     "low",

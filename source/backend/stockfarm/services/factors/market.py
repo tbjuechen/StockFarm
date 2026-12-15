@@ -9,10 +9,19 @@ import numpy as np
 from stockfarm.storage.repositories.changes import cursor
 
 from .calculate import MISSING, OUTSIDE, SUSPENDED, UNVERIFIED, VALID
-from .formula import FIELDS
+from .formula import FIELDS, QLIB_FIELDS
 from .identity import PREVIOUS, listings
 
 PRICES = ("open", "high", "low", "close")
+
+
+def column(name):
+    if name in ("turnover_rate", "pe_ttm", "ps_ttm", "pb"):
+        base = "pb_mrq" if name == "pb" else name
+        return f"coalesce(b.{base}, q.{name})"
+    if name == "pct_chg":
+        return "b.pct_chg / 100.0"
+    return ("q." if name in QLIB_FIELDS else "b.") + name
 
 
 def calendar(db):
@@ -182,9 +191,12 @@ class Market:
 
         first, last = days[0], days[-1]
         raw = np.full((*shape, len(self.fields)), np.nan)
-        cols = "factors_checked" + "".join("," + name for name in self.fields)
+        table = "bars_1d b"
+        if set(self.fields).intersection(QLIB_FIELDS):
+            table += " LEFT JOIN qlib_daily q USING(instrument_id, trade_date)"
+        cols = "factors_checked" + "".join("," + column(name) for name in self.fields)
         for pk, d, ok, *values in self.select(
-            "bars_1d", cols, first, last, "AND is_final=1 AND adjust_flag=3"
+            table, cols, first, last, "AND is_final=1 AND adjust_flag=3"
         ):
             pos = index(pk, d)
             if pos:
@@ -213,7 +225,11 @@ class Market:
         for name in self.names:
             field = name.removeprefix("adj_")
             data = raw[:, :, self.fields.index(field)] / (
-                10000 if field in PRICES else 100 if field == "amount" else 1
+                10000
+                if field in (*PRICES, "prev_close")
+                else 100
+                if field == "amount"
+                else 1
             )
             why = mask.copy()
             if field in PRICES and name.startswith("adj_"):
