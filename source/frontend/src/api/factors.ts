@@ -73,3 +73,20 @@ export async function factors<T>(
   }
   return data;
 }
+
+export interface TopologyNode {
+  id: string;
+  type: "factor" | "field" | "operator";
+  label: string;
+  key?: string;
+  version_id?: string;
+  revision?: number | null;
+}
+export interface Topology {
+  root: TopologyNode;
+  nodes: TopologyNode[];
+  edges: { source: string; target: string }[];
+}
+export function topology(key: string, versionId?: string) {
+  return factors<Topology>(`/${encodeURIComponent(key)}/topology${versionId ? `?version_id=${encodeURIComponent(versionId)}` : ""}`);
+}
