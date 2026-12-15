@@ -222,36 +222,85 @@ def topology(request: Request, key: str, version_id: str | None = None):
         tree = parse(version["formula"], bindings)
         with store(request.app.state.factors.root) as market:
             stale_ids = reg.stale_versions(reg.versions(db), calendar(market)[1])
-        status = "unavailable" if version.get("state") == "failed" else ("stale" if version["id"] in stale_ids else "normal")
+        status = (
+            "unavailable"
+            if version.get("state") == "failed"
+            else ("stale" if version["id"] in stale_ids else "normal")
+        )
         refs = []
-        for candidate in db.execute("SELECT v.id,v.key,v.revision,v.formula,f.name FROM factor_versions v JOIN factors f USING(key)"):
-            if candidate["id"] == version["id"]: continue
+        for candidate in db.execute(
+            "SELECT v.id,v.key,v.revision,v.formula,f.name FROM factor_versions v JOIN factors f USING(key)"
+        ):
+            if candidate["id"] == version["id"]:
+                continue
             if version["id"] in reg.dependencies(db, candidate["id"]):
-                refs.append({"key": candidate["key"], "name": candidate["name"], "version_id": candidate["id"], "revision": candidate["revision"]})
+                refs.append(
+                    {
+                        "key": candidate["key"],
+                        "name": candidate["name"],
+                        "version_id": candidate["id"],
+                        "revision": candidate["revision"],
+                    }
+                )
         symbol_refs = {}
-        for candidate in db.execute("SELECT v.key,v.id,v.formula FROM factor_versions v"):
+        for candidate in db.execute(
+            "SELECT v.key,v.id,v.formula FROM factor_versions v"
+        ):
             try:
-                tree_ref = parse(candidate["formula"], reg.dependencies(db, candidate["id"]))
-                for name in tree_ref.names | {n.op for n in tree_ref.walk() if n.op not in ("name", "number")}: 
+                tree_ref = parse(
+                    candidate["formula"], reg.dependencies(db, candidate["id"])
+                )
+                for name in tree_ref.names | {
+                    n.op for n in tree_ref.walk() if n.op not in ("name", "number")
+                }:
                     symbol_refs.setdefault(name, []).append(candidate["key"])
             except FormulaError:
                 continue
-        nodes = [{"id": "factor:" + key, "type": "factor", "label": version["name"],
-                  "key": key, "version_id": version["id"], "revision": version["revision"], "status": status, "referenced_by": refs, "reference_count": len(refs)}]
+        nodes = [
+            {
+                "id": "factor:" + key,
+                "type": "factor",
+                "label": version["name"],
+                "key": key,
+                "version_id": version["id"],
+                "revision": version["revision"],
+                "status": status,
+                "referenced_by": refs,
+                "reference_count": len(refs),
+            }
+        ]
         edges = []
         seen = {nodes[0]["id"]}
         seq = 0
+
         def add(node, parent):
             nonlocal seq
             if node.op == "name":
                 if node.value in FIELDS:
                     ident = "field:" + node.value
-                    item = {"id": ident, "type": "field", "label": node.value, "key": node.value, "reference_count": len(symbol_refs.get(node.value, [])), "referenced_by": symbol_refs.get(node.value, [])}
+                    item = {
+                        "id": ident,
+                        "type": "field",
+                        "label": node.value,
+                        "key": node.value,
+                        "reference_count": len(symbol_refs.get(node.value, [])),
+                        "referenced_by": symbol_refs.get(node.value, []),
+                    }
                 elif node.value in bindings:
-                    dep = db.execute("SELECT key,name,revision FROM factor_versions WHERE id=?", (bindings[node.value],)).fetchone()
+                    dep = db.execute(
+                        "SELECT key,name,revision FROM factor_versions WHERE id=?",
+                        (bindings[node.value],),
+                    ).fetchone()
                     ident = "factor:" + node.value + ":" + bindings[node.value]
-                    item = {"id": ident, "type": "factor", "label": dep["name"] if dep else node.value,
-                            "key": node.value, "version_id": bindings[node.value], "revision": dep["revision"] if dep else None, "status": "normal"}
+                    item = {
+                        "id": ident,
+                        "type": "factor",
+                        "label": dep["name"] if dep else node.value,
+                        "key": node.value,
+                        "version_id": bindings[node.value],
+                        "revision": dep["revision"] if dep else None,
+                        "status": "normal",
+                    }
                 else:
                     return
             elif node.op == "number":
@@ -259,13 +308,22 @@ def topology(request: Request, key: str, version_id: str | None = None):
             else:
                 seq += 1
                 ident = f"operator:{seq}"
-                item = {"id": ident, "type": "operator", "label": node.op.upper(), "operator": node.op, "reference_count": len(symbol_refs.get(node.op, [])), "referenced_by": symbol_refs.get(node.op, [])}
+                item = {
+                    "id": ident,
+                    "type": "operator",
+                    "label": node.op.upper(),
+                    "operator": node.op,
+                    "reference_count": len(symbol_refs.get(node.op, [])),
+                    "referenced_by": symbol_refs.get(node.op, []),
+                }
             if ident not in seen:
-                seen.add(ident); nodes.append(item)
+                seen.add(ident)
+                nodes.append(item)
             edges.append({"source": ident, "target": parent})
             if item["type"] == "operator":
                 for child in node.args:
                     add(child, ident)
+
         add(tree, "factor:" + key)
         return {"root": nodes[0], "nodes": nodes, "edges": edges, "referenced_by": refs}
 
