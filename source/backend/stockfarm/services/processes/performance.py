@@ -1,12 +1,27 @@
 """On-demand samples shared by all viewers of the process page."""
 
 import os
+from pathlib import Path
 from threading import Lock
 from time import monotonic
 
 import psutil
 
+from stockfarm.storage.backends.sqlite import TABLES, data_directory
 from stockfarm.storage.backends.sqlite.activity import counts
+
+
+def database_bytes(path: Path) -> int | None:
+    try:
+        size = path.stat().st_size
+        for suffix in ("-wal", "-shm"):
+            try:
+                size += path.with_name(path.name + suffix).stat().st_size
+            except FileNotFoundError:
+                continue
+        return size
+    except OSError:
+        return None
 
 
 def process_tree(root):
@@ -99,6 +114,10 @@ class Performance:
                 if previous and current["time"] - previous["time"] > 5:
                     previous = None
                 self.latest = summarize(current, previous)
+                root = data_directory()
+                self.latest["database_bytes"] = {
+                    name: database_bytes(root / f"{name}.db") for name in TABLES
+                }
                 self.previous = current
                 return self.latest
             except (psutil.Error, OSError, NotImplementedError):

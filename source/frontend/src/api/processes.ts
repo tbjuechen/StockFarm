@@ -97,6 +97,7 @@ export function bytes(value?: number | null) {
 }
 
 export interface PerformanceSample {
+  database_bytes?: Record<string, number | null>;
   cpu: number | null;
   memory: number;
   memory_total: number;

@@ -1,5 +1,15 @@
 <script setup lang="ts">
 import { bytes, type PerformanceSample } from "../api/processes";
+const databases = {
+  intraday: "全市场分时",
+  snapshots: "看板分时",
+  daily: "日 K",
+  financial: "财务",
+  factors: "因子",
+  metadata: "元数据",
+  system: "系统",
+  user: "用户",
+};
 defineProps<{ sample?: PerformanceSample | null }>();
 function percent(n?: number | null) {
   return n == null ? "—" : n.toFixed(n > 0 && n < 1 ? 2 : 1) + "%";
@@ -75,6 +85,12 @@ function rate(n?: number | null) {
         写 <b>{{ rate(sample?.writes) }}</b> 行
       </p>
     </div>
+    <section class="databases">
+      <h2>数据库大小 <small>含 WAL 和 SHM，不含库外文件</small></h2>
+      <p v-for="(label, name) in databases" :key="name" :title="name + '.db'">
+        {{ label }} <b>{{ bytes(sample?.database_bytes?.[name]) }}</b>
+      </p>
+    </section>
   </section>
 </template>
 <style scoped>
@@ -84,6 +100,19 @@ function rate(n?: number | null) {
   margin-bottom: 16px;
   padding: 14px 0;
   container-type: inline-size;
+}
+.databases {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 6px 12px;
+  margin: 13px clamp(10px, 1.8cqw, 22px) 0;
+  padding-top: 11px;
+  border-top: 1px solid #e5edee;
+}
+.databases h2 {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 .perf > div {
   display: flex;

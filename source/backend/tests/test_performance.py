@@ -5,7 +5,11 @@ import psutil
 from fastapi.testclient import TestClient
 
 from stockfarm.main import app
-from stockfarm.services.processes.performance import process_tree, summarize
+from stockfarm.services.processes.performance import (
+    database_bytes,
+    process_tree,
+    summarize,
+)
 from stockfarm.storage.backends.sqlite import activity, connection
 
 
@@ -64,11 +68,22 @@ def test_sqlite_activity(tmp_path):
         assert activity.counts() == (reads + 1, writes + 4)
 
 
+def test_database_bytes(tmp_path):
+    path = tmp_path / "daily.db"
+    assert database_bytes(path) is None
+    path.write_bytes(b"abc")
+    assert database_bytes(path) == 3
+    (tmp_path / "daily.db-wal").write_bytes(b"de")
+    (tmp_path / "daily.db-shm").write_bytes(b"f")
+    assert database_bytes(path) == 6
+
+
 def test_metrics_opt_in_and_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
     with TestClient(app) as client:
         url = "/api/processes/history"
         assert "performance" not in client.get(url).json()
         first = client.get(url + "?performance=true").json()["performance"]
+        assert first["database_bytes"]["system"] > 0
         assert first["processes"] >= 1 and first["rss"] > 0
         assert first == client.get(url + "?performance=true").json()["performance"]
