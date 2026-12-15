@@ -243,3 +243,29 @@ def test_prices_change_propagates_unverified_adjustment_to_end(tmp_path):
     latest = values(tmp_path, "adj", "600000.SH")["items"][-1]
     assert latest["day"] == days[-2]
     assert latest["value"] is None and latest["reason"] == "复权未核对"
+
+
+def test_series_skips_pre_listing_days_and_gc_tolerates_uninitialized_db(tmp_path):
+    from benchmarks.pipeline import sample
+    from stockfarm.storage.repositories import tiles
+
+    days = sample(tmp_path, 3, 60)
+    listed = days[30]
+    with store(tmp_path) as db, db:
+        db.execute("UPDATE meta.instruments SET list_date=? WHERE id=3", (listed,))
+    with reg.catalog(tmp_path, True) as db:
+        job = reg.register(db, "price", "收盘", "close", {})
+    publish(tmp_path, start(tmp_path, job["job_id"]))
+    series = values(tmp_path, "price", "600002.SH")
+    assert series["items"][0]["day"] == listed
+    assert len(series["items"]) == len(series["coverage"])
+    assert (
+        preview(tmp_path, "close", "600002.SH", start=days[0], end=days[40])["items"]
+        == values(tmp_path, "price", "600002.SH", start=days[0], end=days[40])["items"]
+    )
+    with reg.catalog(tmp_path, True) as db:
+        broken = reg.register(db, "broken", "损坏", "close", {})
+    p = tiles.path(tmp_path, broken["version_id"])
+    p.parent.mkdir(exist_ok=True)
+    p.write_bytes(b"")
+    assert collect(tmp_path, False)["executed"] is False

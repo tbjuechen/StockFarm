@@ -33,8 +33,10 @@ def blocks(root, version, write=False):
         schema = db.execute("PRAGMA user_version").fetchone()[0]
         if not schema and write:
             db.executescript("""
+            PRAGMA page_size=32768;
             PRAGMA auto_vacuum=INCREMENTAL;
             PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS tiles(
                 block TEXT, bucket INTEGER, cols INTEGER, digest BLOB, data BLOB,
                 PRIMARY KEY(block,bucket)
@@ -43,6 +45,8 @@ def blocks(root, version, write=False):
             """)
         elif schema != 1:
             raise ValueError("不支持的结果库版本")
+        elif write:
+            db.execute("PRAGMA synchronous=NORMAL")
         yield db
 
 

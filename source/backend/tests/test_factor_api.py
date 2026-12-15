@@ -76,3 +76,51 @@ def test_api(tmp_path, monkeypatch):
         assert c.delete(URL + "/score").status_code == 200
         assert c.delete(URL + "/momentum").status_code == 200
         assert c.get(URL).json()["items"] == []
+
+
+def test_api_guards_and_dedup(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_FACTOR_AUTO", "0")
+    populate(tmp_path)
+    with TestClient(app) as c:
+        base = {"key": "base", "formula": "close", "name": "基础"}
+        r = c.post(URL, json=base, headers={"Idempotency-Key": "b1"})
+        assert r.status_code == 202
+        first = wait_for(tmp_path, "base")
+        child = {
+            "key": "child",
+            "formula": "base * 2",
+            "name": "派生",
+            "bindings": {"base": first["id"]},
+        }
+        assert (
+            c.post(URL, json=child, headers={"Idempotency-Key": "c1"}).status_code
+            == 202
+        )
+        wait_for(tmp_path, "child")
+        assert (
+            c.post(
+                URL + "/base/versions",
+                json=base | {"base": first["id"], "formula": "open"},
+                headers={"Idempotency-Key": "b2"},
+            ).status_code
+            == 202
+        )
+        wait_for(tmp_path, "base", first["current_release"])
+        assert c.patch(URL + "/child", json={"archived": True}).status_code == 200
+        assert (
+            c.post(URL + "/base/upgrade-dependents", json=["child"]).status_code == 409
+        )
+        app.state.factors.current = SimpleNamespace(state="committing")
+        try:
+            assert c.post(URL + "/maintenance/gc").status_code == 409
+            assert c.delete(URL + "/child").status_code == 409
+            j1 = c.post(URL + "/child/jobs", json={"mode": "incremental"})
+            j2 = c.post(URL + "/child/jobs", json={"mode": "full"})
+            assert j1.status_code == 202 and j2.status_code == 202
+            assert j1.json()["job_id"] == j2.json()["job_id"]
+            assert j2.json()["mode"] == "full"
+        finally:
+            app.state.factors.current = None

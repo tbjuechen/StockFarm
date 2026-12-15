@@ -1,6 +1,7 @@
 """Release-pinned reads. Collection runs only when the worker is idle."""
 
 import json
+import sqlite3
 from pathlib import Path
 
 from stockfarm.storage.repositories import factors as registry
@@ -60,10 +61,13 @@ def values(
             for i, d in enumerate(stats["days"]):
                 if not lower <= d <= upper:
                     continue
-                coverage.append(stats["coverage"][i])
                 if symbol:
+                    if why[i, 0] == OUTSIDE:
+                        continue
+                    coverage.append(stats["coverage"][i])
                     rows.append(point(symbol, d, data[i, 0], why[i, 0]))
                 else:
+                    coverage.append(stats["coverage"][i])
                     rows.extend(
                         point(k, d, data[i, j], why[i, j])
                         for k, j in mapping.items()
@@ -122,18 +126,21 @@ def collect(root, execute=False):
     for (version,) in versions:
         if not tiles.path(root, version).is_file():
             continue
-        with tiles.blocks(root, version, execute) as result:
-            unused = []
-            for block, size in result.execute(
-                "SELECT block,sum(length(data)) FROM tiles GROUP BY block"
-            ):
-                if block not in keep.get(version, ()):
-                    unused.append((block,))
-                    freed += size
-            if execute and unused:
-                with result:
-                    result.executemany("DELETE FROM tiles WHERE block=?", unused)
-                result.execute("PRAGMA incremental_vacuum")
+        try:
+            with tiles.blocks(root, version, execute) as result:
+                unused = []
+                for block, size in result.execute(
+                    "SELECT block,sum(length(data)) FROM tiles GROUP BY block"
+                ):
+                    if block not in keep.get(version, ()):
+                        unused.append((block,))
+                        freed += size
+                if execute and unused:
+                    with result:
+                        result.executemany("DELETE FROM tiles WHERE block=?", unused)
+                    result.execute("PRAGMA incremental_vacuum")
+        except (ValueError, sqlite3.DatabaseError):
+            continue
     return {
         "bytes": freed,
         "releases": len(expired),

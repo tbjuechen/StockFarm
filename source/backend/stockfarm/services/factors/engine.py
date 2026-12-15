@@ -74,12 +74,17 @@ def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None
                 raise ValueError("证券不存在")
             selected = {identity(symbol): selected[identity(symbol)]}
         items = []
+        stats = []
+        all_stats = tiles.summary(sample, values, why, mask)["coverage"]
         for i in range(len(sample) - (hi - lo), len(sample)):
+            matched = False
             for security, j in selected.items():
-                if not symbol and why[i, j] == OUTSIDE:
+                if why[i, j] == OUTSIDE:
                     continue
                 items.append(point(security, sample[i], values[i, j], why[i, j]))
-        stats = tiles.summary(sample, values, why, mask)["coverage"][-(hi - lo) :]
+                matched = True
+            if not symbol or matched:
+                stats.append(all_stats[i])
         return dict(
             items=items,
             coverage=stats,

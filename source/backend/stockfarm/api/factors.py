@@ -15,6 +15,7 @@ from stockfarm.services.factors.formula import (
 )
 from stockfarm.services.factors.market import calendar
 from stockfarm.services.factors.results import collect, values
+from stockfarm.services.processes.manager import TERMINAL
 from stockfarm.storage.repositories import factors as reg
 from stockfarm.storage.repositories.bars.daily import store
 
@@ -190,7 +191,24 @@ async def enqueue(request: Request, key: str, body: Job):
             "SELECT id FROM factor_versions WHERE key=? AND (? IS NULL OR id=?) ORDER BY revision DESC LIMIT 1",
             (key, body.version_id, body.version_id),
         )
-        info = reg.job_info(db, reg.enqueue(db, v["id"], body.mode))
+        existing = db.execute(
+            """SELECT id,mode,state FROM factor_jobs
+            WHERE version_id=? AND state IN ('queued','blocked','running','committing')
+            ORDER BY rowid DESC LIMIT 1""",
+            (v["id"],),
+        ).fetchone()
+        if existing:
+            if (
+                body.mode == "full"
+                and existing["mode"] != "full"
+                and existing["state"] in ("queued", "blocked")
+            ):
+                db.execute(
+                    "UPDATE factor_jobs SET mode='full' WHERE id=?", (existing["id"],)
+                )
+            info = reg.job_info(db, existing["id"])
+        else:
+            info = reg.job_info(db, reg.enqueue(db, v["id"], body.mode))
     worker.wake.set()
     return info
 
@@ -198,12 +216,7 @@ async def enqueue(request: Request, key: str, body: Job):
 @router.post("/maintenance/gc")
 async def gc(request: Request, execute: bool = False):
     worker = request.app.state.factors
-    if worker.current and worker.current.state not in (
-        "committing",
-        "succeeded",
-        "failed",
-        "cancelled",
-    ):
+    if worker.current and worker.current.state not in TERMINAL:
         raise ValueError("计算中，暂不能回收")
     async with worker.lock, worker.readers:
         return await asyncio.to_thread(collect, worker.root, execute)
@@ -284,10 +297,17 @@ async def upgrade(request: Request, key: str, selected: list[str]):
     await asyncio.to_thread(check_ready, worker)
     with reg.catalog(worker.root, True) as db:
         defaults = reg.defaults(db)
+        if key not in defaults:
+            raise ValueError("该因子暂无可升级的默认版本")
         jobs = []
         for name in dict.fromkeys(selected):
+            if name not in defaults:
+                raise ValueError(f"{name} 已归档或尚无默认版本")
             v = reg.one(
-                db, "SELECT * FROM factor_versions WHERE id=?", (defaults[name],)
+                db,
+                """SELECT v.*,f.name factor_name FROM factor_versions v
+                JOIN factors f USING(key) WHERE v.id=?""",
+                (defaults[name],),
             )
             bindings = reg.dependencies(db, v["id"])
             if key not in bindings or bindings[key] == defaults[key]:
@@ -297,7 +317,7 @@ async def upgrade(request: Request, key: str, selected: list[str]):
                 reg.register(
                     db,
                     name,
-                    name,
+                    v["factor_name"],
                     v["formula"],
                     bindings,
                     base=v["id"],
@@ -312,12 +332,7 @@ async def upgrade(request: Request, key: str, selected: list[str]):
 @router.delete("/{key}")
 async def remove(request: Request, key: str, version_id: str | None = None):
     worker = request.app.state.factors
-    if worker.current and worker.current.state not in (
-        "committing",
-        "succeeded",
-        "failed",
-        "cancelled",
-    ):
+    if worker.current and worker.current.state not in TERMINAL:
         raise ValueError("计算中，暂不能删除")
     async with worker.lock, worker.readers:
         with reg.catalog(worker.root, True) as db:
