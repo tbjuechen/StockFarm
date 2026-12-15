@@ -143,7 +143,11 @@ async function refresh() {
       show(filter.value);
       return;
     }
-    runs.value = data;
+    runs.value = data.map((run) =>
+      run.trigger === "因子队列" && run.name.startsWith("因子 · field_")
+        ? { ...run, name: run.name.replace(/^因子/, "字段"), trigger: "字段队列" }
+        : run,
+    );
     clock.value = Date.now();
     online.value = true;
     const hash = location.hash;
