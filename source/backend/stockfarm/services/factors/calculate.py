@@ -23,11 +23,21 @@ def rank(values):
     return ((np.cumsum(counts) - (counts + 1) / 2) / (len(values) - 1))[index]
 
 
-def evaluate(tree, inputs, mask):
+def evaluate(tree, inputs, mask, memo=None):
     """Inputs map names to (float64, uint8) pairs. Never mutate an upstream result."""
     shape = mask.shape
 
     def compute(n):
+        if memo is None or n.op not in WINDOW + CROSS:
+            return operation(n)
+        if n not in memo:
+            pair = operation(n)
+            if len(memo) >= 8:
+                del memo[next(iter(memo))]
+            memo[n] = pair
+        return memo[n]
+
+    def operation(n):
         op = n.op
         if op == "name":
             return inputs[n.value]

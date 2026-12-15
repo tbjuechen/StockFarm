@@ -133,3 +133,50 @@ def test_correction_and_append_match_full_and_scalar(tmp_path):
                 lower = sum(r < value for r in returns)
                 ties = sum(r == value for r in returns)
                 assert row["value"] == (lower + (ties - 1) / 2) / 5
+
+
+def test_batch_reuses_only_matching_snapshot(tmp_path, monkeypatch):
+    from benchmarks.pipeline import add, sample
+    from stockfarm.services.factors.engine import BatchPanel
+    from stockfarm.services.factors.market import Market
+
+    days = sample(tmp_path, 8, 90)
+    jobs = []
+    for key, expr in (("first", "RET(close,5)"), ("second", "RANK(RET(close,5))")):
+        with reg.catalog(tmp_path, True) as db:
+            j = reg.register(db, key, key, expr, {})
+        publish(tmp_path, start(tmp_path, j["job_id"]))
+        jobs.append(j["version_id"])
+    add(tmp_path, days[-1:], 8)
+    batch = BatchPanel()
+    original = Market.read
+    reads = []
+
+    def read(reader, chunk):
+        reads.append(chunk)
+        return original(reader, chunk)
+
+    monkeypatch.setattr(Market, "read", read)
+
+    def run(version):
+        with reg.catalog(tmp_path, True) as db:
+            j = reg.enqueue(db, version)
+            db.execute(
+                "UPDATE factor_jobs SET state='running',run_id=? WHERE id=?",
+                (reg.uid(), j),
+            )
+        publish(tmp_path, compute(tmp_path, j, batch=batch))
+
+    for v in jobs:
+        run(v)
+    assert len(reads) == 1 and len(batch.memo) == 2
+    before = values(tmp_path, "second")["items"]
+    with store(tmp_path) as db, db:
+        db.execute(
+            "UPDATE bars_1d SET close=200000 WHERE trade_date=? AND instrument_id=1",
+            (days[-1],),
+        )
+        changed(db, "prices", days[-1], days[-1])
+    run(jobs[1])
+    assert len(reads) == 2
+    assert before != values(tmp_path, "second")["items"]

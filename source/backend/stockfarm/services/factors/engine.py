@@ -144,7 +144,25 @@ def load_upstream(db, manifest, dates, columns):
     return x, w
 
 
-def compute(root, job_id, progress=lambda *_: None):
+class BatchPanel:
+    """Bounded to one date range and one market snapshot in a serial worker."""
+
+    def __init__(self):
+        self.key = None
+        self.memo = {}
+
+    def read(self, market, days, chunk, state, mapping, fields):
+        key = (state, days[0], chunk, mapping)
+        if key != self.key or not fields.issubset(self.inputs):
+            reader = Market(market, days, fields, slots=mapping)
+            self.inputs, self.mask = reader.read(chunk)
+            self.key = key
+            self.memo.clear()
+        # Each job adds its own version-pinned upstream fields.
+        return self.inputs.copy(), self.mask
+
+
+def compute(root, job_id, progress=lambda *_: None, batch=None):
     with store(root) as market, ExitStack() as connections:
         market.execute("BEGIN")
         days = checked_days(market)
@@ -198,6 +216,12 @@ def compute(root, job_id, progress=lambda *_: None):
             full["history"],
             bool(bindings) or any(f.startswith("adj_") for f in fields),
         )
+        share = (
+            batch is not None
+            and len(dirty) == 1
+            and changes is not None
+            and tree.history <= 125
+        )
         groups = months(days)
         manifest = {k: v for k, v in prior.items() if k in groups and k not in dirty}
         count = 0
@@ -211,14 +235,24 @@ def compute(root, job_id, progress=lambda *_: None):
                 chunk = dates
                 if previous is None:
                     first = bisect_left(days, dates[0])
-                    chunk = days[max(0, first - tree.history) : first] + dates
-                    reader = Market(market, days, fields, slots=mapping)
+                    history = tree.history
+                    if share:
+                        history = next(t for t in (20, 60, 125) if t >= history)
+                    chunk = days[max(0, first - history) : first] + dates
+                    if not share:
+                        reader = Market(market, days, fields, slots=mapping)
                     tail = None
-                inputs, mask = reader.read(chunk)
+                if share:
+                    inputs, mask = batch.read(
+                        market, days, chunk, state, mapping, fields
+                    )
+                else:
+                    inputs, mask = reader.read(chunk)
                 for key, (conn, parts) in sources.items():
-                    inputs[key] = load_upstream(conn, parts, chunk, reader.width)
+                    inputs[key] = load_upstream(conn, parts, chunk, mask.shape[1])
                 tail = extend(tail, inputs, mask, tree.history)
-                values, why = evaluate(tree, *tail)
+                memo = batch.memo if share and not bindings else None
+                values, why = evaluate(tree, *tail, memo=memo)
                 values, why = values[-len(dates) :], why[-len(dates) :]
                 stats = tiles.summary(dates, values, why, mask[-len(dates) :])
                 block = registry.uid()
