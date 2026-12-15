@@ -107,7 +107,7 @@ def affected(days, prior, changes, history, adjusted):
     for kind, a, b in changes:
         left = bisect_left(days, a)
         right = bisect_right(days, b) + history
-        if adjusted and kind in ("daily", "status"):
+        if adjusted and kind in ("daily", "status", "prices"):
             right = len(days)
         dirty.update(d // 100 for d in days[left:right])
     return dirty
@@ -206,8 +206,32 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
                     or not tiles.path(root, version).exists()
                 ):
                     changes = None
-                if json.loads(prev["upstream"]) != upstream and not changes:
-                    changes = None
+                prev_upstream = json.loads(prev["upstream"])
+                if changes is not None and prev_upstream != upstream:
+                    if set(prev_upstream) != set(upstream):
+                        changes = None
+                    else:
+                        new_manifests = {
+                            dep: sources[key][1] for key, dep in bindings.items()
+                        }
+                        for dep, new_rel in upstream.items():
+                            old_rel = prev_upstream[dep]
+                            if old_rel == new_rel:
+                                continue
+                            old_manifest = tiles.manifest(db, old_rel)
+                            if not old_manifest:
+                                changes = None
+                                break
+                            new_manifest = new_manifests[dep]
+                            for m in old_manifest.keys() | new_manifest.keys():
+                                if (
+                                    old_manifest.get(m, (None,))[0]
+                                    != new_manifest.get(m, (None,))[0]
+                                ):
+                                    span = (new_manifest.get(m) or old_manifest[m])[1][
+                                        "days"
+                                    ]
+                                    changes.append(("upstream", span[0], span[-1]))
         fields = tree.names.intersection(FIELDS)
         dirty = affected(
             days,

@@ -180,3 +180,66 @@ def test_batch_reuses_only_matching_snapshot(tmp_path, monkeypatch):
     run(jobs[1])
     assert len(reads) == 2
     assert before != values(tmp_path, "second")["items"]
+
+
+def test_upstream_historical_rebuild_with_daily_append_propagates(tmp_path):
+    from benchmarks.pipeline import add, sample
+
+    days = sample(tmp_path, 4, 80)
+    with reg.catalog(tmp_path, True) as db:
+        base = reg.register(db, "base", "基础", "close", {})
+    publish(tmp_path, start(tmp_path, base["job_id"]))
+    with reg.catalog(tmp_path, True) as db:
+        derived = reg.register(
+            db, "derived", "派生", "base * 2", {"base": base["version_id"]}
+        )
+    publish(tmp_path, start(tmp_path, derived["job_id"]))
+    early = days[5]
+    with store(tmp_path) as db, db:
+        # Out-of-band historical edit repaired via full rebuild of upstream,
+        # combined with a regular daily append so downstream sees non-empty changes.
+        db.execute(
+            "UPDATE bars_1d SET high=300000, close=250000 WHERE trade_date=? AND instrument_id=1",
+            (early,),
+        )
+    add(tmp_path, days[-1:], 4)
+    with reg.catalog(tmp_path, True) as db:
+        up_full = reg.enqueue(db, base["version_id"], "full")
+        down_inc = reg.enqueue(db, derived["version_id"], "incremental")
+        down_full = reg.enqueue(db, derived["version_id"], "full")
+    publish(tmp_path, start(tmp_path, up_full))
+    inc_release = publish(tmp_path, start(tmp_path, down_inc))
+    full_release = publish(tmp_path, start(tmp_path, down_full))
+    code = "600000.SH"
+    assert (
+        values(tmp_path, "derived", code, release_id=inc_release)["items"]
+        == values(tmp_path, "derived", code, release_id=full_release)["items"]
+    )
+    hit = next(
+        row
+        for row in values(tmp_path, "derived", code, release_id=inc_release)["items"]
+        if row["day"] == early
+    )
+    assert hit["value"] == 50.0
+
+
+def test_prices_change_propagates_unverified_adjustment_to_end(tmp_path):
+    from benchmarks.pipeline import sample
+
+    days = sample(tmp_path, 3, 80)
+    with reg.catalog(tmp_path, True) as db:
+        job = reg.register(db, "adj", "后复权", "adj_close", {})
+    publish(tmp_path, start(tmp_path, job["job_id"]))
+    early = days[5]
+    with store(tmp_path) as db, db:
+        db.execute(
+            "UPDATE bars_1d SET factors_checked=0 WHERE trade_date=? AND instrument_id=1",
+            (early,),
+        )
+        changed(db, "prices", early, early)
+    with reg.catalog(tmp_path, True) as db:
+        inc = reg.enqueue(db, job["version_id"], "incremental")
+    publish(tmp_path, start(tmp_path, inc))
+    latest = values(tmp_path, "adj", "600000.SH")["items"][-1]
+    assert latest["day"] == days[-2]
+    assert latest["value"] is None and latest["reason"] == "复权未核对"
