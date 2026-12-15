@@ -1,0 +1,56 @@
+import pytest
+from test_daily import ROWS, seed
+
+from stockfarm.services.backfill.daily import normalize
+from stockfarm.services.factors.calculate import SUSPENDED, UNVERIFIED
+from stockfarm.services.factors.market import Market, calendar
+from stockfarm.storage.repositories.bars.daily import save_day, store, universe
+
+
+def populate(root):
+    seed(root)
+    with store(root) as db:
+        assert not calendar(db)[1]["ready"]
+        for date in ("2026-12-10", "2026-12-11"):
+            day = int(date.replace("-", ""))
+            rows = [(date, *r[1:]) for r in ROWS]
+            save_day(
+                db,
+                day,
+                "ok",
+                *normalize(day, rows, universe(db)),
+                lambda: None,
+                factors=[(1, day, 1, 1.5, 1.5)] if day == 20261210 else [],
+            )
+
+
+def test_market(tmp_path):
+    populate(tmp_path)
+    with store(tmp_path) as db:
+        days, state = calendar(db)
+        assert state["ready"]
+        pk = db.execute(
+            "SELECT id FROM meta.instruments WHERE symbol='600000.SH'"
+        ).fetchone()[0]
+        db.execute("UPDATE adjustment_factors SET instrument_id=?", (pk,))
+        reader = Market(db, days, {"close", "amount", "adj_close", "volume"})
+        for day in days:
+            data, mask = reader.read([day])
+            i = reader.slots["600000.SH"]
+            assert mask[0, reader.slots["000001.SZ"]] == SUSPENDED
+            assert data["close"][0][0, i] == 10
+            assert data["adj_close"][0][0, i] == 15
+            assert data["volume"][0][0, i] == 120
+            assert data["amount"][0][0, i] == 1234.57
+        db.execute("UPDATE bars_1d SET factors_checked=0 WHERE trade_date=20261210")
+        assert (
+            Market(db, days, {"adj_close"}, "600000.SH").read(days[-1:])[0][
+                "adj_close"
+            ][1][0, 0]
+            == UNVERIFIED
+        )
+        db.execute("DELETE FROM bars_1d WHERE trade_date=20261210")
+        with pytest.raises(ValueError, match="缺少"):
+            reader.read(days)
+        db.execute("DELETE FROM meta.status_imports WHERE trade_date=20261210")
+        assert calendar(db)[1]["gaps"] == [20261210]

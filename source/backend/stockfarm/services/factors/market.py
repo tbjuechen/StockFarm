@@ -1,0 +1,215 @@
+"""Read-only, date-ordered daily market panels for previews and monthly jobs."""
+
+import os
+from bisect import bisect_left
+from datetime import date, timedelta
+
+import numpy as np
+
+from stockfarm.storage.repositories.changes import cursor
+
+from .calculate import MISSING, OUTSIDE, SUSPENDED, UNVERIFIED, VALID
+from .formula import FIELDS
+from .identity import PREVIOUS, listings
+
+PRICES = ("open", "high", "low", "close")
+
+
+def calendar(db):
+    start = int(os.environ.get("STOCKFARM_FACTOR_START") or 0)
+    latest = db.execute("""SELECT max(d.trade_date) FROM daily_imports d
+        JOIN meta.status_imports USING(trade_date,run_id) WHERE d.fields_complete=1""").fetchone()[
+        0
+    ]
+    rows = db.execute(
+        """SELECT c.trade_date,c.is_open,s.run_id IS NOT NULL
+        FROM meta.trading_calendar c LEFT JOIN daily_imports d USING(trade_date)
+        LEFT JOIN meta.status_imports s ON s.trade_date=d.trade_date AND s.run_id=d.run_id AND d.fields_complete=1
+        WHERE c.exchange='SH' AND c.trade_date BETWEEN ? AND ? ORDER BY c.trade_date""",
+        (start, latest),
+    ).fetchall()
+    gaps = []
+    days = []
+    through = None
+    prior = None
+    for day, opened, ok in rows:
+        current = date.fromisoformat(str(day))
+        if prior:
+            while prior + timedelta(days=1) < current:
+                prior += timedelta(days=1)
+                gaps.append(int(prior.strftime("%Y%m%d")))
+        prior = current
+        if opened:
+            days.append(day)
+            if not ok:
+                gaps.append(day)
+            if not gaps:
+                through = day
+    ready = bool(
+        days
+        and not gaps
+        and db.execute(
+            "SELECT 1 FROM meta.instruments WHERE asset_type='STOCK' LIMIT 1"
+        ).fetchone()
+    )
+    return days, {
+        "ready": ready,
+        "ready_start": days[0] if days else None,
+        "latest_available": latest,
+        "complete_through": through,
+        "gaps": gaps,
+        "input_cursor": cursor(db),
+        "message": "" if ready else "请先补齐交易日历、证券资料及连续的 BaoStock 日 K",
+    }
+
+
+def checked_days(db):
+    days, status = calendar(db)
+    if not status["ready"]:
+        raise ValueError(status["message"])
+    return days
+
+
+class Market:
+    def __init__(self, db, days, names, symbol=None, slots=None):
+        self.db = db
+        self.days = days
+        if set(names) - set(FIELDS):
+            raise ValueError("未知行情字段")
+        self.names = names
+        self.items = listings(db, symbol)
+        if not self.items:
+            raise ValueError("未找到沪深 A 股")
+        self.slots = (
+            slots
+            if slots is not None
+            else {
+                key: i for i, key in enumerate(sorted({s.security for s in self.items}))
+            }
+        )
+        self.width = max(self.slots.values()) + 1
+        self.fields = sorted({x.removeprefix("adj_") for x in names})
+        self.adj = any(x.startswith("adj_") for x in names)
+        self.single = symbol is not None
+        self.bounds = {
+            s.pk: (s.first, s.stop, self.slots[s.security]) for s in self.items
+        }
+        self.multiplier = np.ones(self.width)
+        self.invalid = np.zeros(self.width, dtype=bool)
+        self.previous = None
+
+    def select(self, table, cols, start, end, extra="", day="trade_date"):
+        # Only internal constants and validated base field names are used as identifiers.
+        sql = f"SELECT instrument_id,{day},{cols} FROM {table} WHERE {day} BETWEEN ? AND ? {extra}"
+        args = [start, end]
+        if self.single:
+            args.extend(self.bounds)
+            sql += " AND instrument_id IN (" + ",".join("?" for _ in self.bounds) + ")"
+        return self.db.execute(sql, args)
+
+    def multiply(self, days, verified):
+        first = days[0]
+        if self.previous is None:
+            # A configured late start cannot silently reset an older price basis.
+            earliest = self.db.execute(
+                "SELECT min(trade_date) FROM meta.trading_calendar WHERE exchange='SH' AND is_open=1"
+            ).fetchone()[0]
+            if self.days[0] > earliest:
+                for item in self.items:
+                    if item.first < self.days[0]:
+                        self.invalid[self.slots[item.security]] = True
+            for table in ("bars_1d", "daily_suspensions"):
+                for pk, d, _ in self.select(
+                    table, "factors_checked", 0, first - 1, "AND factors_checked=0"
+                ):
+                    if pk in self.bounds:
+                        a, b, j = self.bounds[pk]
+                        if a <= d < b:
+                            self.invalid[j] = True
+        m = np.full(verified.shape, np.nan)
+        m[0] = self.multiplier
+        events = self.select(
+            "adjustment_factors",
+            "back_adjust_factor",
+            0 if self.previous is None else self.previous + 1,
+            days[-1],
+            day="ex_date",
+        )
+        for pk, d, value in sorted(events, key=lambda r: r[1]):
+            if pk in self.bounds:
+                a, b, j = self.bounds[pk]
+                if a <= d < b:
+                    m[bisect_left(days, d), j] = value
+        for i in range(1, len(days)):
+            np.copyto(m[i], m[i - 1], where=np.isnan(m[i]))
+        self.multiplier = m[-1].copy()
+        # Conflicting cumulative bases must be explicitly reconciled before stitching.
+        codes = {s.symbol for s in self.items}
+        for new, (old, change) in PREVIOUS.items():
+            if old in codes and new in codes:
+                verified[bisect_left(days, change) :, self.slots[new]] = False
+        bad = np.logical_or.accumulate(~verified, axis=0) | self.invalid
+        self.invalid = bad[-1].copy()
+        self.previous = days[-1]
+        m[bad] = np.nan
+        return m
+
+    def read(self, days):
+        shape = len(days), self.width
+        mask = np.full(shape, OUTSIDE, dtype=np.uint8)
+        verified = np.ones(shape, dtype=bool)
+        for a, b, j in self.bounds.values():
+            rows = slice(bisect_left(days, a), bisect_left(days, b))
+            mask[rows, j] = MISSING
+            verified[rows, j] = False
+        positions = {day: i for i, day in enumerate(days)}
+
+        def index(pk, d):
+            spec = self.bounds.get(pk)
+            if spec and spec[0] <= d < spec[1] and d in positions:
+                return positions[d], spec[2]
+            return None
+
+        first, last = days[0], days[-1]
+        raw = np.full((*shape, len(self.fields)), np.nan)
+        cols = "factors_checked" + "".join("," + name for name in self.fields)
+        for pk, d, ok, *values in self.select(
+            "bars_1d", cols, first, last, "AND is_final=1 AND adjust_flag=3"
+        ):
+            pos = index(pk, d)
+            if pos:
+                mask[pos] = VALID
+                verified[pos] = ok
+                if values:
+                    raw[pos] = values
+        for table, col, where in (
+            ("meta.instrument_status", "is_trading", "AND is_trading=0"),
+            ("daily_suspensions", "factors_checked", ""),
+        ):
+            for pk, d, ok in self.select(table, col, first, last, where):
+                pos = index(pk, d)
+                if pos:
+                    if mask[pos] == VALID:
+                        raise ValueError(f"{d} 停牌与日 K 冲突")
+                    mask[pos] = SUSPENDED
+                    verified[pos] = ok
+        if (mask == MISSING).any():
+            i, j = np.argwhere(mask == MISSING)[0]
+            code = next(k for k, v in self.slots.items() if v == j)
+            raise ValueError(f"{days[i]} {code} 缺少正式日 K 或停牌记录")
+        if self.adj:
+            mult = self.multiply(days, verified)
+        inputs = {}
+        for name in self.names:
+            field = name.removeprefix("adj_")
+            data = raw[:, :, self.fields.index(field)] / (
+                10000 if field in PRICES else 100 if field == "amount" else 1
+            )
+            why = mask.copy()
+            if field in PRICES and name.startswith("adj_"):
+                data *= mult
+                why[(mask == VALID) & np.isnan(mult)] = UNVERIFIED
+            why[(why == VALID) & ~np.isfinite(data)] = MISSING
+            data[why != VALID] = np.nan
+            inputs[name] = (data, why)
+        return inputs, mask
