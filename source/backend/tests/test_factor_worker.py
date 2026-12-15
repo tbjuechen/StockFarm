@@ -239,3 +239,49 @@ def test_multi_worker_dag_parallel_and_resident_reuse(tmp_path, monkeypatch):
             await worker.close_pool()
 
     asyncio.run(run())
+
+
+def test_parallel_full_rebuilds_with_distinct_cached_fields(tmp_path, monkeypatch):
+    import asyncio
+
+    from benchmarks.pipeline import sample
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+    from stockfarm.workers.factors.scheduler import FactorWorker
+    from stockfarm.workers.metadata.scheduler import MetadataScheduler
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    sample(tmp_path, 4, 70)
+    with reg.catalog(tmp_path, True) as db:
+        factors = [
+            reg.register(db, key, key, formula, {})
+            for key, formula in (
+                ("price", "MA(adj_close,5)"),
+                ("vol", "MA(volume,5)"),
+                ("high_price", "high"),
+            )
+        ]
+
+    async def run():
+        manager = ProcessManager(History(tmp_path / "system.db"))
+        worker = FactorWorker(MetadataScheduler(manager), workers=3)
+        worker.auto = False
+        try:
+            await asyncio.wait_for(worker.process_queue(), 15)
+            expected = {
+                item["key"]: values(tmp_path, item["key"], "600000.SH")["items"]
+                for item in factors
+            }
+            for _ in range(3):
+                with reg.catalog(tmp_path, True) as db:
+                    for item in factors:
+                        reg.enqueue(db, item["version_id"], "full")
+                await asyncio.wait_for(worker.process_queue(), 15)
+                assert all(r.state == "succeeded" for r in manager.runs.values())
+                for key, items in expected.items():
+                    assert values(tmp_path, key, "600000.SH")["items"] == items
+            assert len(manager.runs) == 12
+        finally:
+            await worker.close_pool()
+
+    asyncio.run(run())

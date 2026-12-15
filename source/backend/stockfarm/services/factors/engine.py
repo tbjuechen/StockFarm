@@ -71,21 +71,15 @@ def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None
                 db.execute("SELECT security_id,slot_id FROM security_slots")
             )
             active_sec = {s.security for s in listings(market)}
-            if (
-                slots_map
-                and active_sec.issubset(slots_map)
-                and panel_cache.is_fresh(
+            if slots_map and active_sec.issubset(slots_map):
+                with panel_cache.preview_reader(
                     root, state, days, max(slots_map.values()) + 1, fields
-                )
-            ):
-                use_cache = True
-        if use_cache:
-            with panel_cache.CachedMarketReader(
-                root, fields, max(slots_map.values()) + 1
-            ) as cached:
-                inputs, mask = cached.read(sample)
-            selected = slots_map
-        else:
+                ) as cached:
+                    if cached is not None:
+                        inputs, mask = cached.read(sample)
+                        selected = slots_map
+                        use_cache = True
+        if not use_cache:
             source = Market(market, days, fields, None if info["cross"] else symbol)
             inputs, mask = source.read(sample)
             selected = source.slots
@@ -314,17 +308,16 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
         previous = None
         cached_reader = None
         if dirty and not share:
-            panel_cache.sync(
-                root,
-                market,
-                days,
-                state,
-                mapping,
-                fields,
-                force=bool(old and job["mode"] == "full"),
-            )
             cached_reader = connections.enter_context(
-                panel_cache.CachedMarketReader(root, fields, max(mapping.values()) + 1)
+                panel_cache.synced_reader(
+                    root,
+                    market,
+                    days,
+                    state,
+                    mapping,
+                    fields,
+                    force=bool(old and job["mode"] == "full"),
+                )
             )
         with tiles.blocks(root, version, True) as out:
             for month, dates in groups.items():

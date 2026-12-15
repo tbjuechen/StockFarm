@@ -4,7 +4,7 @@ import json
 import sqlite3
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -75,6 +75,10 @@ def _access(root: Path, *, exclusive: bool = False):
 @contextmanager
 def _connect(root: Path, write: bool = False):
     with _access(root), _open(root, write) as db:
+        if not write:
+            db.execute("BEGIN")
+            # Pin the WAL snapshot before returning the connection to the caller.
+            db.execute("SELECT rootpage FROM sqlite_schema LIMIT 1").fetchone()
         yield db
 
 
@@ -379,45 +383,34 @@ def sync(
             _run()
 
 
-def is_fresh(root: Path, state, days: list[int], width: int, names) -> bool:
-    """Check without writing whether _market.db already satisfies a read-only preview."""
-    p = path(root)
-    if not p.is_file() or p.stat().st_size == 0:
-        return False
-    needed_fields = sorted({x.removeprefix("adj_") for x in names})
-    need_adj = any(x.startswith("adj_") for x in names)
-    groups = _months(days)
-    try:
-        with _connect(root, write=False) as db:
-            meta = db.execute(
-                "SELECT cursor,first_date,last_date,width FROM meta WHERE singleton=1"
-            ).fetchone()
-            if (
-                not meta
-                or meta[0] != json.dumps(state)
-                or meta[1] != days[0]
-                or meta[2] != days[-1]
-                or meta[3] > width
-            ):
-                return False
-            if need_adj:
-                missing_adj = db.execute(
-                    "SELECT 1 FROM months WHERE mult_ready=0 LIMIT 1"
-                ).fetchone()
-                if missing_adj:
-                    return False
-            month_count = db.execute("SELECT count(*) FROM months").fetchone()[0]
-            if month_count != len(groups):
-                return False
-            for f in needed_fields:
-                c = db.execute(
-                    "SELECT count(*) FROM fields WHERE field=?", (f,)
-                ).fetchone()[0]
-                if c != len(groups):
-                    return False
-            return True
-    except (ValueError, sqlite3.DatabaseError):
-        return False
+@contextmanager
+def synced_reader(root, market, days, state, mapping, names, *, force=False):
+    """Sync and pin a complete snapshot, retrying if a rebuild overtook the sync."""
+    width = max(mapping.values()) + 1
+    while True:
+        sync(root, market, days, state, mapping, names, force=force)
+        force = False
+        with CachedMarketReader(root, names, width) as reader:
+            if not reader.is_fresh(state, days):
+                continue
+            yield reader
+            return
+
+
+@contextmanager
+def preview_reader(root, state, days, width, names):
+    """Return a fresh pinned reader or let the preview fall back to market rows."""
+    with ExitStack() as connections:
+        reader = None
+        try:
+            candidate = connections.enter_context(
+                CachedMarketReader(root, names, width)
+            )
+            if candidate.is_fresh(state, days):
+                reader = candidate
+        except (ValueError, sqlite3.DatabaseError):
+            pass
+        yield reader
 
 
 class CachedMarketReader:
@@ -444,18 +437,50 @@ class CachedMarketReader:
             return cm.__exit__(exc_type, exc, tb)
         return False
 
+    def is_fresh(self, state, days: list[int]) -> bool:
+        """Validate requirements against the same snapshot used by read()."""
+        if self._db is None:
+            with self:
+                return self.is_fresh(state, days)
+        db = self._db
+        meta = db.execute(
+            "SELECT cursor,first_date,last_date,width FROM meta WHERE singleton=1"
+        ).fetchone()
+        if (
+            not meta
+            or meta[0] != json.dumps(state)
+            or meta[1] != days[0]
+            or meta[2] != days[-1]
+            or meta[3] > self.width
+        ):
+            return False
+        if (
+            self.adj
+            and db.execute(
+                "SELECT 1 FROM months WHERE mult_ready=0 OR mult_zstd IS NULL LIMIT 1"
+            ).fetchone()
+        ):
+            return False
+        count = len(_months(days))
+        if db.execute("SELECT count(*) FROM months").fetchone()[0] != count:
+            return False
+        return all(
+            db.execute("SELECT count(*) FROM fields WHERE field=?", (f,)).fetchone()[0]
+            == count
+            for f in self.fields
+        )
+
     def read(self, days: list[int]):
+        if self._db is None:
+            with self:
+                return self.read(days)
         groups = _months(days)
         n = len(days)
         mask = np.full((n, self.width), OUTSIDE, dtype=np.uint8)
         mult = np.full((n, self.width), np.nan) if self.adj else None
         scaled = {f: np.full((n, self.width), np.nan) for f in self.fields}
         offset = 0
-        if self._db is not None:
-            self._read_into(self._db, groups, mask, mult, scaled, offset)
-        else:
-            with _connect(self.root, write=False) as db:
-                self._read_into(db, groups, mask, mult, scaled, offset)
+        self._read_into(self._db, groups, mask, mult, scaled, offset)
         inputs = {}
         for name in self.names:
             field = name.removeprefix("adj_")

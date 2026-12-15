@@ -7,11 +7,12 @@ from test_factor_engine import start
 
 from benchmarks.pipeline import add, sample
 from stockfarm.services.factors import panel_cache
-from stockfarm.services.factors.engine import preview, publish, warm_cache
+from stockfarm.services.factors.engine import compute, preview, publish, warm_cache
+from stockfarm.services.factors.market import checked_days
 from stockfarm.services.factors.results import collect, values
 from stockfarm.storage.repositories import factors as reg
 from stockfarm.storage.repositories.bars.daily import store
-from stockfarm.storage.repositories.changes import changed
+from stockfarm.storage.repositories.changes import changed, cursor
 
 
 def test_panel_cache_incremental_sync_and_corrupt_recovery(tmp_path):
@@ -140,3 +141,94 @@ def test_panel_cache_validation_error_does_not_remove_files(tmp_path, monkeypatc
         assert db.execute("SELECT count(*) FROM fields WHERE field='close'").fetchone()[
             0
         ]
+
+
+@pytest.mark.parametrize("field", ["adj_close", "close"])
+def test_full_rebuild_keeps_reader_snapshot(tmp_path, field):
+    sample(tmp_path, 4, 70)
+    with reg.catalog(tmp_path, True) as db:
+        price = reg.register(db, "price", "价格", f"MA({field},5)", {})
+        volume = reg.register(db, "vol", "成交量", "volume", {})
+    for item in (price, volume):
+        publish(tmp_path, start(tmp_path, item["job_id"]))
+    expected = values(tmp_path, "price", "600000.SH")["items"]
+    with reg.catalog(tmp_path, True) as db:
+        jobs = [reg.enqueue(db, item["version_id"], "full") for item in (price, volume)]
+        for job in jobs:
+            db.execute(
+                "UPDATE factor_jobs SET state='running',run_id=? WHERE id=?",
+                (reg.uid(), job),
+            )
+
+    def rebuild_other_factor(done, total, month):
+        if done == 1:
+            # Force the other worker's destructive rebuild between monthly reads.
+            publish(tmp_path, compute(tmp_path, jobs[1]))
+
+    publish(tmp_path, compute(tmp_path, jobs[0], rebuild_other_factor))
+    assert values(tmp_path, "price", "600000.SH")["items"] == expected
+    with reg.catalog(tmp_path) as db:
+        assert all(reg.job_info(db, job)["state"] == "succeeded" for job in jobs)
+
+
+def test_rebuild_between_sync_and_snapshot_retries(tmp_path, monkeypatch):
+    sample(tmp_path, 4, 70)
+    with reg.catalog(tmp_path, True) as db:
+        price = reg.register(db, "price", "价格", "MA(adj_close,5)", {})
+    publish(tmp_path, start(tmp_path, price["job_id"]))
+    expected = values(tmp_path, "price", "600000.SH")["items"]
+    with reg.catalog(tmp_path, True) as db:
+        job = reg.enqueue(db, price["version_id"], "full")
+    original_sync = panel_cache.sync
+    calls = []
+
+    def interleave(root, market, days, state, mapping, names, *, force=False):
+        original_sync(root, market, days, state, mapping, names, force=force)
+        calls.append(force)
+        if len(calls) == 1:
+            original_sync(root, market, days, state, mapping, {"volume"}, force=True)
+
+    monkeypatch.setattr(panel_cache, "sync", interleave)
+    publish(tmp_path, start(tmp_path, job))
+    assert calls == [True, False]
+    assert values(tmp_path, "price", "600000.SH")["items"] == expected
+
+
+def test_preview_keeps_validated_snapshot(tmp_path, monkeypatch):
+    sample(tmp_path, 4, 70)
+    with reg.catalog(tmp_path, True) as db:
+        price = reg.register(db, "price", "价格", "adj_close", {})
+    publish(tmp_path, start(tmp_path, price["job_id"]))
+    expected = preview(tmp_path, "RANK(adj_close)")
+    original_read = panel_cache.CachedMarketReader._read_into
+
+    def interleave(reader, *args):
+        with store(tmp_path) as market, reg.catalog(tmp_path) as db:
+            market.execute("BEGIN")
+            mapping = dict(db.execute("SELECT security_id,slot_id FROM security_slots"))
+            panel_cache.sync(
+                tmp_path,
+                market,
+                checked_days(market),
+                cursor(market),
+                mapping,
+                {"volume"},
+                force=True,
+            )
+        return original_read(reader, *args)
+
+    monkeypatch.setattr(panel_cache.CachedMarketReader, "_read_into", interleave)
+    assert preview(tmp_path, "RANK(adj_close)") == expected
+
+
+def test_preview_falls_back_when_snapshot_lacks_fields(tmp_path):
+    sample(tmp_path, 4, 70)
+    warm_cache(tmp_path, {"volume"})
+    expected = preview(tmp_path, "RANK(adj_close)")
+    with store(tmp_path) as market, reg.catalog(tmp_path) as db:
+        mapping = dict(db.execute("SELECT security_id,slot_id FROM security_slots"))
+        with panel_cache.preview_reader(
+            tmp_path, cursor(market), checked_days(market), len(mapping), {"adj_close"}
+        ) as reader:
+            assert reader is None
+    assert preview(tmp_path, "RANK(adj_close)") == expected
