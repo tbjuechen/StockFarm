@@ -11,7 +11,7 @@ from .activity import MeasuredConnection
 STORAGE = Path(__file__).resolve().parents[2]
 ROOT = STORAGE.parents[3]
 MIGRATIONS = STORAGE / "migrations"
-VERSION = 12
+VERSION = 13
 CHANGE_TABLES = {"input_state", "change_log"}
 FIRST_VERSION = {"snapshots": 7, "financial": 9, "intraday": 11, "factors": 12}
 TABLES = {
