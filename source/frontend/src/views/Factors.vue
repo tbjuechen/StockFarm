@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import OperatorPicker from "../components/OperatorPicker.vue";
+import { defineAsyncComponent } from "vue";
+const PythonEditor = defineAsyncComponent(
+  () => import("../components/PythonEditor.vue"),
+);
+
 import FactorMeter from "../components/FactorMeter.vue";
 import { factorProgress, request, type Run } from "../api/processes";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
@@ -575,28 +581,13 @@ onUnmounted(() => {
         <button @click="manager?.close()">关闭</button>
       </div>
       <div class="row">
-        <select
-          aria-label="选择算子"
+        <OperatorPicker
+          :items="allOps"
+          :system="ops"
           :value="selectedOp"
-          @change="selectOp(($event.target as HTMLSelectElement).value)"
-        >
-          <option value="">新建自定义算子</option>
-          <optgroup
-            v-for="system in [true, false]"
-            :key="String(system)"
-            :label="system ? '系统算子 · 只读' : '自定义算子'"
-          >
-            <option
-              v-for="id in Object.keys(allOps).filter(
-                (k) => Object.hasOwn(ops, k) === system,
-              )"
-              :key="id"
-              :value="id"
-            >
-              {{ id }} · {{ allOps[id] }}
-            </option>
-          </optgroup></select
-        ><button @click="selectOp('')">＋ 自定义算子</button>
+          @select="selectOp"
+        />
+        <button @click="selectOp('')">＋ 自定义算子</button>
       </div>
       <label
         >说明<input v-model="description" :readonly="readonlyOp" maxlength="80"
@@ -610,15 +601,16 @@ onUnmounted(() => {
             : ""
         }}
       </p>
-      <label
-        >{{ readonlyOp ? "系统算子 · 只读源码" : "Python 函数"
-        }}<textarea
-          v-model="code"
-          :readonly="readonlyOp"
-          :rows="Math.min(12, Math.max(6, code.split('\n').length))"
-          spellcheck="false"
-        />
-      </label>
+      <div class="code-title">
+        {{ readonlyOp ? "系统算子 · 只读源码" : "Python 函数" }}
+      </div>
+      <PythonEditor
+        v-if="code || selectedOp || manager?.open"
+        :key="selectedOp"
+        v-model="code"
+        :readonly="readonlyOp"
+        :operators="ops"
+      />
       <p v-if="!readonlyOp" class="muted">
         支持一至两个序列参数，可在末尾添加窗口
         n。可用局部变量、四则运算和系统算子，最后一行用 return
@@ -1283,7 +1275,7 @@ pre {
   border-color: currentColor;
 }
 .op-manager {
-  width: min(540px, 92vw);
+  width: min(720px, 94vw);
   box-sizing: border-box;
   border: none;
   border-radius: 14px;
@@ -1299,15 +1291,15 @@ pre {
   margin: 16px 0;
   line-height: 1.6;
 }
-.op-manager input,
-.op-manager textarea,
-.op-manager select {
-  max-width: 100%;
+.op-manager input {
+  width: 100%;
   box-sizing: border-box;
 }
-.op-manager textarea {
-  font: 14px/1.6 monospace;
-  width: 100%;
+.code-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #496461;
+  margin-top: 16px;
 }
 .field-groups {
   margin-top: 10px;
