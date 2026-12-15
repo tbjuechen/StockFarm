@@ -33,8 +33,16 @@ class MinuteRepair:
         self.endpoint = 0
 
     def enqueue(self, batch, urgent=()):
-        day = today()
-        if self.day != day:
+        latest = today()
+        days = [
+            item["bar"]["trade_date"]
+            for item in batch.values()
+            if item["bar"]["trade_date"] <= latest
+        ]
+        if not days:
+            return
+        day = max(days)
+        if self.day is None or day > self.day:
             self.pending.clear()
             self.checked.clear()
             self.retry.clear()
@@ -44,7 +52,7 @@ class MinuteRepair:
             minute = int(item["time"][:5].replace(":", ""))
             limit = 1501 if minute >= 1500 else minute
             if (
-                item["bar"]["trade_date"] == day
+                item["bar"]["trade_date"] == self.day
                 and limit > 930
                 and self.checked.get(symbol, 0) < limit
                 and self.retry.get(symbol, 0) <= now
@@ -56,11 +64,13 @@ class MinuteRepair:
     async def step(self, collector):
         symbol, limit = self.pending.popitem(last=False)
         day = self.day
-        if not await asyncio.to_thread(minutes.missing, self.path, symbol, day, limit):
+        if day is None or not await asyncio.to_thread(
+            minutes.missing, self.path, symbol, day, limit
+        ):
             self.checked[symbol] = limit
             return
         await self.clock.acquire()
-        if collector.paused or day != today():
+        if collector.paused or self.day != day:
             return
         self.retry[symbol] = monotonic() + 300
         _, url = ENDPOINTS[self.endpoint]

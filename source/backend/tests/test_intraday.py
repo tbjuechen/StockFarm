@@ -626,3 +626,72 @@ def test_repair_prioritizes_foreground_advances_checked_and_covers_1500(
     job.retry.clear()
     job.enqueue(batch)
     assert not job.pending
+
+
+def test_repair_backfills_previous_session_after_midnight(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from stockfarm.services.realtime import repair
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories import minutes
+
+    initialize_databases(tmp_path)
+    path = tmp_path / "intraday.db"
+    # Local clock is past midnight on 2026-12-16, while closed quotes are from 2026-12-15.
+    monkeypatch.setattr(repair, "today", lambda: 20261216)
+
+    async def fake_fetch(client, symbol, url):
+        return {
+            "bar": {"trade_date": 20261215},
+            "points": [
+                {"time": "0930", "volume": 100, "price": 3615.52, "turnover": 10000},
+                {"time": "1500", "volume": 200, "price": 3627.56, "turnover": 30000},
+            ],
+        }
+
+    async def submit(*args):
+        minutes.fill(path, *args)
+
+    monkeypatch.setattr(repair, "fetch", fake_fetch)
+    job = repair.MinuteRepair(path, submit)
+    job.clock = repair.RequestClock(0.0)
+    closed_batch = {
+        "000001.SH": {
+            "time": "16:14:27",
+            "bar": {
+                "trade_date": 20261215,
+                "volume": 300,
+                "close": 3627.56,
+                "turnover": 30000,
+            },
+        }
+    }
+    job.enqueue(closed_batch, urgent={"000001.SH"})
+    assert list(job.pending.items()) == [("000001.SH", 1501)]
+    asyncio.run(job.step(SimpleNamespace(paused=False, client=None)))
+    times = [p["time"] for p in minutes.history(path, "000001.SH", 20261215)["points"]]
+    assert times == ["0930", "1500"]
+    # Advancing to the next trading session resets state and ignores stale dates.
+    next_batch = {
+        "000001.SH": {
+            "time": "09:31:10",
+            "bar": {
+                "trade_date": 20261216,
+                "volume": 50,
+                "close": 3630.0,
+                "turnover": 5000,
+            },
+        },
+        "600000.SH": {
+            "time": "15:00:00",
+            "bar": {
+                "trade_date": 20261215,
+                "volume": 100,
+                "close": 10.0,
+                "turnover": 1000,
+            },
+        },
+    }
+    job.enqueue(next_batch)
+    assert job.day == 20261216
+    assert list(job.pending.items()) == [("000001.SH", 931)]
