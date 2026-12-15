@@ -1,10 +1,13 @@
 """Tests for the derived monthly columnar market panel cache."""
 
+import sqlite3
+
+import pytest
 from test_factor_engine import start
 
 from benchmarks.pipeline import add, sample
 from stockfarm.services.factors import panel_cache
-from stockfarm.services.factors.engine import preview, publish
+from stockfarm.services.factors.engine import preview, publish, warm_cache
 from stockfarm.services.factors.results import collect, values
 from stockfarm.storage.repositories import factors as reg
 from stockfarm.storage.repositories.bars.daily import store
@@ -77,3 +80,63 @@ def test_panel_cache_handles_new_stock_width_growth(tmp_path):
     publish(tmp_path, start(tmp_path, f2["job_id"]))
     assert values(tmp_path, "c1", day=new_day)["total"] == 4
     assert values(tmp_path, "v1", "600003.SH")["items"][0]["day"] == new_day
+
+
+def test_panel_cache_lock_timeout_preserves_active_writer(tmp_path, monkeypatch):
+    sample(tmp_path, 4, 70)
+    warm_cache(tmp_path, {"close"})
+    cache = panel_cache.path(tmp_path)
+    inode = cache.stat().st_ino
+    monkeypatch.setattr(panel_cache, "LOCK_TIMEOUT", 0.05)
+    with panel_cache._connect(tmp_path, write=True) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            warm_cache(tmp_path, {"volume"})
+        assert cache.stat().st_ino == inode
+        assert writer.in_transaction
+        writer.execute("UPDATE meta SET width=width WHERE singleton=1")
+        writer.commit()
+    warm_cache(tmp_path, {"volume"})
+    with panel_cache._connect(tmp_path) as db:
+        assert db.execute(
+            "SELECT count(*) FROM fields WHERE field='volume'"
+        ).fetchone()[0]
+
+
+def test_panel_cache_recovery_waits_for_existing_connections(tmp_path, monkeypatch):
+    sample(tmp_path, 4, 70)
+    warm_cache(tmp_path, {"close"})
+    cache = panel_cache.path(tmp_path)
+    inode = cache.stat().st_ino
+    monkeypatch.setattr(panel_cache, "LOCK_TIMEOUT", 0.05)
+    with panel_cache._connect(tmp_path):
+        with panel_cache._connect(tmp_path, write=True) as writer:
+            writer.execute("PRAGMA user_version=2")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            warm_cache(tmp_path, {"volume"})
+        assert cache.stat().st_ino == inode
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            panel_cache.remove_files(tmp_path)
+        assert cache.exists()
+    warm_cache(tmp_path, {"volume"})
+    with panel_cache._connect(tmp_path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == panel_cache.SCHEMA
+
+
+def test_panel_cache_validation_error_does_not_remove_files(tmp_path, monkeypatch):
+    sample(tmp_path, 4, 70)
+    warm_cache(tmp_path, {"close"})
+    cache = panel_cache.path(tmp_path)
+    inode = cache.stat().st_ino
+
+    def invalid_market(*args):
+        raise ValueError("invalid market sample")
+
+    monkeypatch.setattr(panel_cache.Market, "read_raw", invalid_market)
+    with pytest.raises(ValueError, match="invalid market sample"):
+        warm_cache(tmp_path, {"volume"})
+    assert cache.stat().st_ino == inode
+    with panel_cache._connect(tmp_path) as db:
+        assert db.execute("SELECT count(*) FROM fields WHERE field='close'").fetchone()[
+            0
+        ]

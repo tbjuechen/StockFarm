@@ -17,6 +17,11 @@ from .formula import QLIB_FIELDS
 from .market import PRICES, Market
 
 SCHEMA = 1
+LOCK_TIMEOUT = 15
+
+
+class CacheFormatError(ValueError):
+    """The derived cache has an unsupported format and may be rebuilt."""
 
 
 def path(root: Path) -> Path:
@@ -24,6 +29,11 @@ def path(root: Path) -> Path:
 
 
 def remove_files(root: Path) -> int:
+    with _access(root, exclusive=True):
+        return _remove_files(root)
+
+
+def _remove_files(root: Path) -> int:
     freed = 0
     base = path(root)
     for suffix in ("", "-wal", "-shm"):
@@ -42,13 +52,39 @@ def _months(days: list[int]) -> dict[int, list[int]]:
 
 
 @contextmanager
+def _access(root: Path, *, exclusive: bool = False):
+    """Keep cache files alive across processes using a separate SQLite lock file.
+
+    Shared read transactions allow normal WAL readers and writers to overlap.
+    File removal requires an exclusive transaction after all users have left.
+    The lock file itself must never be removed while the application is running.
+    """
+    lock = path(root).with_suffix(".lock")
+    lock.parent.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(lock, timeout=LOCK_TIMEOUT)) as db:
+        if not db.execute("PRAGMA user_version").fetchone()[0]:
+            db.execute("PRAGMA user_version=1")
+        db.execute("BEGIN EXCLUSIVE" if exclusive else "BEGIN")
+        db.execute("PRAGMA user_version").fetchone()
+        try:
+            yield
+        finally:
+            db.rollback()
+
+
+@contextmanager
 def _connect(root: Path, write: bool = False):
+    with _access(root), _open(root, write) as db:
+        yield db
+
+
+@contextmanager
+def _open(root: Path, write: bool = False):
     p = path(root)
     if write:
         p.parent.mkdir(exist_ok=True)
     uri = p.resolve().as_uri() + ("?mode=rwc" if write else "?mode=ro")
-    with closing(sqlite3.connect(uri, uri=True, timeout=15)) as db:
-        db.execute("PRAGMA busy_timeout=15000")
+    with closing(sqlite3.connect(uri, uri=True, timeout=LOCK_TIMEOUT)) as db:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if not version and write:
             db.executescript(f"""
@@ -81,7 +117,7 @@ def _connect(root: Path, write: bool = False):
             PRAGMA user_version={SCHEMA};
             """)
         elif version != SCHEMA:
-            raise ValueError("不支持的行情缓存版本")
+            raise CacheFormatError("不支持的行情缓存版本")
         elif write:
             db.execute("PRAGMA synchronous=NORMAL")
         yield db
@@ -129,7 +165,7 @@ def sync(
     target_cursor = json.dumps(state)
 
     def _run():
-        with _connect(root, write=True) as db:
+        with _open(root, write=True) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 meta = db.execute(
@@ -318,11 +354,29 @@ def sync(
                 db.rollback()
                 raise
 
-    try:
-        _run()
-    except (ValueError, sqlite3.DatabaseError):
-        remove_files(root)
-        _run()
+    def rebuildable(exc):
+        return isinstance(exc, CacheFormatError) or (
+            isinstance(exc, sqlite3.DatabaseError)
+            and getattr(exc, "sqlite_errorcode", 0) & 0xFF
+            in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+        )
+
+    with _access(root):
+        try:
+            _run()
+            return
+        except (ValueError, sqlite3.DatabaseError) as exc:
+            if not rebuildable(exc):
+                raise
+    with _access(root, exclusive=True):
+        # Another process may have repaired the cache while we waited.
+        try:
+            _run()
+        except (ValueError, sqlite3.DatabaseError) as exc:
+            if not rebuildable(exc):
+                raise
+            _remove_files(root)
+            _run()
 
 
 def is_fresh(root: Path, state, days: list[int], width: int, names) -> bool:
