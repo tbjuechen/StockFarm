@@ -24,6 +24,22 @@ def database_bytes(path: Path) -> int | None:
         return None
 
 
+def factor_result_bytes(directory: Path) -> int | None:
+    total = 0
+    try:
+        for path in directory.iterdir():
+            if path.suffix == ".db" and path.is_file():
+                size = database_bytes(path)
+                if size is None:
+                    return None
+                total += size
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+    return total
+
+
 def process_tree(root):
     usage = {}
     rss = 0
@@ -118,6 +134,15 @@ class Performance:
                 self.latest["database_bytes"] = {
                     name: database_bytes(root / f"{name}.db") for name in TABLES
                 }
+                results = factor_result_bytes(root / "factors")
+                sizes = self.latest["database_bytes"]
+                catalog = sizes["factors"]
+                sizes["factors"] = (
+                    catalog + results
+                    if catalog is not None and results is not None
+                    else None
+                )
+                self.latest["factor_result_bytes"] = results
                 self.previous = current
                 return self.latest
             except (psutil.Error, OSError, NotImplementedError):

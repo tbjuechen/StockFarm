@@ -104,6 +104,7 @@ export function bytes(value?: number | null) {
 }
 
 export interface PerformanceSample {
+  factor_result_bytes?: number | null;
   database_bytes?: Record<string, number | null>;
   cpu: number | null;
   memory: number;

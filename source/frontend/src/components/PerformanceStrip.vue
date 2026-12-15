@@ -94,10 +94,15 @@ function rate(n?: number | null) {
     </div>
     <section id="database-sizes" class="databases" popover="auto">
       <h2>数据库大小</h2>
-      <p v-for="(label, name) in databases" :key="name" :title="name + '.db'">
-        {{ label }} <b>{{ bytes(sample?.database_bytes?.[name]) }}</b>
-      </p>
-      <small>含 WAL 和 SHM，不含库外文件</small>
+      <template v-for="(label, name) in databases" :key="name">
+        <p :title="name === 'factors' ? 'factors.db + factors/*.db' : name + '.db'">
+          {{ label }} <b>{{ bytes(sample?.database_bytes?.[name]) }}</b>
+        </p>
+        <p v-if="name === 'factors'" class="results">
+          其中二进制结果 <span>{{ bytes(sample?.factor_result_bytes) }}</span>
+        </p>
+      </template>
+      <small>各库大小含 WAL 和 SHM</small>
     </section>
   </section>
 </template>
@@ -148,6 +153,11 @@ function rate(n?: number | null) {
   justify-content: space-between;
   align-items: center;
   padding: 7px 0;
+}
+.databases .results {
+  padding: 0 0 6px 12px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .databases b {
   font-size: 13px;

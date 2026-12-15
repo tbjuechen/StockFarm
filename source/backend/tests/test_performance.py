@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from stockfarm.main import app
 from stockfarm.services.processes.performance import (
     database_bytes,
+    factor_result_bytes,
     process_tree,
     summarize,
 )
@@ -76,6 +77,15 @@ def test_database_bytes(tmp_path):
     (tmp_path / "daily.db-wal").write_bytes(b"de")
     (tmp_path / "daily.db-shm").write_bytes(b"f")
     assert database_bytes(path) == 6
+
+
+def test_factor_result_bytes(tmp_path):
+    directory = tmp_path / "factors"
+    assert factor_result_bytes(directory) == 0
+    directory.mkdir()
+    for name in ("a.db", "a.db-wal", "b.db", "b.db-shm", "ignored.txt"):
+        (directory / name).write_bytes(b"12")
+    assert factor_result_bytes(directory) == 8
 
 
 def test_metrics_opt_in_and_cache(tmp_path, monkeypatch):
