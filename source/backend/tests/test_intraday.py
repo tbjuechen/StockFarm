@@ -547,3 +547,82 @@ def test_heartbeat_local_repair_and_expiry(tmp_path, monkeypatch):
         assert app.state.feed.summary()["symbols"] == 0
     with TestClient(app) as client:
         assert client.post(url).json() == data
+
+
+def test_repair_prioritizes_foreground_advances_checked_and_covers_1500(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from stockfarm.services.realtime import repair
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories import minutes
+
+    initialize_databases(tmp_path)
+    path = tmp_path / "intraday.db"
+    monkeypatch.setattr(repair, "today", lambda: 20260105)
+    calls = []
+
+    async def fake_fetch(client, symbol, url):
+        calls.append(symbol)
+        if symbol == "600001.SH":
+            # Source omits 0930 (e.g. no call-auction trade) so 0930 stays absent.
+            return {
+                "bar": {"trade_date": 20260105},
+                "points": [
+                    {"time": "0931", "volume": 100, "price": 10, "turnover": 1000}
+                ],
+            }
+        return {
+            "bar": {"trade_date": 20260105},
+            "points": [
+                {"time": "0930", "volume": 100, "price": 10, "turnover": 1000},
+                {"time": "1500", "volume": 200, "price": 11, "turnover": 3200},
+            ],
+        }
+
+    async def submit(*args):
+        minutes.fill(path, *args)
+
+    monkeypatch.setattr(repair, "fetch", fake_fetch)
+    # Priority collector also enables repair for foreground/watchlist symbols.
+    priority = collector.MarketCollector(
+        tmp_path / "metadata.db", submit_repair=submit, priority=True
+    )
+    assert priority.repair is not None
+
+    job = repair.MinuteRepair(path, submit)
+    job.clock = repair.RequestClock(0.0)
+    batch = {
+        "600001.SH": {
+            "time": "09:32:00",
+            "bar": {
+                "trade_date": 20260105,
+                "volume": 100,
+                "close": 10,
+                "turnover": 1000,
+            },
+        },
+        "600002.SH": {
+            "time": "15:00:03",
+            "bar": {
+                "trade_date": 20260105,
+                "volume": 300,
+                "close": 11,
+                "turnover": 3200,
+            },
+        },
+    }
+    job.enqueue(batch, urgent={"600002.SH"})
+    ctx = SimpleNamespace(paused=False, client=None)
+    # Foreground symbol 600002.SH runs first and fills the 1500 closing minute.
+    asyncio.run(job.step(ctx))
+    assert calls == ["600002.SH"]
+    times = [p["time"] for p in minutes.history(path, "600002.SH", 20260105)["points"]]
+    assert "1500" in times
+    # Second symbol runs and advances checked even though 0930 was not returned.
+    asyncio.run(job.step(ctx))
+    assert calls == ["600002.SH", "600001.SH"]
+    job.retry.clear()
+    job.enqueue(batch)
+    assert not job.pending

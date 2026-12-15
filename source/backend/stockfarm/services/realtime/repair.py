@@ -32,7 +32,7 @@ class MinuteRepair:
         self.clock = RequestClock(1.0)
         self.endpoint = 0
 
-    def enqueue(self, batch):
+    def enqueue(self, batch, urgent=()):
         day = today()
         if self.day != day:
             self.pending.clear()
@@ -42,19 +42,22 @@ class MinuteRepair:
         now = monotonic()
         for symbol, item in batch.items():
             minute = int(item["time"][:5].replace(":", ""))
+            limit = 1501 if minute >= 1500 else minute
             if (
                 item["bar"]["trade_date"] == day
-                and minute > 930
-                and self.checked.get(symbol, 0) < minute
+                and limit > 930
+                and self.checked.get(symbol, 0) < limit
                 and self.retry.get(symbol, 0) <= now
             ):
-                self.pending[symbol] = minute
+                self.pending[symbol] = limit
+                if symbol in urgent:
+                    self.pending.move_to_end(symbol, last=False)
 
     async def step(self, collector):
-        symbol, minute = self.pending.popitem(last=False)
+        symbol, limit = self.pending.popitem(last=False)
         day = self.day
-        if not await asyncio.to_thread(minutes.missing, self.path, symbol, day, minute):
-            self.checked[symbol] = minute
+        if not await asyncio.to_thread(minutes.missing, self.path, symbol, day, limit):
+            self.checked[symbol] = limit
             return
         await self.clock.acquire()
         if collector.paused or day != today():
@@ -65,9 +68,10 @@ class MinuteRepair:
         result = await fetch(collector.client, symbol, url)
         if result["bar"]["trade_date"] != day:
             return
-        points = [p for p in result["points"] if int(p["time"]) < minute]
+        points = [p for p in result["points"] if int(p["time"]) < limit]
         if points:
             await self.submit(symbol, day, points, time_ns() // 1_000_000)
+        self.checked[symbol] = limit
 
     async def run(self, collector):
         while True:
