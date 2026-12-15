@@ -124,3 +124,19 @@ def test_api_guards_and_dedup(tmp_path, monkeypatch):
             assert j2.json()["mode"] == "full"
         finally:
             app.state.factors.current = None
+
+
+def test_derived_field_reference(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    populate(tmp_path)
+    with TestClient(app) as c:
+        rule = {"key": "field_vwap", "name": "成交均价", "formula": "amount / volume"}
+        assert (
+            c.post(URL, json=rule, headers={"Idempotency-Key": "vwap"}).status_code
+            == 202
+        )
+        first = wait_for(tmp_path, "field_vwap")
+        query = {"formula": "close / field_vwap - 1", "symbol": "600000.SH"}
+        result = c.post(URL + "/preview", json=query).json()
+        assert result["bindings"] == {"field_vwap": first["id"]}
+        assert abs(result["items"][-1]["value"] - (10 / (1234.57 / 120) - 1)) < 1e-10
