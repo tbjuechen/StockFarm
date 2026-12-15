@@ -107,7 +107,7 @@ def affected(days, prior, changes, history, adjusted):
     for kind, a, b in changes:
         left = bisect_left(days, a)
         right = bisect_right(days, b) + history
-        if adjusted and kind == "daily":
+        if adjusted and kind in ("daily", "status"):
             right = len(days)
         dirty.update(d // 100 for d in days[left:right])
     return dirty

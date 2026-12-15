@@ -54,3 +54,23 @@ def test_market(tmp_path):
             reader.read(days)
         db.execute("DELETE FROM meta.status_imports WHERE trade_date=20261210")
         assert calendar(db)[1]["gaps"] == [20261210]
+
+
+def test_unchecked_suspension_before_window(tmp_path):
+    populate(tmp_path)
+    with store(tmp_path) as db:
+        days, _ = calendar(db)
+        pk = db.execute(
+            "SELECT id FROM meta.instruments WHERE symbol='600000.SH'"
+        ).fetchone()[0]
+        db.execute(
+            "DELETE FROM bars_1d WHERE instrument_id=? AND trade_date=?", (pk, days[0])
+        )
+        db.execute(
+            "UPDATE meta.instrument_status SET is_trading=0 WHERE instrument_id=? AND trade_date=?",
+            (pk, days[0]),
+        )
+        for window in (days, days[-1:]):
+            source = Market(db, days, {"adj_close"}, "600000.SH")
+            inputs, _ = source.read(window)
+            assert inputs["adj_close"][1][-1, 0] == UNVERIFIED

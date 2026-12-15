@@ -118,10 +118,20 @@ class Market:
                 for item in self.items:
                     if item.first < self.days[0]:
                         self.invalid[self.slots[item.security]] = True
-            for table in ("bars_1d", "daily_suspensions"):
-                for pk, d, _ in self.select(
-                    table, "factors_checked", 0, first - 1, "AND factors_checked=0"
-                ):
+            # A status-only suspension has no checked adjustment record. Preserve
+            # that gap even when an incremental window starts after the suspension.
+            for table, where in (
+                ("bars_1d", "AND factors_checked=0"),
+                ("daily_suspensions", "AND factors_checked=0"),
+                (
+                    "meta.instrument_status",
+                    """AND is_trading=0 AND NOT EXISTS (
+                    SELECT 1 FROM daily_suspensions s
+                    WHERE s.instrument_id=instrument_status.instrument_id
+                    AND s.trade_date=instrument_status.trade_date)""",
+                ),
+            ):
+                for pk, d, _ in self.select(table, "1", self.days[0], first - 1, where):
                     if pk in self.bounds:
                         a, b, j = self.bounds[pk]
                         if a <= d < b:
