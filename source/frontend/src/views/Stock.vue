@@ -10,6 +10,7 @@ import {
 const latestReport = ref<ResponseData>();
 import FinancialReports from "../components/FinancialReports.vue";
 import StockChart from "../components/StockChart.vue";
+import StockFactors from "../components/StockFactors.vue";
 import { request, type Run } from "../api/processes";
 import {
   price,
@@ -498,6 +499,7 @@ const metrics = computed<
         :status="status"
         :sync-label="syncLabel"
       />
+      <StockFactors v-if="!isIndex" :key="quote.symbol" :symbol="quote.symbol" />
       <FinancialReports
         @latest="latestReport = $event"
         v-if="!isIndex"

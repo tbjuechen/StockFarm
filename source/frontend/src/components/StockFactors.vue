@@ -1,0 +1,751 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import { factors } from "../api/factors";
+import { examples, type Diagnosis, type FactorRow } from "../api/diagnosis";
+
+const props = defineProps<{ symbol: string }>();
+const pool = ref("all"),
+  horizon = ref(5),
+  page = ref(0);
+const report = ref<Diagnosis>(),
+  busy = ref(false),
+  error = ref("");
+const mode = ref("智能解读"),
+  category = ref("全部"),
+  key = ref("");
+const dialog = ref<HTMLDialogElement>();
+const categories = ["全部", "经典指标", "学术因子", "自研因子"];
+const exposure = ["低", "偏低", "中等", "偏高", "高"];
+const normalize = (s: string) => s.toLowerCase().replace(/\s/g, "");
+function kind(row: FactorRow) {
+  return (
+    examples.find((e) => normalize(e[2]) === normalize(row.formula))?.[3] ??
+    "自研因子"
+  );
+}
+const rows = computed(
+  () =>
+    report.value?.items.filter(
+      (r) => category.value === "全部" || kind(r) === category.value,
+    ) ?? [],
+);
+const selected = computed(
+  () => rows.value.find((r) => r.key === key.value) ?? rows.value[0],
+);
+const test = computed(() => selected.value?.test);
+const picks = computed(() => {
+  const list = rows.value
+    .filter((r) => r.test?.excess != null)
+    .sort((a, b) => b.test!.excess! - a.test!.excess!);
+  return [
+    list.find((r) => r.test?.signal === "偏多"),
+    list.reverse().find((r) => r.test?.signal === "偏空"),
+  ];
+});
+const spark = computed(() => {
+  const values = selected.value?.history ?? [];
+  const valid = values.filter((v) => v != null);
+  const min = Math.min(...valid),
+    range = Math.max(...valid) - min;
+  return values
+    .map((v, i) =>
+      v == null
+        ? ""
+        : (values[i - 1] == null ? "M" : "L") +
+          i * 3 +
+          "," +
+          (range ? 52 - ((v - min) / range) * 48 : 28),
+    )
+    .join(" ");
+});
+function percent(v?: number | null, digits = 3) {
+  return v == null
+    ? "—"
+    : (v > 0 && digits === 3 ? "+" : "") + (v * 100).toFixed(digits) + "%";
+}
+function date(n: number) {
+  return String(n).replace(/(....)(..)(..)/, "$1-$2-$3");
+}
+function quality(r: FactorRow) {
+  const t = r.test;
+  return r.description_only
+    ? "描述项"
+    : !t
+      ? "暂无评价"
+      : t.score == null
+        ? "暂不评级"
+        : ["较弱", "待观察", "一般", "较好"][t.score];
+}
+function label(r: FactorRow) {
+  if (r.value == null) return "无暴露数据";
+  if (r.description_only) return "仅作描述";
+  if (!report.value?.price_release) return "缺回测基准";
+  if (!r.test) return "样本不足";
+  return r.test.signal ?? "无法分组";
+}
+function show(r: FactorRow) {
+  key.value = r.key;
+  dialog.value?.showModal();
+}
+async function load() {
+  busy.value = true;
+  error.value = "";
+  try {
+    const query = new URLSearchParams({
+      pool: pool.value,
+      horizon: String(horizon.value),
+      page: String(page.value),
+    });
+    report.value = await factors<Diagnosis>(
+      "/diagnosis/stock/" + encodeURIComponent(props.symbol) + "?" + query,
+    );
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    busy.value = false;
+  }
+}
+watch([pool, horizon, page], load, { immediate: true });
+</script>
+<template>
+  <div class="analysis" aria-label="个股因子分析">
+    <template v-if="selected && !busy && !error">
+      <section class="lead">
+        <div>
+          <div class="eyebrow">
+            因子解读 · {{ horizon }} 日 <small>{{ kind(selected) }}</small>
+          </div>
+          <h3>{{ selected.name }}</h3>
+          <b class="verdict" :data-tone="test?.signal">{{ label(selected) }}</b>
+        </div>
+        <div>
+          <div class="rating">
+            质量
+            <span v-if="test?.score != null" class="stars"
+              >{{ "★".repeat(test.score + 1)
+              }}<i>{{ "★".repeat(4 - test.score) }}</i></span
+            >{{ quality(selected)
+            }}<span
+              >暴露
+              {{ selected.bucket ? exposure[selected.bucket - 1] : "—" }} ·
+              {{ percent(selected.percentile, 0) }}</span
+            >
+          </div>
+          <div class="numbers">
+            <div>
+              本组历史平均超额<b
+                :class="{
+                  gain: (test?.excess ?? 0) > 0,
+                  loss: (test?.excess ?? 0) < 0,
+                }"
+                >{{ percent(test?.excess) }}</b
+              >
+            </div>
+            <div>
+              本组跑赢比例<b>{{ percent(test?.win, 1) }}</b>
+            </div>
+          </div>
+        </div>
+        <div class="trend">
+          <svg viewBox="0 0 180 56" role="img" aria-label="近期因子走势">
+            <path :d="spark" fill="none" stroke="#07816d" stroke-width="2" />
+          </svg>
+          近 {{ selected.history.length }} 日 · 当前值
+          {{ selected.value?.toFixed(4) ?? "—" }}
+        </div>
+        <div class="basis">
+          <p v-if="test?.matches">
+            本股位于第 {{ selected.bucket }} 组。留出期 8 段中有
+            {{ test.matches.filter(Boolean).length }} 段与本组平均超额同向。{{
+              test.score == null ? "样本或方向不足，暂不评级。" : ""
+            }}
+          </p>
+          <p v-else>
+            {{
+              selected.description_only
+                ? "绝对均线反映价格水平，不参与收益排序。"
+                : report?.message ||
+                  "需要至少 25 只有效股票，训练期和留出期各至少 8 次有效观测。"
+            }}
+          </p>
+          <button @click="show(selected)">查看判断依据 →</button>
+        </div>
+      </section>
+      <section class="strip">
+        <b>{{ horizon }} 日观察</b>
+        <template v-for="(pick, i) in picks" :key="i">
+          <button v-if="pick" @click="show(pick)">
+            <span :data-tone="pick.test?.signal">{{
+              i ? "风险因素" : "有利因素"
+            }}</span>
+            {{ pick.name }}
+            <b :class="i ? 'loss' : 'gain'">{{ percent(pick.test?.excess) }}</b>
+          </button>
+        </template>
+        <span v-if="!picks.some(Boolean)"
+          >本页暂无满足方向和稳定性条件的信号</span
+        >
+        <small>当前筛选各选一项，超额不累加</small>
+      </section>
+    </template>
+    <section class="diagnostics">
+      <div class="line">
+        <h2>
+          因子诊断 <small v-if="report">{{ report.total }} 项</small>
+        </h2>
+        <div class="tabs">
+          <button
+            v-for="c in categories"
+            :key="c"
+            :aria-pressed="category === c"
+            @click="category = c"
+          >
+            {{ c }}
+          </button>
+        </div>
+        <select
+          v-if="report"
+          v-model="pool"
+          aria-label="回测股票池"
+          :disabled="busy"
+          @change="page = 0"
+        >
+          <option v-for="p in report.pools" :key="p.id" :value="p.id">
+            {{ p.name }}
+          </option>
+        </select>
+        <button :disabled="busy" @click="load">刷新</button>
+      </div>
+      <div class="line">
+        <div class="tabs">
+          <button
+            v-for="m in ['智能解读', '研究模式', '原始分位']"
+            :key="m"
+            :aria-pressed="mode === m"
+            @click="mode = m"
+          >
+            {{ m }}
+          </button>
+        </div>
+        <small v-if="report?.date && !busy && !error"
+          >{{ date(report.date) }} · {{ report.count }} 只{{
+            report.snapshot ? " · 固定成分 " + date(report.snapshot) : ""
+          }}</small
+        >
+        <div class="tabs">
+          <small>持有期</small
+          ><button
+            v-for="n in [1, 5, 10, 20, 60]"
+            :key="n"
+            :disabled="busy"
+            :aria-pressed="horizon === n"
+            @click="horizon = n"
+          >
+            {{ n }} 日
+          </button>
+        </div>
+      </div>
+      <p v-if="busy" role="status">正在读取已发布因子并检验历史分组…</p>
+      <p v-else-if="error" role="alert">{{ error }}</p>
+      <template v-else-if="report">
+        <p v-if="report.message">
+          {{ report.message }} <a href="#/factors">因子研究 →</a>
+        </p>
+        <p v-if="report.skipped">
+          已跳过 {{ report.skipped }} 个过期或未发布版本。
+        </p>
+        <p v-if="rows.length">
+          蓝格表示{{
+            mode === "研究模式"
+              ? "分段 Rank IC 与训练方向一致"
+              : "分段超额与本组平均超额同向"
+          }}。历史超额相对当期有效样本等权均值，未扣成本。{{
+            report.snapshot ? "固定成分回看有存活偏差。" : ""
+          }}
+        </p>
+        <p v-else-if="report.items.length">本页没有匹配因子。</p>
+        <div v-if="rows.length" class="scroll-table">
+          <table>
+            <thead>
+              <tr>
+                <th>因子名称</th>
+                <th>{{ mode === "研究模式" ? "Rank IC" : "因子质量" }}</th>
+                <th>{{ mode === "原始分位" ? "当前值" : "个股暴露" }}</th>
+                <th>{{ mode === "原始分位" ? "池内分位" : "当前信号" }}</th>
+                <th>{{ horizon }} 日历史超额</th>
+                <th>{{ mode === "研究模式" ? "因子稳定性" : "本组稳定性" }}</th>
+                <th>跑赢比例</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="r in rows"
+                :key="r.key"
+                :class="{ chosen: r === selected }"
+                @click="show(r)"
+              >
+                <td>
+                  <button @click.stop="show(r)">{{ r.name }}</button>
+                  <small :data-kind="kind(r)">{{ kind(r) }}</small>
+                </td>
+                <td v-if="mode === '研究模式'">
+                  {{ r.test?.ic.toFixed(4) ?? "—" }}
+                </td>
+                <td v-else>
+                  <span v-if="r.test?.score != null" class="stars"
+                    >{{ "★".repeat(r.test.score + 1)
+                    }}<i>{{ "★".repeat(4 - r.test.score) }}</i></span
+                  >
+                  {{ quality(r) }}
+                </td>
+                <td>
+                  {{
+                    mode === "原始分位" || r.description_only
+                      ? (r.value?.toFixed(4) ?? "—")
+                      : (r.bucket ? exposure[r.bucket - 1] + " " : "") +
+                        percent(r.percentile, 0)
+                  }}
+                </td>
+                <td v-if="mode === '原始分位'">
+                  {{ percent(r.percentile, 1) }}
+                </td>
+                <td v-else>
+                  <span class="pill" :data-tone="r.test?.signal">{{
+                    label(r)
+                  }}</span>
+                </td>
+                <td
+                  :class="{
+                    gain: (r.test?.excess ?? 0) > 0,
+                    loss: (r.test?.excess ?? 0) < 0,
+                  }"
+                >
+                  {{ percent(r.test?.excess) }}
+                </td>
+                <td>
+                  <template
+                    v-for="bits in [
+                      mode === '研究模式' ? r.test?.same : r.test?.matches,
+                    ]"
+                  >
+                    <span v-if="bits" class="bars"
+                      ><i
+                        v-for="(hit, j) in bits"
+                        :key="j"
+                        :class="{ hit }"
+                      ></i>
+                      {{ bits.filter(Boolean).length }}/8</span
+                    ><span v-else>—</span>
+                  </template>
+                </td>
+                <td>{{ percent(r.test?.win, 1) }}</td>
+                <td>›</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="line" v-if="report.total > 12">
+          <button :disabled="!page" @click="page--">上一页</button>第
+          {{ page + 1 }} 页 · 按页筛选<button
+            :disabled="(page + 1) * 12 >= report.total"
+            @click="page++"
+          >
+            下一页
+          </button>
+        </div>
+      </template>
+    </section>
+    <dialog ref="dialog" aria-label="因子详细分析">
+      <template v-if="selected">
+        <div class="line">
+          <h2>{{ selected.name }} · {{ horizon }} 日</h2>
+          <button @click="dialog?.close()">关闭 ×</button>
+        </div>
+        <p>
+          {{ selected.key }} · v{{ selected.revision }} · 有效
+          {{ selected.coverage }} 只 · 公式内的截面运算沿用原发布范围
+        </p>
+        <code>{{ selected.formula }}</code>
+        <template v-if="test">
+          <p>
+            训练 IC {{ test.train_ic.toFixed(4) }} · 训练方向
+            {{
+              test.direction > 0 ? "正" : test.direction < 0 ? "负" : "未定"
+            }}
+            · 留出期 {{ test.observations }} 次 · 平均 Rank IC
+            {{ test.ic.toFixed(4) }} · 因子同向
+            {{ test.same.filter(Boolean).length }}/8 · 本组同向
+            {{
+              test.matches ? test.matches.filter(Boolean).length + "/8" : "—"
+            }}
+          </p>
+          <div class="line">
+            <span
+              v-for="(g, i) in test.groups"
+              :key="i"
+              :class="{ chosen: selected.bucket === i + 1 }"
+              >Q{{ i + 1 }}　{{ percent(g) }}</span
+            >
+          </div>
+          <div class="scroll-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>信号日至退出日</th>
+                  <th>Rank IC</th>
+                  <th>本组平均超额</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="s in test.segments" :key="s.start">
+                  <td>{{ date(s.start) }} — {{ date(s.end) }}</td>
+                  <td>{{ s.ic.toFixed(4) }}</td>
+                  <td>{{ percent(s.excess) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>
+            近 1260 个交易日内，前 60% 确定方向，后 40%
+            分八段。收盘分五组，次日开盘进入，持有
+            {{ horizon }} 日后开盘退出。每
+            {{ horizon }} 日取样，剔除缺失成交价，未模拟涨跌停、手续费和滑点。
+          </p>
+          <p>
+            试评规则：方向调整后 IC 超过 0.02、至少 6 段 IC 同向、方向调整后 Q5
+            减 Q1 为正，各加一星，基础一星。留出期不足 40
+            次或方向未定不评级。至少三星且本组至少 6
+            段同向才按历史超额标记偏多或偏空。历史表现不代表未来收益。
+          </p>
+        </template>
+        <p v-else>
+          {{
+            selected.description_only
+              ? "绝对均线仅作价格描述。"
+              : report?.message || "有效观测不足，无法分八段评价。"
+          }}
+        </p>
+        <p>
+          因子发布 {{ selected.current_release }} · 开盘价发布
+          {{ report?.price_release ?? "无" }}
+        </p>
+      </template>
+    </dialog>
+  </div>
+</template>
+
+<style scoped>
+.analysis {
+  container-type: inline-size;
+  color: #173942;
+  margin: 16px 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.analysis section {
+  margin-bottom: 14px;
+}
+.lead {
+  display: grid;
+  grid-template-columns: 1fr 1.55fr 0.93fr 1.32fr;
+  align-items: center;
+  padding: 17px 20px;
+  gap: 22px;
+  border-color: #d4e9e1;
+  background: linear-gradient(130deg, #effaf6, white 60%);
+}
+.eyebrow {
+  color: #07816d;
+  font-weight: 600;
+}
+small {
+  font-size: 12px;
+  color: #647985;
+  font-weight: 400;
+}
+h3 {
+  margin: 12px 0 4px;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.verdict {
+  font-size: 23px;
+}
+.rating,
+.strip,
+.line,
+.tabs,
+.bars {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rating {
+  font-size: 12px;
+}
+.rating span:last-child,
+.strip small {
+  margin-left: auto;
+}
+.numbers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin-top: 10px;
+  background: #f3f7f6;
+  border-radius: 10px;
+  padding: 12px;
+  font-size: 12px;
+  color: #61757d;
+}
+.numbers b {
+  display: block;
+  font-size: 20px;
+  margin-top: 4px;
+  color: #173942;
+}
+.stars {
+  color: #ed9822;
+  letter-spacing: 1px;
+}
+.stars i {
+  font-style: normal;
+  color: #d2dddf;
+}
+.analysis .gain,
+[data-tone="偏多"] {
+  color: #da4141;
+  font-weight: 650;
+}
+.analysis .loss,
+[data-tone="偏空"] {
+  color: #00836f;
+  font-weight: 650;
+}
+.trend {
+  text-align: center;
+  color: #647985;
+  font-size: 11px;
+}
+.trend svg {
+  width: 100%;
+  display: block;
+}
+.basis {
+  font-size: 12px;
+  line-height: 1.75;
+}
+.basis p {
+  margin: 0 0 7px;
+}
+.basis button,
+td button {
+  padding: 0;
+  font-weight: 600;
+}
+.strip {
+  padding: 13px 20px;
+  gap: 14px;
+}
+.strip button,
+td button {
+  color: inherit;
+}
+.strip button span,
+.pill,
+td small,
+.eyebrow small {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: #ecf2ff;
+  color: #466699;
+  font-size: 12px;
+}
+.eyebrow small,
+td small {
+  font-size: 11px;
+  margin-left: 4px;
+}
+td small[data-kind="经典指标"] {
+  background: #eff3f5;
+  color: #536974;
+}
+td small[data-kind="自研因子"] {
+  background: #f3eeff;
+  color: #7650ba;
+}
+.pill {
+  min-width: 68px;
+}
+.strip [data-tone="偏多"],
+.pill[data-tone="偏多"] {
+  background: #fff0ef;
+  color: #cc3a3a;
+}
+.strip [data-tone="偏空"],
+.pill[data-tone="偏空"] {
+  background: #e3f6ee;
+  color: #00836f;
+}
+.line {
+  padding: 14px 20px 6px;
+  justify-content: space-between;
+}
+.line:last-child {
+  padding-bottom: 14px;
+}
+.line h2 {
+  font-size: 18px;
+  margin: 0 auto 0 0;
+}
+select {
+  border: 1px solid #dae6e5;
+  background: white;
+  border-radius: 7px;
+  padding: 7px;
+  color: #315766;
+  max-width: 180px;
+}
+.tabs {
+  background: #f1f5f5;
+  border-radius: 8px;
+  padding: 3px;
+  gap: 0;
+}
+.tabs small {
+  padding: 0 6px;
+}
+.tabs button {
+  border-radius: 6px;
+  color: #536b76;
+  padding: 7px 12px;
+}
+.tabs [aria-pressed="true"] {
+  background: white;
+  box-shadow: 0 1px 4px #09352915;
+  color: #087c69;
+  font-weight: 650;
+}
+.diagnostics p,
+dialog p {
+  margin: 8px 20px 14px;
+  color: #59717f;
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.scroll-table {
+  overflow: auto;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+td,
+th {
+  border-top: 1px solid #e9efee;
+  text-align: center;
+  padding: 12px 10px;
+}
+td:first-child,
+th:first-child {
+  text-align: left;
+  padding-left: 20px;
+}
+td:first-child button {
+  max-width: 195px;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+th {
+  font-weight: 500;
+  background: #f6f9f9;
+  color: #657b83;
+  padding-block: 10px;
+}
+.diagnostics tbody tr {
+  cursor: pointer;
+}
+.diagnostics tbody tr:hover,
+.chosen {
+  background: #eff9f6;
+}
+.chosen {
+  box-shadow: inset 3px 0 #07816d;
+}
+.bars {
+  justify-content: center;
+  gap: 3px;
+  flex-wrap: nowrap;
+}
+.bars i {
+  height: 13px;
+  width: 9px;
+  border-radius: 2px;
+  background: #dce5e7;
+}
+.bars i.hit {
+  background: #4985a2;
+}
+dialog {
+  border: 1px solid #dfe6e9;
+  border-radius: 14px;
+  max-height: 88vh;
+  width: min(760px, 95vw);
+  padding: 8px 0;
+  color: inherit;
+}
+dialog::backdrop {
+  background: #132b3560;
+}
+dialog code {
+  display: block;
+  background: #f1f7f6;
+  padding: 14px 20px;
+  overflow-wrap: anywhere;
+  color: #08775f;
+}
+dialog .line span {
+  padding: 6px;
+}
+@container (max-width:980px) {
+  .lead {
+    grid-template-columns: 1fr 1.4fr;
+  }
+  .trend {
+    max-width: 180px;
+  }
+  .strip small {
+    margin-left: 0;
+  }
+}
+@container (max-width:560px) {
+  .lead {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .trend {
+    display: none;
+  }
+  .line,
+  .strip {
+    padding: 12px;
+  }
+  .tabs button {
+    padding: 7px;
+  }
+  .diagnostics p {
+    margin: 8px 12px;
+  }
+  .strip {
+    gap: 7px;
+  }
+  .line h2 {
+    width: 100%;
+  }
+}
+</style>
