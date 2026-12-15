@@ -23,7 +23,14 @@ export interface Run {
     end?: string;
     mode?: string;
     source?:
-      "tdx" | "baostock" | "qlib" | "bootstrap" | "update" | "offline" | "f10";
+      | "tdx"
+      | "baostock"
+      | "qlib"
+      | "bootstrap"
+      | "update"
+      | "offline"
+      | "f10"
+      | "factor";
     replace?: boolean;
     strategy?: "day" | "stock" | "archive";
     workers?: number;
@@ -137,4 +144,14 @@ export function importDaily(
     signal.addEventListener("abort", abort, { once: true });
     xhr.send(file);
   });
+}
+
+export function factorProgress(run: Run) {
+  if (run.state === "succeeded") return 100;
+  const match = run.last?.match(/已校验\s*(\d+)\/(\d+)\s*个月/);
+  if (!match || !Number(match[2])) return undefined;
+  return Math.min(
+    100,
+    Math.floor((Number(match[1]) * 1000) / Number(match[2])) / 10,
+  );
 }

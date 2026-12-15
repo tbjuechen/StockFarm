@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { factorProgress } from "../api/processes";
 import UpdateSchedule from "../components/UpdateSchedule.vue";
 import FinancialBackfill from "../components/FinancialBackfill.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
@@ -145,7 +146,11 @@ async function refresh() {
     }
     runs.value = data.map((run) =>
       run.trigger === "因子队列" && run.name.startsWith("因子 · field_")
-        ? { ...run, name: run.name.replace(/^因子/, "字段"), trigger: "字段队列" }
+        ? {
+            ...run,
+            name: run.name.replace(/^因子/, "字段"),
+            trigger: "字段队列",
+          }
         : run,
     );
     clock.value = Date.now();
@@ -478,8 +483,26 @@ onUnmounted(() => {
                 }}</span>
               </td>
               <td>
+                <template v-if="r.options?.source === 'factor'">
+                  <div class="meter">
+                    {{
+                      r.state === "succeeded"
+                        ? "完成"
+                        : r.last || states[r.state]
+                    }}
+                    <strong v-if="factorProgress(r) != null"
+                      >{{ factorProgress(r) }}%</strong
+                    >
+                  </div>
+                  <progress
+                    v-if="factorProgress(r) != null || r.state === 'running'"
+                    :value="factorProgress(r)"
+                    max="100"
+                    aria-label="计算进度"
+                  />
+                </template>
                 <FinancialMeter
-                  v-if="r.options?.source === 'f10'"
+                  v-else-if="r.options?.source === 'f10'"
                   :run="r"
                   :clock="clock"
                 />

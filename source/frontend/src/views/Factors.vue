@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { factorProgress, request, type Run } from "../api/processes";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   factors,
@@ -267,6 +268,11 @@ const oldTitle = document.title;
 let timer: number,
   debounce: number,
   generation = 0;
+const progress = ref<Record<string, number | undefined>>({});
+function statusLabel(v: Version) {
+  const percent = v.run_id && active(v) ? progress.value[v.run_id] : undefined;
+  return labels[v.state] + (percent == null ? "" : " " + percent + "%");
+}
 async function refresh() {
   const [s, rows] = await Promise.all([
     factors<Readiness>("/readiness"),
@@ -274,6 +280,12 @@ async function refresh() {
   ]);
   status.value = s;
   versions.value = rows.items;
+  if (rows.items.some((v) => active(v) && v.run_id)) {
+    const runs = await request<Run[]>("processes").catch(() => []);
+    progress.value = Object.fromEntries(
+      runs.map((r) => [r.id, factorProgress(r)]),
+    );
+  }
   if (!day.value) day.value = formatDate(s.latest_available).replace("—", "");
 }
 async function run(action: () => Promise<void>) {
@@ -688,7 +700,7 @@ onUnmounted(() => {
             }}<span class="badge" :class="v.state">{{
               v.stale && v.current_release && !active(v)
                 ? "待更新"
-                : labels[v.state]
+                : statusLabel(v)
             }}</span>
           </div>
           <code>{{ v.key }}</code>
@@ -814,7 +826,7 @@ onUnmounted(() => {
               <h2>
                 {{ current.name }}
                 <span class="badge" :class="current.state">{{
-                  labels[current.state]
+                  statusLabel(current)
                 }}</span>
               </h2>
               <select
