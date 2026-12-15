@@ -1,7 +1,6 @@
 """Release-pinned reads. Collection runs only when the worker is idle."""
 
 import json
-import sqlite3
 from pathlib import Path
 
 from stockfarm.storage.repositories import factors as registry
@@ -124,23 +123,23 @@ def collect(root, execute=False):
             with registry.catalog(root, True) as db:
                 db.execute("DELETE FROM pending_delete WHERE version_id=?", (version,))
     for (version,) in versions:
-        if not tiles.path(root, version).is_file():
+        path = tiles.path(root, version)
+        if not path.is_file() or path.stat().st_size == 0:
             continue
-        try:
-            with tiles.blocks(root, version, execute) as result:
-                unused = []
-                for block, size in result.execute(
-                    "SELECT block,sum(length(data)) FROM tiles GROUP BY block"
-                ):
-                    if block not in keep.get(version, ()):
-                        unused.append((block,))
-                        freed += size
-                if execute and unused:
-                    with result:
-                        result.executemany("DELETE FROM tiles WHERE block=?", unused)
-                    result.execute("PRAGMA incremental_vacuum")
-        except (ValueError, sqlite3.DatabaseError):
-            continue
+        with tiles.blocks(root, version, execute) as result:
+            unused = []
+            reclaimable = 0
+            for block, size in result.execute(
+                "SELECT block,sum(length(data)) FROM tiles GROUP BY block"
+            ):
+                if block not in keep.get(version, ()):
+                    unused.append((block,))
+                    reclaimable += size
+            if execute and unused:
+                with result:
+                    result.executemany("DELETE FROM tiles WHERE block=?", unused)
+                result.execute("PRAGMA incremental_vacuum")
+            freed += reclaimable
     return {
         "bytes": freed,
         "releases": len(expired),

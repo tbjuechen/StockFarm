@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 from test_factor_market import populate
 
@@ -269,3 +271,17 @@ def test_series_skips_pre_listing_days_and_gc_tolerates_uninitialized_db(tmp_pat
     p.parent.mkdir(exist_ok=True)
     p.write_bytes(b"")
     assert collect(tmp_path, False)["executed"] is False
+
+
+def test_gc_does_not_hide_corrupt_result_db(tmp_path):
+    from benchmarks.pipeline import sample
+    from stockfarm.storage.repositories import tiles
+
+    sample(tmp_path, 2, 20)
+    with reg.catalog(tmp_path, True) as db:
+        job = reg.register(db, "broken", "损坏", "close", {})
+    p = tiles.path(tmp_path, job["version_id"])
+    p.parent.mkdir(exist_ok=True)
+    p.write_bytes(b"not a sqlite database")
+    with pytest.raises(sqlite3.DatabaseError):
+        collect(tmp_path, False)
