@@ -56,6 +56,19 @@ def test_api(tmp_path, monkeypatch):
             == 202
         )
         wait_for(tmp_path, "score")
+        graph = c.get(URL + "/score/topology").json()
+        dependency = next(n for n in graph["nodes"] if n.get("key") == "momentum")
+        assert dependency["label"] == "动量"
+        assert dependency["version_id"] == first["id"]
+        assert dependency["status"] == "normal"
+        assert not any(n["type"] == "field" for n in graph["nodes"])
+        assert all("reference_count" not in n for n in graph["nodes"])
+        ids = {n["id"] for n in graph["nodes"]}
+        assert all(e["source"] in ids and e["target"] in ids for e in graph["edges"])
+        catalog = c.get(URL + "/catalog").json()
+        assert catalog["operator_references"]["rank"] == ["score"]
+        assert catalog["references"]["close"] == ["momentum"]
+        assert c.get(URL + "/momentum").json()["references"][0]["key"] == "score"
         assert c.delete(URL + "/momentum").status_code == 409
         assert (
             c.post(

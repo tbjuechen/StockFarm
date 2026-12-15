@@ -116,6 +116,17 @@ def remove_operator(request: Request, key: str):
 @router.get("/catalog")
 def catalog(request: Request):
     with reg.catalog(request.app.state.factors.root) as db:
+        references = {}
+        operator_references = {}
+        for row in db.execute("SELECT v.key,v.id,v.formula FROM factor_versions v"):
+            try:
+                tree = parse(row["formula"], reg.dependencies(db, row["id"]))
+            except FormulaError:
+                continue
+            for operator in {n.op for n in tree.walk()} - {"name", "number"}:
+                operator_references.setdefault(operator, set()).add(row["key"])
+            for identifier in tree.names:
+                references.setdefault(identifier, set()).add(row["key"])
         return {
             "fields": FIELDS,
             "system": builtin.catalog(),
@@ -124,6 +135,10 @@ def catalog(request: Request):
             "signatures": {k: operators.signature(k) for k in operators.SYSTEM},
             "operators": POINT + CROSS + WINDOW,
             "factors": reg.defaults(db),
+            "references": {key: sorted(value) for key, value in references.items()},
+            "operator_references": {
+                key: sorted(value) for key, value in operator_references.items()
+            },
         }
 
 
@@ -220,42 +235,22 @@ def topology(request: Request, key: str, version_id: str | None = None):
         version = dict(row)
         bindings = reg.dependencies(db, version["id"])
         tree = parse(version["formula"], bindings)
+        versions = {v["id"]: v for v in reg.versions(db)}
         with store(request.app.state.factors.root) as market:
-            stale_ids = reg.stale_versions(reg.versions(db), calendar(market)[1])
-        status = (
-            "unavailable"
-            if version.get("state") == "failed"
-            else ("stale" if version["id"] in stale_ids else "normal")
-        )
-        refs = []
-        for candidate in db.execute(
-            "SELECT v.id,v.key,v.revision,v.formula,f.name FROM factor_versions v JOIN factors f USING(key)"
-        ):
-            if candidate["id"] == version["id"]:
-                continue
-            if version["id"] in reg.dependencies(db, candidate["id"]):
-                refs.append(
-                    {
-                        "key": candidate["key"],
-                        "name": candidate["name"],
-                        "version_id": candidate["id"],
-                        "revision": candidate["revision"],
-                    }
-                )
-        symbol_refs = {}
-        for candidate in db.execute(
-            "SELECT v.key,v.id,v.formula FROM factor_versions v"
-        ):
-            try:
-                tree_ref = parse(
-                    candidate["formula"], reg.dependencies(db, candidate["id"])
-                )
-                for name in tree_ref.names | {
-                    n.op for n in tree_ref.walk() if n.op not in ("name", "number")
-                }:
-                    symbol_refs.setdefault(name, []).append(candidate["key"])
-            except FormulaError:
-                continue
+            stale_ids = reg.stale_versions(list(versions.values()), calendar(market)[1])
+
+        def health(ident):
+            v = versions.get(ident)
+            if (
+                not v
+                or not v.get("current_release")
+                or v.get("state") == "failed"
+                or v.get("archived")
+            ):
+                return "unavailable"
+            return "stale" if ident in stale_ids else "normal"
+
+        status = health(version["id"])
         nodes = [
             {
                 "id": "factor:" + key,
@@ -265,8 +260,6 @@ def topology(request: Request, key: str, version_id: str | None = None):
                 "version_id": version["id"],
                 "revision": version["revision"],
                 "status": status,
-                "referenced_by": refs,
-                "reference_count": len(refs),
             }
         ]
         edges = []
@@ -283,12 +276,10 @@ def topology(request: Request, key: str, version_id: str | None = None):
                         "type": "field",
                         "label": node.value,
                         "key": node.value,
-                        "reference_count": len(symbol_refs.get(node.value, [])),
-                        "referenced_by": symbol_refs.get(node.value, []),
                     }
                 elif node.value in bindings:
                     dep = db.execute(
-                        "SELECT key,name,revision FROM factor_versions WHERE id=?",
+                        "SELECT v.key,f.name,v.revision FROM factor_versions v JOIN factors f USING(key) WHERE v.id=?",
                         (bindings[node.value],),
                     ).fetchone()
                     ident = "factor:" + node.value + ":" + bindings[node.value]
@@ -299,22 +290,23 @@ def topology(request: Request, key: str, version_id: str | None = None):
                         "key": node.value,
                         "version_id": bindings[node.value],
                         "revision": dep["revision"] if dep else None,
-                        "status": "normal",
+                        "status": health(bindings[node.value]),
                     }
                 else:
                     return
             elif node.op == "number":
-                return
+                seq += 1
+                ident = f"constant:{seq}"
+                item = {"id": ident, "type": "constant", "label": str(node.value)}
             else:
                 seq += 1
                 ident = f"operator:{seq}"
                 item = {
                     "id": ident,
                     "type": "operator",
-                    "label": node.op.upper(),
+                    "label": node.op.upper()
+                    + (f"({node.value})" if node.value else ""),
                     "operator": node.op,
-                    "reference_count": len(symbol_refs.get(node.op, [])),
-                    "referenced_by": symbol_refs.get(node.op, []),
                 }
             if ident not in seen:
                 seen.add(ident)
@@ -325,7 +317,7 @@ def topology(request: Request, key: str, version_id: str | None = None):
                     add(child, ident)
 
         add(tree, "factor:" + key)
-        return {"root": nodes[0], "nodes": nodes, "edges": edges, "referenced_by": refs}
+        return {"root": nodes[0], "nodes": nodes, "edges": edges}
 
 
 @router.get("/jobs/{job}")
@@ -441,6 +433,7 @@ def detail(request: Request, key: str):
     return {
         "versions": versions,
         "dependents": [v for v in items if key in v["bindings"]],
+        "references": [v for v in items if key in v["bindings"]],
     }
 
 

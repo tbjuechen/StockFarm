@@ -76,14 +76,13 @@ export async function factors<T>(
 
 export interface TopologyNode {
   id: string;
-  type: "factor" | "field" | "operator";
+  type: "factor" | "field" | "operator" | "constant";
   label: string;
   key?: string;
+  operator?: string;
   version_id?: string;
   revision?: number | null;
   status?: "normal" | "stale" | "unavailable";
-  reference_count?: number;
-  referenced_by?: { key: string; name: string; version_id: string; revision: number }[];
 }
 export interface Topology {
   root: TopologyNode;
@@ -91,5 +90,16 @@ export interface Topology {
   edges: { source: string; target: string }[];
 }
 export function topology(key: string, versionId?: string) {
-  return factors<Topology>(`/${encodeURIComponent(key)}/topology${versionId ? `?version_id=${encodeURIComponent(versionId)}` : ""}`);
+  return factors<Topology>(
+    `/${encodeURIComponent(key)}/topology${versionId ? `?version_id=${encodeURIComponent(versionId)}` : ""}`,
+  );
+}
+export interface FactorDetail {
+  versions: Version[];
+  dependents: Version[];
+  references: Version[];
+}
+export interface FactorCatalog {
+  references: Record<string, string[]>;
+  operator_references: Record<string, string[]>;
 }
