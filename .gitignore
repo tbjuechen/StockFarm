@@ -12,3 +12,4 @@ dist/
 !/data/.gitkeep
 
 *.sfk
+/output/
