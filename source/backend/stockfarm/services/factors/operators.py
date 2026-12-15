@@ -199,3 +199,14 @@ def expand(formula, rules):
         return ast.unparse(Expand().visit(tree))
     except (SyntaxError, RecursionError) as exc:
         raise FormulaError("算子表达式错误") from exc
+
+
+def remove(root, key):
+    with LOCK:
+        rules = read(root)
+        if key not in rules:
+            raise KeyError(key)
+        del rules[key]
+        tmp = root / "operators.json.tmp"
+        tmp.write_text(json.dumps(rules, ensure_ascii=False))
+        tmp.replace(root / "operators.json")
