@@ -22,13 +22,18 @@ async def measure(worker, count, phase):
     peak = threads = 0
     start = perf_counter()
     while not task.done():
-        if worker.current and worker.current.pid:
-            try:
-                proc = psutil.Process(worker.current.pid)
-                peak = max(peak, proc.memory_info().rss)
-                threads = max(threads, proc.num_threads())
-            except psutil.NoSuchProcess:
-                pass
+        pids = worker.active_pids()
+        if pids:
+            rss = total_threads = 0
+            for pid in pids:
+                try:
+                    proc = psutil.Process(pid)
+                    rss += proc.memory_info().rss
+                    total_threads += proc.num_threads()
+                except psutil.NoSuchProcess:
+                    pass
+            peak = max(peak, rss)
+            threads = max(threads, total_threads)
         await asyncio.wait([task], timeout=0.03)
     await task
     duration = perf_counter() - start
@@ -45,8 +50,7 @@ async def measure(worker, count, phase):
         "s",
         round(peak / 1e6),
         "MB",
-        threads,
-        "threads",
+        f"{worker.pool_size}w/{threads}t",
         flush=True,
     )
 
@@ -57,15 +61,16 @@ async def benchmark(root, count, stocks, n):
     manager = ProcessManager(History(root / "system.db"))
     worker = FactorWorker(MetadataScheduler(manager))
     worker.auto = True
-    with reg.catalog(root, True) as db:
-        for i in range(count):
-            expr = (
-                f"RANK(RET(adj_close,{20 - i % 20})) + {1 + i // 20}*RET(adj_close,5)"
-            )
-            reg.register(db, f"score_{i}", "排名", expr, {})
-    await measure(worker, count, "full")
-    add(root, days[-1:], stocks)
-    await measure(worker, count, "daily")
+    try:
+        with reg.catalog(root, True) as db:
+            for i in range(count):
+                expr = f"RANK(RET(adj_close,{20 - i % 20})) + {1 + i // 20}*RET(adj_close,5)"
+                reg.register(db, f"score_{i}", "排名", expr, {})
+        await measure(worker, count, "full")
+        add(root, days[-1:], stocks)
+        await measure(worker, count, "daily")
+    finally:
+        await worker.close_pool()
 
 
 if __name__ == "__main__":

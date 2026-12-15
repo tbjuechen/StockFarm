@@ -123,7 +123,15 @@ class ProcessManager:
         return run
 
     async def execute(
-        self, run, command, env, timeout=600, *, session=None, can_commit=None
+        self,
+        run,
+        command,
+        env,
+        timeout=600,
+        *,
+        session=None,
+        can_commit=None,
+        commit_lock=None,
     ):
         process = session
         try:
@@ -144,7 +152,7 @@ class ProcessManager:
                 run.state = "running"
             run.log(f"进程已启动 · PID {run.pid}")
             completed = await asyncio.wait_for(
-                _watch(process, run, self.writes, can_commit), timeout
+                _watch(process, run, self.writes, can_commit, commit_lock), timeout
             )
             if session is not None and not run.stop.is_set() and completed != run.id:
                 raise RuntimeError("子进程未确认任务结果")
@@ -241,8 +249,8 @@ async def _terminate(process):
     await process.communicate()
 
 
-async def _watch(process, run, writes, can_commit=None):
-    reader = asyncio.create_task(_read(process, run, writes, can_commit))
+async def _watch(process, run, writes, can_commit=None, commit_lock=None):
+    reader = asyncio.create_task(_read(process, run, writes, can_commit, commit_lock))
     cancel = asyncio.create_task(run.stop.wait())
     try:
         await asyncio.wait([reader, cancel], return_when=asyncio.FIRST_COMPLETED)
@@ -258,51 +266,64 @@ async def _watch(process, run, writes, can_commit=None):
         await asyncio.gather(reader, cancel, return_exceptions=True)
 
 
-async def _read(process, run, writes, can_commit=None):
+async def _read(process, run, writes, can_commit=None, commit_lock=None):
     reads = changes = 0
-    async for raw in process.stdout:
-        text = raw.decode(errors="replace").strip()
-        if not text.startswith("SF_EVENT "):
-            if text:
-                run.log(text)
-            continue
-        event = json.loads(text.removeprefix("SF_EVENT "))
-        if run.stop.is_set():
-            continue
-        if event["kind"] == "published":
-            if run.state != "committing" or event.get("run_id") != run.id:
-                raise RuntimeError("无效的发布确认")
-            return run.id
-        if event["kind"] == "error":
-            run.error_code = event.get("code")
-            run.error_message = event.get("message")
-            run.log(run.error_message or "执行失败", "error")
-            continue
-        if event["kind"] == "financial_writer":
-            run.writer_pid = event["pid"]
-        elif event["kind"] == "write":
-            await writes.relay(run, process, event["size"])
-        elif event["kind"] in ("commit", "day_commit"):
-            if run.state != "running":
-                raise RuntimeError("Invalid commit request")
-            if (
-                event["kind"] == "commit"
-                and can_commit is not None
-                and not can_commit()
-            ):
-                process.stdin.write(b"RETRY\n")
-                await process.stdin.drain()
+    locked = False
+    try:
+        async for raw in process.stdout:
+            text = raw.decode(errors="replace").strip()
+            if not text.startswith("SF_EVENT "):
+                if text:
+                    run.log(text)
                 continue
-            # No await between checking cancellation and granting the commit.
-            if event["kind"] == "commit":
-                run.state = "committing"
-                run.log("已授权提交，等待数据库确认")
-            process.stdin.write(b"COMMIT\n")
-            await process.stdin.drain()
-        else:
-            if "sqlite" in event:
-                r, w = event["sqlite"]
-                activity.add(r - reads, w - changes)
-                reads, changes = r, w
-            run.progress(event)
-    await process.wait()
+            event = json.loads(text.removeprefix("SF_EVENT "))
+            if run.stop.is_set():
+                continue
+            if event["kind"] == "published":
+                if run.state != "committing" or event.get("run_id") != run.id:
+                    raise RuntimeError("无效的发布确认")
+                return run.id
+            if event["kind"] == "error":
+                run.error_code = event.get("code")
+                run.error_message = event.get("message")
+                run.log(run.error_message or "执行失败", "error")
+                continue
+            if event["kind"] == "financial_writer":
+                run.writer_pid = event["pid"]
+            elif event["kind"] == "write":
+                await writes.relay(run, process, event["size"])
+            elif event["kind"] in ("commit", "day_commit"):
+                if run.state != "running":
+                    raise RuntimeError("Invalid commit request")
+                if event["kind"] == "commit" and commit_lock is not None:
+                    await commit_lock.acquire()
+                    locked = True
+                    if run.stop.is_set():
+                        continue
+                if (
+                    event["kind"] == "commit"
+                    and can_commit is not None
+                    and not can_commit()
+                ):
+                    process.stdin.write(b"RETRY\n")
+                    await process.stdin.drain()
+                    if locked:
+                        commit_lock.release()
+                        locked = False
+                    continue
+                # No await between checking cancellation and granting the commit.
+                if event["kind"] == "commit":
+                    run.state = "committing"
+                    run.log("已授权提交，等待数据库确认")
+                process.stdin.write(b"COMMIT\n")
+                await process.stdin.drain()
+            else:
+                if "sqlite" in event:
+                    r, w = event["sqlite"]
+                    activity.add(r - reads, w - changes)
+                    reads, changes = r, w
+                run.progress(event)
+        await process.wait()
+    finally:
+        if locked:
+            commit_lock.release()

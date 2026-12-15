@@ -17,7 +17,6 @@ from stockfarm.services.factors.formula import (
 )
 from stockfarm.services.factors.market import calendar
 from stockfarm.services.factors.results import collect, values
-from stockfarm.services.processes.manager import TERMINAL
 from stockfarm.storage.repositories import factors as reg
 from stockfarm.storage.repositories.bars.daily import store
 
@@ -375,7 +374,7 @@ async def enqueue(request: Request, key: str, body: Job):
 @router.post("/maintenance/gc")
 async def gc(request: Request, execute: bool = False):
     worker = request.app.state.factors
-    if worker.current and worker.current.state not in TERMINAL:
+    if worker.has_active():
         raise ValueError("计算中，暂不能回收")
     async with worker.lock, worker.readers:
         return await asyncio.to_thread(collect, worker.root, execute)
@@ -494,7 +493,7 @@ async def upgrade(request: Request, key: str, selected: list[str]):
 @router.delete("/{key}")
 async def remove(request: Request, key: str, version_id: str | None = None):
     worker = request.app.state.factors
-    if worker.current and worker.current.state not in TERMINAL:
+    if worker.has_active():
         raise ValueError("计算中，暂不能删除")
     async with worker.lock, worker.readers:
         with reg.catalog(worker.root, True) as db:

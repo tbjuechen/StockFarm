@@ -57,6 +57,7 @@ async def lifespan(app: FastAPI):
         factors.cancel()
         with suppress(CancelledError):
             await factors
+        await app.state.factors.close_pool()
         worker.cancel()
         await app.state.priority.close()
         await app.state.market.close()
