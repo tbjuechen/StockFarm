@@ -1,0 +1,319 @@
+"""Local factor research endpoints. Only the service can select worker commands."""
+
+import asyncio
+import json
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from stockfarm.services.factors.formula import (
+    CROSS,
+    FIELDS,
+    POINT,
+    WINDOW,
+    FormulaError,
+)
+from stockfarm.services.factors.market import calendar
+from stockfarm.services.factors.results import collect, values
+from stockfarm.storage.repositories import factors as reg
+from stockfarm.storage.repositories.bars.daily import store
+from stockfarm.storage.repositories.changes import cursor
+
+
+async def errors():
+    try:
+        yield
+    except FormulaError as exc:
+        raise HTTPException(422, exc.detail) from exc
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(408, "试算超过 15 秒") from exc
+
+
+router = APIRouter(
+    prefix="/api/factors", tags=["factors"], dependencies=[Depends(errors)]
+)
+
+
+class Formula(BaseModel):
+    formula: str = Field(min_length=1, max_length=4096)
+    key: str | None = None
+
+
+class Preview(Formula):
+    symbol: str | None = None
+    day: int | None = None
+    start: int | None = None
+    end: int | None = None
+
+
+class Definition(BaseModel):
+    key: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    formula: str = Field(min_length=1, max_length=4096)
+    bindings: dict[str, str] = Field(default_factory=dict)
+    auto_update: bool = True
+    base: str | None = None
+
+
+class Patch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    auto_update: bool | None = None
+    archived: bool | None = None
+
+
+class Job(BaseModel):
+    version_id: str | None = None
+    mode: Literal["incremental", "full", "resume"] = "incremental"
+
+
+@router.get("/readiness")
+def readiness(request: Request):
+    worker = request.app.state.factors
+    with store(worker.root) as db:
+        return calendar(db)[1] | {"auto": worker.auto, "busy": worker.busy()}
+
+
+def check_ready(worker):
+    with store(worker.root) as db:
+        status = calendar(db)[1]
+        if not status["ready"]:
+            raise ValueError(status["message"])
+
+
+@router.get("/catalog")
+def catalog(request: Request):
+    with reg.catalog(request.app.state.factors.root) as db:
+        return {
+            "fields": FIELDS,
+            "operators": POINT + CROSS + WINDOW,
+            "factors": reg.defaults(db),
+        }
+
+
+@router.post("/validate")
+def validate(request: Request, body: Formula):
+    with reg.catalog(request.app.state.factors.root) as db:
+        return reg.describe(db, body.formula, body.key)
+
+
+@router.post("/preview")
+async def preview(request: Request, body: Preview):
+    worker = request.app.state.factors
+    if worker.previewing:
+        raise HTTPException(429, "试算繁忙")
+    validate(request, body)
+    return await worker.preview(body.model_dump())
+
+
+@router.get("")
+def index(request: Request):
+    worker = request.app.state.factors
+    with store(worker.root) as market, reg.catalog(worker.root) as db:
+        state = cursor(market)
+        items = reg.versions(db)
+        for v in items:
+            v["bindings"] = reg.dependencies(db, v["id"])
+            v["stale"] = not v["cursor"] or json.loads(v["cursor"]) != state
+            if v["current_release"]:
+                v["coverage"] = reg.one(
+                    db,
+                    """SELECT json_extract(stats,'$.coverage[#-1].valid') valid,
+                    json_extract(stats,'$.coverage[#-1].expected') expected FROM coverage_months c JOIN release_months m
+                    ON c.id=m.block_id WHERE release_id=? ORDER BY m.month DESC LIMIT 1""",
+                    (v["current_release"],),
+                )
+        return {"items": items}
+
+
+async def create(request, body, token):
+    worker = request.app.state.factors
+    await asyncio.to_thread(check_ready, worker)
+    with reg.catalog(worker.root, True) as db:
+        info = reg.register(db, **body.model_dump(), request_key=token)
+    worker.wake.set()
+    return info
+
+
+@router.post("", status_code=202)
+async def register(
+    request: Request,
+    body: Definition,
+    idempotency_key: str = Header(min_length=1, max_length=128),
+):
+    if body.base:
+        raise ValueError("新版请使用版本接口")
+    return await create(request, body, idempotency_key)
+
+
+@router.post("/{key}/versions", status_code=202)
+async def version(
+    request: Request,
+    key: str,
+    body: Definition,
+    idempotency_key: str = Header(min_length=1, max_length=128),
+):
+    if body.key != key or not body.base:
+        raise ValueError("请指定原版本")
+    return await create(request, body, idempotency_key)
+
+
+@router.get("/jobs/{job}")
+def job_info(request: Request, job: str):
+    with reg.catalog(request.app.state.factors.root) as db:
+        return reg.job_info(db, job)
+
+
+@router.post("/jobs/{job}/cancel", status_code=202)
+async def cancel(request: Request, job: str):
+    worker = request.app.state.factors
+    with reg.catalog(worker.root, True) as db:
+        item = reg.job_info(db, job)
+        if item["state"] in ("queued", "blocked"):
+            db.execute("UPDATE factor_jobs SET state='cancelled' WHERE id=?", (job,))
+        else:
+            run = worker.manager.runs.get(item["run_id"])
+            if not run or not run.cancel():
+                raise ValueError("任务已结束或已获准提交")
+        return reg.job_info(db, job)
+
+
+@router.post("/{key}/jobs", status_code=202)
+async def enqueue(request: Request, key: str, body: Job):
+    worker = request.app.state.factors
+    await asyncio.to_thread(check_ready, worker)
+    with reg.catalog(worker.root, True) as db:
+        v = reg.one(
+            db,
+            "SELECT id FROM factor_versions WHERE key=? AND (? IS NULL OR id=?) ORDER BY revision DESC LIMIT 1",
+            (key, body.version_id, body.version_id),
+        )
+        info = reg.job_info(db, reg.enqueue(db, v["id"], body.mode))
+    worker.wake.set()
+    return info
+
+
+@router.post("/maintenance/gc")
+async def gc(request: Request, execute: bool = False):
+    worker = request.app.state.factors
+    if worker.current and worker.current.state not in (
+        "committing",
+        "succeeded",
+        "failed",
+        "cancelled",
+    ):
+        raise ValueError("计算中，暂不能回收")
+    async with worker.lock, worker.readers:
+        return await asyncio.to_thread(collect, worker.root, execute)
+
+
+@router.post("/maintenance/reconcile", status_code=202)
+async def reconcile(request: Request):
+    worker = request.app.state.factors
+    await asyncio.to_thread(check_ready, worker)
+    with reg.catalog(worker.root, True) as db:
+        jobs = [
+            reg.enqueue(db, row[0], "full")
+            for row in db.execute("SELECT id FROM factor_versions ORDER BY rowid")
+        ]
+    worker.wake.set()
+    return {"jobs": jobs}
+
+
+@router.get("/{key}/values")
+async def query(
+    request: Request,
+    key: str,
+    symbol: str | None = None,
+    day: int | None = None,
+    start: int | None = None,
+    end: int | None = None,
+    release_id: str | None = None,
+    version_id: str | None = None,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(500, ge=1, le=500),
+):
+    worker = request.app.state.factors
+    async with worker.readers:
+        return await asyncio.to_thread(
+            values,
+            worker.root,
+            key,
+            symbol.upper() if symbol else None,
+            start,
+            end,
+            day,
+            release_id,
+            version_id,
+            offset,
+            limit,
+        )
+
+
+@router.get("/{key}")
+def detail(request: Request, key: str):
+    items = index(request)["items"]
+    versions = [v for v in items if v["key"] == key]
+    if not versions:
+        raise KeyError(key)
+    return {
+        "versions": versions,
+        "dependents": [v for v in items if key in v["bindings"]],
+    }
+
+
+@router.patch("/{key}")
+async def patch(request: Request, key: str, body: Patch):
+    worker = request.app.state.factors
+    with reg.catalog(worker.root, True) as db:
+        reg.one(db, "SELECT key FROM factors WHERE key=?", (key,))
+        db.execute(
+            """UPDATE factors SET name=coalesce(?,name),auto_update=coalesce(?,auto_update),
+            archived=coalesce(?,archived) WHERE key=?""",
+            (body.name, body.auto_update, body.archived, key),
+        )
+    worker.wake.set()
+    return {"key": key}
+
+
+@router.post("/{key}/upgrade-dependents", status_code=202)
+async def upgrade(request: Request, key: str, selected: list[str]):
+    worker = request.app.state.factors
+    await asyncio.to_thread(check_ready, worker)
+    with reg.catalog(worker.root, True) as db:
+        defaults = reg.defaults(db)
+        jobs = []
+        for name in dict.fromkeys(selected):
+            v = reg.one(
+                db, "SELECT * FROM factor_versions WHERE id=?", (defaults[name],)
+            )
+            bindings = reg.dependencies(db, v["id"])
+            if key not in bindings or bindings[key] == defaults[key]:
+                raise ValueError(f"{name} 未引用该因子的旧版本")
+            bindings[key] = defaults[key]
+            jobs.append(
+                reg.register(db, name, name, v["formula"], bindings, base=v["id"])
+            )
+    worker.wake.set()
+    return {"jobs": jobs}
+
+
+@router.delete("/{key}/versions/{version_id}")
+@router.delete("/{key}")
+async def remove(request: Request, key: str, version_id: str | None = None):
+    worker = request.app.state.factors
+    if worker.current and worker.current.state not in (
+        "committing",
+        "succeeded",
+        "failed",
+        "cancelled",
+    ):
+        raise ValueError("计算中，暂不能删除")
+    async with worker.lock, worker.readers:
+        with reg.catalog(worker.root, True) as db:
+            reg.remove(db, key, version_id)
+        return await asyncio.to_thread(collect, worker.root, True)
