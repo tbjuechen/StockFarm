@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from stockfarm.services.metadata.selection import ALL, Dataset
 from stockfarm.services.metadata.snapshot import Snapshot
 from stockfarm.storage.backends.sqlite import connection
+from stockfarm.storage.repositories.changes import changed
 
 
 class MetadataSummary(TypedDict):
@@ -227,6 +228,18 @@ def publish(
                     if row.industry
                 ),
             )
+        if "instrument_status" in selected:
+            existing = dict(
+                db.execute(
+                    "SELECT instrument_id,is_trading FROM instrument_status WHERE trade_date=?",
+                    (snapshot.effective_date,),
+                )
+            )
+            if any(
+                existing.get(ids[key]) != value
+                for key, value in snapshot.trading.items()
+            ):
+                changed(db, "status", snapshot.effective_date, snapshot.effective_date)
         db.executemany(
             """
             INSERT INTO instrument_status(instrument_id, trade_date, is_trading)

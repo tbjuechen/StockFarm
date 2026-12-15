@@ -18,6 +18,7 @@ from stockfarm.services.backfill.daily import (
 from stockfarm.services.backfill.factors import AdjustmentFactor, FactorSet
 from stockfarm.services.backfill.qlib import factor_events
 from stockfarm.storage.backends.sqlite import connection
+from stockfarm.storage.repositories.changes import changed
 
 
 @contextmanager
@@ -169,6 +170,11 @@ def write_checkpoints(
     db: sqlite3.Connection, entries: Sequence[Checkpoint], run_id: str, stamp: int
 ) -> None:
     """Write both halves in the caller's transaction, before its commit authorization."""
+    if entries:
+        first = min(row.day for row in entries)
+        last = max(row.day for row in entries)
+        changed(db, "coverage", first, last)
+        changed(db, "coverage", first, last, meta=True)
     db.executemany(
         """
         INSERT OR REPLACE INTO daily_imports
@@ -224,6 +230,8 @@ def save_day(
         db.execute("DELETE FROM adjustment_factors WHERE ex_date = ?", (day,))
         write_factors(db, factors, stamp)
         write_quotes(db, bars, statuses, stamp)
+        changed(db, "daily", day, day)
+        changed(db, "status", day, day, meta=True)
         entry = Checkpoint(day, len(bars), len(statuses) - len(bars))
         write_checkpoints(db, [entry], run_id, stamp)
         authorize()
@@ -315,6 +323,12 @@ def save_batch(
             write_factors(
                 db, chain.from_iterable(rows for _, _, _, rows in factor_sets), stamp
             )
+        dates = {s.day for _, statuses in batch for s in statuses} | set(invalidate)
+        for _, start, end, _ in factor_sets:
+            dates.update((start, end))
+        if dates:
+            changed(db, "daily", min(dates), max(dates))
+            changed(db, "status", min(dates), max(dates), meta=True)
         if invalidate:
             db.executemany(
                 "DELETE FROM daily_imports WHERE trade_date = ?",

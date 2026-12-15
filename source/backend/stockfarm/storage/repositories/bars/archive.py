@@ -6,6 +6,7 @@ from time import time_ns
 from typing import NamedTuple
 
 from stockfarm.providers.tdx.archive import PriceRow
+from stockfarm.storage.repositories.changes import changed
 
 
 class Equity(NamedTuple):
@@ -86,5 +87,12 @@ def save_prices(
             _INSERT + (_UPDATE if full else "DO NOTHING"),
             (row + (stamp, stamp) for row in eligible),
         )
+        if cursor.rowcount:
+            changed(
+                db,
+                "prices",
+                min(row.trade_date for row in rows),
+                max(row.trade_date for row in rows),
+            )
         authorize()
         return cursor.rowcount
