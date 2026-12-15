@@ -189,6 +189,10 @@ curl -X POST http://127.0.0.1:8000/api/daily/plan \
 
 ## 日频因子服务
 
+默认依赖 BaoStock 正式日线及状态批次。已导入通达信正式不复权日 K 和同基线 Qlib 数据时，可在启动前设置 `STOCKFARM_FACTOR_SOURCE=qlib`。先同步证券资料和交易日历，按需用 `STOCKFARM_FACTOR_START=YYYYMMDD` 限定起点。切换来源后重启并更新因子发布，再按股票池补充诊断。此模式依赖本地导入更新，日历就绪只表示各交易日有匹配数据，个股缺失不推断为停牌。
+
+Qlib 模式的复权价为原价乘当日因子，除以该证券同基线首个有效因子。复权依据不足或换码衔接未经核实时保留空值。两种来源的绝对价格基准可能不同。
+
 [因子 API](stockfarm/api/factors.py)挂载于 `/api/factors`。可先访问 `GET /api/factors/readiness` 核对行情范围，`POST /api/factors/validate` 校验表达式，注册时传入校验返回的 `bindings` 和唯一的 `Idempotency-Key` 请求头。HTTP 202 表示已入队。查询已发布结果时使用 `GET /api/factors/{key}/values`，翻页时带上首次返回的 `release_id`。
 
 - `STOCKFARM_FACTOR_AUTO=0` 暂停自动追赶。手动排队和已登记任务仍执行。

@@ -249,6 +249,12 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
                                     ]
                                     changes.append(("upstream", span[0], span[-1]))
         fields = tree.names.intersection(FIELDS)
+        if (
+            changes
+            and state[0][0].startswith("qlib:")
+            and any(c[0] == "qlib" and c[1] <= days[0] for c in changes)
+        ):
+            changes = None
         dirty = affected(
             days,
             prior,

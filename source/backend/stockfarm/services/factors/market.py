@@ -26,17 +26,36 @@ def column(name):
 
 def calendar(db):
     start = int(os.environ.get("STOCKFARM_FACTOR_START") or 0)
-    latest = db.execute("""SELECT max(d.trade_date) FROM daily_imports d
-        JOIN meta.status_imports USING(trade_date,run_id) WHERE d.fields_complete=1""").fetchone()[
-        0
-    ]
-    rows = db.execute(
-        """SELECT c.trade_date,c.is_open,s.run_id IS NOT NULL
-        FROM meta.trading_calendar c LEFT JOIN daily_imports d USING(trade_date)
-        LEFT JOIN meta.status_imports s ON s.trade_date=d.trade_date AND s.run_id=d.run_id AND d.fields_complete=1
-        WHERE c.exchange='SH' AND c.trade_date BETWEEN ? AND ? ORDER BY c.trade_date""",
-        (start, latest),
-    ).fetchall()
+    qlib = os.getenv("STOCKFARM_FACTOR_SOURCE") == "qlib"
+    if qlib:
+        first, latest = db.execute("""SELECT min(first_date),min(max(last_date),
+            (SELECT max(trade_date) FROM bars_1d WHERE is_final=1 AND adjust_flag=3))
+            FROM qlib_imports HAVING count(DISTINCT baseline)=1""").fetchone() or (
+            None,
+            None,
+        )
+        rows = db.execute(
+            """SELECT c.trade_date,c.is_open,EXISTS(
+            SELECT 1 FROM bars_1d b JOIN qlib_daily q USING(instrument_id,trade_date)
+            JOIN qlib_imports i USING(instrument_id)
+            WHERE b.trade_date=c.trade_date AND b.is_final=1 AND b.adjust_flag=3 AND q.factor>0
+            AND q.factor_base=cast(replace(i.baseline,'-','') AS INTEGER))
+            FROM meta.trading_calendar c WHERE c.exchange='SH'
+            AND c.trade_date BETWEEN ? AND ? ORDER BY c.trade_date""",
+            (max(start, first or 0), latest),
+        ).fetchall()
+    else:
+        latest = db.execute("""SELECT max(d.trade_date) FROM daily_imports d
+            JOIN meta.status_imports USING(trade_date,run_id) WHERE d.fields_complete=1""").fetchone()[
+            0
+        ]
+        rows = db.execute(
+            """SELECT c.trade_date,c.is_open,s.run_id IS NOT NULL
+            FROM meta.trading_calendar c LEFT JOIN daily_imports d USING(trade_date)
+            LEFT JOIN meta.status_imports s ON s.trade_date=d.trade_date AND s.run_id=d.run_id AND d.fields_complete=1
+            WHERE c.exchange='SH' AND c.trade_date BETWEEN ? AND ? ORDER BY c.trade_date""",
+            (start, latest),
+        ).fetchall()
     gaps = []
     days = []
     through = None
@@ -62,13 +81,20 @@ def calendar(db):
         ).fetchone()
     )
     return days, {
+        "source": "qlib" if qlib else "baostock",
         "ready": ready,
         "ready_start": days[0] if days else None,
         "latest_available": latest,
         "complete_through": through,
         "gaps": gaps,
         "input_cursor": cursor(db),
-        "message": "" if ready else "请先补齐交易日历、证券资料及连续的 BaoStock 日 K",
+        "message": ""
+        if ready
+        else (
+            "需要同一基线的 Qlib 数据、交易日历和正式日 K"
+            if qlib
+            else "请先补齐交易日历、证券资料及连续的 BaoStock 日 K"
+        ),
     }
 
 
@@ -99,6 +125,20 @@ class Market:
         self.width = max(self.slots.values()) + 1
         self.fields = sorted({x.removeprefix("adj_") for x in names})
         self.adj = any(x.startswith("adj_") for x in names)
+        self.qlib = os.getenv("STOCKFARM_FACTOR_SOURCE") == "qlib"
+        if self.qlib:
+            db.execute("PRAGMA main.mmap_size=4294967296")
+        if self.qlib and self.adj:
+            # Same first positive factor anchor for every window, including previews.
+            self.anchors = {
+                pk: (int(base.replace("-", "")), anchor)
+                for pk, base, anchor in db.execute("""
+                SELECT i.instrument_id,i.baseline,(SELECT factor FROM qlib_daily q
+                    WHERE q.instrument_id=i.instrument_id AND q.factor>0 AND
+                    q.factor_base=cast(replace(i.baseline,'-','') AS INTEGER)
+                    ORDER BY q.trade_date LIMIT 1) FROM qlib_imports i""")
+                if anchor
+            }
         self.single = symbol is not None
         self.bounds = {
             s.pk: (s.first, s.stop, self.slots[s.security]) for s in self.items
@@ -111,7 +151,7 @@ class Market:
         # Only internal constants and validated base field names are used as identifiers.
         sql = f"SELECT instrument_id,{day},{cols} FROM {table} WHERE {day} BETWEEN ? AND ? {extra}"
         args = [start, end]
-        if self.single:
+        if self.single or (self.qlib and table.startswith("bars_1d")):
             args.extend(self.bounds)
             sql += " AND instrument_id IN (" + ",".join("?" for _ in self.bounds) + ")"
         return self.db.execute(sql, args)
@@ -192,16 +232,31 @@ class Market:
         first, last = days[0], days[-1]
         raw = np.full((*shape, len(self.fields)), np.nan)
         table = "bars_1d b"
-        if set(self.fields).intersection(QLIB_FIELDS):
+        if self.qlib:
+            mult = np.full(shape, np.nan)
+        if self.qlib or set(self.fields).intersection(QLIB_FIELDS):
             table += " LEFT JOIN qlib_daily q USING(instrument_id, trade_date)"
-        cols = "factors_checked" + "".join("," + column(name) for name in self.fields)
+        cols = ("q.factor,q.factor_base" if self.qlib else "factors_checked") + "".join(
+            "," + column(name) for name in self.fields
+        )
         for pk, d, ok, *values in self.select(
             table, cols, first, last, "AND is_final=1 AND adjust_flag=3"
         ):
             pos = index(pk, d)
             if pos:
                 mask[pos] = VALID
-                verified[pos] = ok
+                if self.qlib:
+                    base = values.pop(0)
+                    if (
+                        self.adj
+                        and ok is not None
+                        and ok > 0
+                        and pk in self.anchors
+                        and self.anchors[pk][0] == base
+                    ):
+                        mult[pos] = ok / self.anchors[pk][1]
+                else:
+                    verified[pos] = ok
                 if values:
                     raw[pos] = values
         for table, col, where in (
@@ -215,12 +270,17 @@ class Market:
                         raise ValueError(f"{d} 停牌与日 K 冲突")
                     mask[pos] = SUSPENDED
                     verified[pos] = ok
-        if (mask == MISSING).any():
+        if not self.qlib and (mask == MISSING).any():
             i, j = np.argwhere(mask == MISSING)[0]
             code = next(k for k, v in self.slots.items() if v == j)
             raise ValueError(f"{days[i]} {code} 缺少正式日 K 或停牌记录")
-        if self.adj:
+        if self.adj and not self.qlib:
             mult = self.multiply(days, verified)
+        elif self.qlib and self.adj:
+            codes = {s.symbol for s in self.items}
+            for new, (old, change) in PREVIOUS.items():
+                if old in codes and new in codes:
+                    mult[bisect_left(days, change) :, self.slots[new]] = np.nan
         inputs = {}
         for name in self.names:
             field = name.removeprefix("adj_")
