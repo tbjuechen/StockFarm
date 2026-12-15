@@ -96,6 +96,11 @@ def save_operator(request: Request, body: Operator):
     return operators.save(request.app.state.factors.root, **body.model_dump())
 
 
+@router.delete("/catalog/operators/{name}")
+def delete_operator(request: Request, name: str):
+    return {"deleted": operators.remove(request.app.state.factors.root, name)}
+
+
 @router.get("/catalog")
 def catalog(request: Request):
     with reg.catalog(request.app.state.factors.root) as db:

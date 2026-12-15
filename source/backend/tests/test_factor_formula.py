@@ -79,3 +79,16 @@ def test_extended_windows():
     assert parse("corr(ma(close,3),delta(volume,5),10)").history == 14
     with pytest.raises(FormulaError):
         parse("corr(close,3)")
+
+
+def test_scientific_notation_and_reserved_np():
+    from stockfarm.services.factors.formula import RESERVED
+
+    assert "np" in RESERVED
+    assert calc("close / (close + 1e-6)", [[1.0]])[0][0, 0] == pytest.approx(
+        1.0 / (1.0 + 1e-6)
+    )
+    assert calc("close + 1.5E+2", [[1.0]])[0][0, 0] == 151.0
+    for bad in ("close + 1e999", "close + 1e", "close + 1e-"):
+        with pytest.raises(FormulaError):
+            parse(bad)
