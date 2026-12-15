@@ -1,0 +1,60 @@
+import numpy as np
+import pytest
+
+from stockfarm.services.factors.calculate import INVALID, SHORT, SUSPENDED, evaluate
+from stockfarm.services.factors.formula import FormulaError, parse
+
+
+def calc(expr, values):
+    x = np.array(values, dtype=float)
+    mask = np.where(np.isnan(x), SUSPENDED, 0).astype("uint8")
+    return evaluate(parse(expr), {"close": (x, mask)}, mask)
+
+
+def test_rank_and_masks():
+    x = [[10, 20, 10, 10], [10, 20, 10, None], [11, 22, 9, 12]]
+    r, w = calc("RANK(RET(close,1))", x)
+    np.testing.assert_equal(r[-1], [0.75, 0.75, 0, np.nan])
+    assert w[0, 0] == SHORT and w[2, -1] == SUSPENDED
+    assert calc("REF(close,2)", x)[0][-1, -1] == 10
+    assert np.isnan(calc("REF(REF(close,1),1)", x)[0][-1, -1])
+    x[1][-1] = 10
+    np.testing.assert_equal(calc("RANK(RET(close,1))", x)[0][-1], [0.5, 0.5, 0, 1])
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "close.__class__",
+        "eval(close)",
+        "x[0]",
+        "1+1",
+        "REF(close,0)",
+        "REF(close,-1)",
+        "ref(close,1.5)",
+        "log()",
+        "close;",
+        "close**2",
+        "close+",
+        "-",
+        "(close",
+        "close+" * 35 + "close",
+        "MA(REF(REF(close,1250),1250),2)",
+    ],
+)
+def test_grammar(expr):
+    with pytest.raises(FormulaError):
+        parse(expr)
+
+
+def test_windows_and_arithmetic():
+    x = [[1, 0], [3, None], [5, 0]]
+    for op, expect in [("MA", 4), ("std", 1), ("min", 3), ("max", 5), ("sum", 8)]:
+        result, why = calc(f"{op}(close,2)", x)
+        assert result[-1, 0] == expect and why[-1, 1] == SUSPENDED
+    assert calc("ABS(-close)+2*close/2-1", x)[0][-1, 0] == 9
+    assert calc("RANK(1/close)", x)[0][0, 0] == 0.5
+    assert calc("LOG(close)", x)[1][0, 1] == INVALID
+    assert calc("ZSCORE(close)", [[1, 1]])[1][0, 1] == INVALID
+    assert parse("MA(RET(close,5),20)").history == 24
+    assert parse("  rank(foo) ", ["foo"]).cross
