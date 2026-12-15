@@ -4,9 +4,10 @@ import ast
 import json
 from threading import Lock
 
-from .formula import CROSS, KEY, PAIR, POINT, RESERVED, WINDOW, FormulaError, parse
+from .builtin import REGISTRY
+from .formula import KEY, RESERVED, FormulaError, parse
 
-SYSTEM = POINT + CROSS + WINDOW
+SYSTEM = tuple(REGISTRY)
 LOCK = Lock()
 
 
@@ -16,7 +17,7 @@ def read(root):
 
 
 def signature(name):
-    return ["x", *(["y"] if name in PAIR else []), *(["n"] if name in WINDOW else [])]
+    return REGISTRY[name].params
 
 
 def define(source):
@@ -29,14 +30,14 @@ def define(source):
             ast.FunctionDef(
                 name=name,
                 args=args,
-                body=[ast.Return(value=expr)],
+                body=[*steps, ast.Return(value=expr)],
                 decorator_list=[],
                 returns=None,
             )
         ] if expr:
             pass
         case _:
-            raise FormulaError("请定义一个仅含 return 表达式的 Python 函数")
+            raise FormulaError("请定义以 return 结尾的 Python 函数")
     key = name.lower()
     if (
         getattr(tree.body[0], "type_params", [])
@@ -47,7 +48,10 @@ def define(source):
         raise FormulaError("系统算子只读，请使用其他英文函数名")
     params = [a.arg for a in args.args]
     if (
-        params not in (["x"], ["x", "y"], ["x", "n"], ["x", "y", "n"])
+        not 1 <= len(params) - ("n" in params) <= 2
+        or ("n" in params and params[-1] != "n")
+        or len(set(params)) != len(params)
+        or any(not p.isascii() or p.lower() in SYSTEM for p in params)
         or args.defaults
         or args.kwonlyargs
         or args.vararg
@@ -55,40 +59,73 @@ def define(source):
         or args.posonlyargs
         or any(a.annotation for a in args.args)
     ):
-        raise FormulaError("参数仅支持 x、x,y、x,n 或 x,y,n")
-    nodes = list(ast.walk(expr))
-    if len(nodes) > 256 or any(
-        not isinstance(
-            t,
-            (
-                ast.BinOp,
-                ast.Add,
-                ast.Sub,
-                ast.Mult,
-                ast.Div,
-                ast.UnaryOp,
-                ast.UAdd,
-                ast.USub,
-                ast.Name,
-                ast.Load,
-                ast.Call,
-                ast.Constant,
-            ),
-        )
-        for t in nodes
+        raise FormulaError("请使用一至两个序列参数，可在末尾添加窗口 n")
+    local = {}
+
+    class Inline(ast.NodeTransformer):
+        def visit_Name(self, node):
+            if node.id in params:
+                return node
+            if node.id in local:
+                return local[node.id]
+            raise FormulaError("未知变量 " + node.id)
+
+        def visit_Call(self, node):
+            if (
+                not isinstance(node.func, ast.Name)
+                or node.func.id.lower() not in SYSTEM
+                or node.keywords
+            ):
+                raise FormulaError("只能按位置调用系统算子")
+            node.args = [self.visit(arg) for arg in node.args]
+            return node
+
+        def generic_visit(self, node):
+            if not isinstance(
+                node,
+                (
+                    ast.BinOp,
+                    ast.Add,
+                    ast.Sub,
+                    ast.Mult,
+                    ast.Div,
+                    ast.UnaryOp,
+                    ast.UAdd,
+                    ast.USub,
+                    ast.Constant,
+                ),
+            ):
+                raise FormulaError("仅支持四则运算与系统算子")
+            if isinstance(node, ast.Constant) and type(node.value) not in (float, int):
+                raise FormulaError("仅支持数值常量")
+            return super().generic_visit(node)
+
+    def inline(value):
+        try:
+            result = Inline().visit(value)
+        except RecursionError as exc:
+            raise FormulaError("表达式过深") from exc
+        for i, _ in enumerate(ast.walk(result)):
+            if i >= 256:
+                raise FormulaError("局部变量展开后过长")
+        return result
+
+    if (
+        steps
+        and isinstance(steps[0], ast.Expr)
+        and isinstance(steps[0].value, ast.Constant)
+        and isinstance(steps[0].value.value, str)
     ):
-        raise FormulaError("仅支持四则运算与系统算子")
-    for t in nodes:
-        if isinstance(t, ast.Call) and (
-            not isinstance(t.func, ast.Name) or t.func.id.lower() not in SYSTEM
-        ):
-            raise FormulaError("只能调用系统算子")
-        if (
-            isinstance(t, ast.Name)
-            and t.id not in params
-            and t.id.lower() not in SYSTEM
-        ):
-            raise FormulaError("未知参数")
+        steps = steps[1:]
+    for step in steps:
+        match step:
+            case ast.Assign(targets=[ast.Name(id=target)], value=value):
+                if target in params or target.lower() in SYSTEM:
+                    raise FormulaError("局部变量不能覆盖参数或系统算子")
+                local[target] = inline(value)
+            case _:
+                raise FormulaError("仅支持局部变量赋值和最后一条 return")
+    expr = inline(expr)
     rule = {"source": source, "params": params, "expr": ast.unparse(expr)}
     parse(
         expand(

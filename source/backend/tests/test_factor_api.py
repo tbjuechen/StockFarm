@@ -171,3 +171,37 @@ def test_operator_catalog(tmp_path, monkeypatch):
             == 200
         )
         assert c.post(URL + "/validate", json=payload).json()["history"] == 2
+
+
+def test_registered_python_operators(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    populate(tmp_path)
+    with TestClient(app) as c:
+        catalog = c.get(URL + "/catalog").json()
+        assert set(catalog["system"]) == set(catalog["operators"])
+        assert "np.mean" in catalog["system"]["ma"]["source"]
+        path = URL + "/catalog/operators"
+        rule = {
+            "label": "测试",
+            "source": 'def signal(close, volume, n):\n    """test"""\n    avg = MA(close,n)\n    ratio = close / avg\n    return ratio * volume',
+        }
+        assert c.post(path, json=rule).status_code == 200
+        payload = {"formula": "SIGNAL(close,volume,2)", "symbol": "600000.SH"}
+        result = c.post(URL + "/preview", json=payload).json()
+        assert result["history"] == 1 and result["items"][-1]["value"] == 120
+        for statement in (
+            "import os",
+            "a = x.mean()",
+            "a = b",
+            "x = 3",
+            "a = open(x)",
+            "a = x[0]",
+        ):
+            assert (
+                c.post(
+                    path,
+                    json=rule
+                    | {"source": f"def bad(x):\n    {statement}\n    return x"},
+                ).status_code
+                == 422
+            )

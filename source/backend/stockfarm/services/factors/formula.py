@@ -4,6 +4,8 @@ import math
 import re
 from dataclasses import dataclass
 
+from .builtin import names
+
 QLIB_FIELDS = (
     "turnover_rate",
     "turnover_rate_f",
@@ -37,13 +39,11 @@ FIELDS = QLIB_FIELDS + (
     "adj_low",
     "adj_close",
 )
-POINT = ("abs", "log")
-CROSS = ("rank", "zscore")
-LAG = ("ref", "ret", "delta")
-PAIR = ("corr", "cov")
-WINDOW = (
-    LAG + PAIR + ("ts_rank", "decay_linear", "median", "ma", "sum", "min", "max", "std")
-)
+POINT = names("point")
+CROSS = names("cross")
+LAG = names("lag", "ref")
+PAIR = names("pair")
+WINDOW = LAG + PAIR + names("rolling")
 RESERVED = set(
     FIELDS
     + POINT
