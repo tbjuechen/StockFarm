@@ -1,0 +1,299 @@
+"""Plan date intervals, compute on aligned matrices and publish a complete manifest."""
+
+import json
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from contextlib import ExitStack
+
+import numpy as np
+
+from stockfarm.storage.repositories import factors as registry
+from stockfarm.storage.repositories import tiles
+from stockfarm.storage.repositories.bars.daily import store
+from stockfarm.storage.repositories.changes import changes_since, cursor
+
+from .calculate import INVALID, OUTSIDE, REASONS, evaluate
+from .formula import FIELDS, parse
+from .identity import code_at, identity, listings
+from .market import Market, checked_days
+
+
+def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None):
+    with store(root) as market, registry.catalog(root) as db:
+        market.execute("BEGIN")
+        days = checked_days(market)
+        info = registry.describe(db, formula, key)
+        if info["history"] > 500:
+            raise ValueError("试算最多回看 500 个交易日")
+        hi = bisect_right(days, day or end or days[-1])
+        lo = (
+            bisect_left(days, day or start)
+            if day or start
+            else max(0, hi - (60 if symbol else 1))
+        )
+        if not 0 < hi - lo <= (60 if symbol else 1):
+            raise ValueError("请选择有效交易日，单股最多试算 60 日，截面仅限一天")
+        sample = days[max(0, lo - info["history"]) : hi]
+        plans = {}
+        fields = set()
+
+        def visit(v, expr, bindings):
+            tree = parse(expr, bindings)
+            fields.update(tree.names.intersection(FIELDS))
+            for dep in bindings.values():
+                if dep not in plans:
+                    item = registry.one(
+                        db, "SELECT formula FROM factor_versions WHERE id=?", (dep,)
+                    )
+                    visit(dep, item["formula"], registry.dependencies(db, dep))
+            plans[v] = (tree, bindings)
+
+        visit(None, formula, info["bindings"])
+        source = Market(market, days, fields, None if info["cross"] else symbol)
+        inputs, mask = source.read(sample)
+        results = {}
+        for v, (tree, bindings) in plans.items():
+            results[v] = evaluate(
+                tree, inputs | {k: results[d] for k, d in bindings.items()}, mask
+            )
+        values, why = results[None]
+        selected = source.slots
+        if symbol:
+            if identity(symbol) not in selected:
+                raise ValueError("证券不存在")
+            selected = {identity(symbol): selected[identity(symbol)]}
+        items = []
+        for i in range(len(sample) - (hi - lo), len(sample)):
+            for security, j in selected.items():
+                if not symbol and why[i, j] == OUTSIDE:
+                    continue
+                items.append(point(security, sample[i], values[i, j], why[i, j]))
+        stats = tiles.summary(sample, values, why, mask)["coverage"][-(hi - lo) :]
+        return dict(
+            items=items,
+            coverage=stats,
+            read_start=sample[0],
+            input_cursor=cursor(market),
+            **info,
+        )
+
+
+def point(security, day, value, why):
+    return {
+        "day": day,
+        "symbol": code_at(security, day),
+        "security_id": security,
+        "value": None if why else float(value),
+        "reason": REASONS[why] if why else None,
+    }
+
+
+def months(days):
+    result = defaultdict(list)
+    for d in days:
+        result[d // 100].append(d)
+    return result
+
+
+def affected(days, prior, changes, history, adjusted):
+    groups = months(days)
+    if changes is None:
+        return set(groups)
+    dirty = {
+        m
+        for m, dates in groups.items()
+        if m not in prior or prior[m][1]["days"] != dates
+    }
+    for kind, a, b in changes:
+        left = bisect_left(days, a)
+        right = bisect_right(days, b) + history
+        if adjusted and kind == "daily":
+            right = len(days)
+        dirty.update(d // 100 for d in days[left:right])
+    return dirty
+
+
+def extend(tail, inputs, mask, history):
+    if not tail or not history:
+        return inputs, mask
+    previous, prior = tail
+
+    def join(x, y):
+        return np.concatenate([x[-history:], y], axis=0)
+
+    return {
+        k: (join(previous[k][0], v), join(previous[k][1], w))
+        for k, (v, w) in inputs.items()
+    }, join(prior, mask)
+
+
+def load_upstream(db, manifest, dates, columns):
+    x = np.full((len(dates), columns), np.nan)
+    w = np.full(x.shape, OUTSIDE, dtype=np.uint8)
+    i = 0
+    for month, subset in months(dates).items():
+        block, stats = manifest[month]
+        data, why = tiles.read(db, block, stats)
+        offset = bisect_left(stats["days"], subset[0])
+        if stats["days"][offset : offset + len(subset)] != subset:
+            raise ValueError("上游日期未对齐")
+        width = data.shape[1]
+        x[i : i + len(subset), :width] = data[offset : offset + len(subset)]
+        w[i : i + len(subset), :width] = why[offset : offset + len(subset)]
+        i += len(subset)
+    return x, w
+
+
+def compute(root, job_id, progress=lambda *_: None):
+    with store(root) as market, ExitStack() as connections:
+        market.execute("BEGIN")
+        days = checked_days(market)
+        state = cursor(market)
+        sources = {}
+        upstream = {}
+        with registry.catalog(root, True) as db:
+            job = registry.job_info(db, job_id)
+            version = job["version_id"]
+            info = registry.one(
+                db, "SELECT * FROM factor_versions WHERE id=?", (version,)
+            )
+            mapping = registry.slots(db, {s.security for s in listings(market)})
+            bindings = registry.dependencies(db, version)
+            tree = parse(info["formula"], bindings)
+            full = registry.describe(db, info["formula"], info["key"], bindings)
+            for key, dep in bindings.items():
+                release = registry.one(
+                    db,
+                    """SELECT r.* FROM factor_versions v JOIN factor_releases r
+                    ON v.current_release=r.id WHERE v.id=?""",
+                    (dep,),
+                )
+                if json.loads(release["cursor"]) != state:
+                    raise ValueError("等待上游更新")
+                upstream[dep] = release["id"]
+                sources[key] = (
+                    connections.enter_context(tiles.blocks(root, dep)),
+                    tiles.manifest(db, release["id"]),
+                )
+            old = info["current_release"]
+            prior = tiles.manifest(db, old)
+            changes = None
+            if old and job["mode"] != "full":
+                prev = registry.one(
+                    db, "SELECT * FROM factor_releases WHERE id=?", (old,)
+                )
+                changes = changes_since(market, json.loads(prev["cursor"]))
+                if (
+                    prev["first_date"] != days[0]
+                    or not tiles.path(root, version).exists()
+                ):
+                    changes = None
+                if json.loads(prev["upstream"]) != upstream and not changes:
+                    changes = None
+        fields = tree.names.intersection(FIELDS)
+        dirty = affected(
+            days,
+            prior,
+            changes,
+            full["history"],
+            bool(bindings) or any(f.startswith("adj_") for f in fields),
+        )
+        groups = months(days)
+        manifest = {k: v for k, v in prior.items() if k in groups and k not in dirty}
+        count = 0
+        tail = None
+        previous = None
+        with tiles.blocks(root, version, True) as out:
+            for month, dates in groups.items():
+                if month not in dirty:
+                    previous = None
+                    continue
+                chunk = dates
+                if previous is None:
+                    first = bisect_left(days, dates[0])
+                    chunk = days[max(0, first - tree.history) : first] + dates
+                    reader = Market(market, days, fields, slots=mapping)
+                    tail = None
+                inputs, mask = reader.read(chunk)
+                for key, (conn, parts) in sources.items():
+                    inputs[key] = load_upstream(conn, parts, chunk, reader.width)
+                tail = extend(tail, inputs, mask, tree.history)
+                values, why = evaluate(tree, *tail)
+                values, why = values[-len(dates) :], why[-len(dates) :]
+                stats = tiles.summary(dates, values, why, mask[-len(dates) :])
+                block = registry.uid()
+                tiles.save(out, block, stats, values, why)
+                tiles.read(out, block, stats)
+                manifest[month] = (block, stats)
+                previous = month
+                count += 1
+                progress(count, len(dirty), month)
+        coverage = [s for _, stats in manifest.values() for s in stats["coverage"]]
+        if not any(s["valid"] for s in coverage) and any(
+            s["reasons"][INVALID] for s in coverage
+        ):
+            raise ValueError("结果全部为空，存在算术异常")
+        return job, state, upstream, manifest, days[0], days[-1]
+
+
+def publish(root, plan):
+    job, state, upstream, manifest, start, end = plan
+    version = job["version_id"]
+    release = registry.uid()
+    # Hold both input write reservations only during the final check and pointer swap.
+    with store(root) as market, market:
+        market.execute("BEGIN IMMEDIATE")
+        if state != cursor(market):
+            raise ValueError("行情已变化，等待重算")
+        with registry.catalog(root, True) as db:
+            active = registry.job_info(db, job["job_id"])
+            if active["run_id"] != job["run_id"] or active["state"] not in (
+                "running",
+                "committing",
+            ):
+                raise ValueError("任务已失效")
+            for dep, previous in upstream.items():
+                if (
+                    registry.one(
+                        db,
+                        "SELECT current_release FROM factor_versions WHERE id=?",
+                        (dep,),
+                    )["current_release"]
+                    != previous
+                ):
+                    raise ValueError("上游已变化")
+            db.execute(
+                "INSERT INTO factor_releases VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    release,
+                    version,
+                    json.dumps(state),
+                    json.dumps(upstream),
+                    start,
+                    end,
+                    job["run_id"],
+                    registry.now(),
+                ),
+            )
+            db.executemany(
+                "INSERT OR IGNORE INTO coverage_months VALUES(?,?)",
+                ((block, json.dumps(stats)) for block, stats in manifest.values()),
+            )
+            db.executemany(
+                "INSERT INTO release_months VALUES(?,?,?)",
+                ((release, m, b) for m, (b, _) in manifest.items()),
+            )
+            db.execute(
+                "UPDATE factor_versions SET current_release=? WHERE id=?",
+                (release, version),
+            )
+            db.execute(
+                """UPDATE factors SET default_version_id=? WHERE key=? AND (default_version_id IS NULL OR
+                (SELECT revision FROM factor_versions WHERE id=default_version_id) <= (SELECT revision FROM factor_versions WHERE id=?))""",
+                (version, job["key"], version),
+            )
+            db.execute(
+                "UPDATE factor_jobs SET state='succeeded',error=NULL WHERE id=?",
+                (job["job_id"],),
+            )
+    return release
