@@ -4,7 +4,7 @@ import ast
 import json
 from threading import Lock
 
-from .builtin import REGISTRY
+from .builtin import NUMPY, REGISTRY
 from .formula import KEY, RESERVED, FormulaError, parse
 
 SYSTEM = tuple(REGISTRY)
@@ -50,6 +50,7 @@ def define(source):
     if (
         not 1 <= len(params) - ("n" in params) <= 2
         or ("n" in params and params[-1] != "n")
+        or "np" in params
         or len(set(params)) != len(params)
         or any(not p.isascii() or p.lower() in SYSTEM for p in params)
         or args.defaults
@@ -71,12 +72,17 @@ def define(source):
             raise FormulaError("未知变量 " + node.id)
 
         def visit_Call(self, node):
-            if (
-                not isinstance(node.func, ast.Name)
-                or node.func.id.lower() not in SYSTEM
-                or node.keywords
-            ):
-                raise FormulaError("只能按位置调用系统算子")
+            if node.keywords:
+                raise FormulaError("只支持位置参数")
+            match node.func:
+                case ast.Attribute(value=ast.Name(id="np"), attr=attr):
+                    spec = NUMPY.get("np." + attr)
+                    if not spec or len(node.args) != spec[1]:
+                        raise FormulaError("未开放的 NumPy 函数或参数数量错误")
+                case ast.Name(id=fn) if fn.lower() in SYSTEM:
+                    pass
+                case _:
+                    raise FormulaError("只能调用系统算子和已开放的 NumPy 函数")
             node.args = [self.visit(arg) for arg in node.args]
             return node
 
@@ -120,7 +126,7 @@ def define(source):
     for step in steps:
         match step:
             case ast.Assign(targets=[ast.Name(id=target)], value=value):
-                if target in params or target.lower() in SYSTEM:
+                if target == "np" or target in params or target.lower() in SYSTEM:
                     raise FormulaError("局部变量不能覆盖参数或系统算子")
                 local[target] = inline(value)
             case _:

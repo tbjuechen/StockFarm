@@ -147,3 +147,44 @@ def MAX(x):
 @operator("总体标准差", "rolling")
 def STD(x):
     return np.std(x, axis=0)
+
+
+# Exact arity prevents optional positional output buffers from mutating inputs.
+NUMPY = {
+    f"np.{fn.__name__}": (fn, fn.nin)
+    for fn in (
+        np.sign,
+        np.log1p,
+        np.log,
+        np.log2,
+        np.log10,
+        np.exp,
+        np.expm1,
+        np.sqrt,
+        np.cbrt,
+        np.square,
+        np.floor,
+        np.ceil,
+        np.trunc,
+        np.rint,
+        np.sin,
+        np.cos,
+        np.tan,
+        np.tanh,
+        np.arctan,
+        np.arctan2,
+        np.hypot,
+        np.maximum,
+        np.minimum,
+        np.power,
+        np.add,
+        np.subtract,
+        np.multiply,
+        np.divide,
+        np.logaddexp,
+        np.negative,
+        np.reciprocal,
+    )
+}
+NUMPY["np.abs"] = (np.abs, 1)
+NUMPY["np.clip"] = (np.clip, 3)

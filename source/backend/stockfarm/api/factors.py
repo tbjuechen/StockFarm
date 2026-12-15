@@ -102,6 +102,7 @@ def catalog(request: Request):
         return {
             "fields": FIELDS,
             "system": builtin.catalog(),
+            "numpy": {k: arity for k, (_, arity) in builtin.NUMPY.items()},
             "custom": operators.read(request.app.state.factors.root),
             "signatures": {k: operators.signature(k) for k in operators.SYSTEM},
             "operators": POINT + CROSS + WINDOW,

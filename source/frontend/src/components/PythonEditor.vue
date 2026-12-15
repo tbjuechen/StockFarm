@@ -9,6 +9,7 @@ import { autocompletion, completeFromList } from "@codemirror/autocomplete";
 const props = defineProps<{
   modelValue: string;
   readonly: boolean;
+  numpy: Record<string, number>;
   operators: Record<string, string>;
 }>();
 const emit = defineEmits<{ "update:modelValue": [value: string] }>();
@@ -53,19 +54,37 @@ onMounted(() => {
       }),
       autocompletion({
         override: [
-          completeFromList([
-            ...["def", "return"].map((label) => ({
-              label,
-              type: "keyword",
-              boost: 20,
-            })),
-            ...Object.entries(props.operators).map(([label, detail]) => ({
-              label,
-              detail,
-              type: "function",
-              boost: 10,
-            })),
-          ]),
+          (context) => {
+            const prefix = context.matchBefore(/\bnp\.\w*/);
+            if (prefix)
+              return {
+                from: prefix.from + 3,
+                options: Object.entries(props.numpy).map(([name, count]) => ({
+                  label: name.slice(3),
+                  type: "function",
+                  detail:
+                    name === "np.clip"
+                      ? "(x, min, max)"
+                      : count === 1
+                        ? "(x)"
+                        : "(x, y)",
+                })),
+              };
+            return completeFromList([
+              { label: "np", type: "namespace" },
+              ...["def", "return"].map((label) => ({
+                label,
+                type: "keyword",
+                boost: 20,
+              })),
+              ...Object.entries(props.operators).map(([label, detail]) => ({
+                label,
+                detail,
+                type: "function",
+                boost: 10,
+              })),
+            ])(context);
+          },
         ],
       }),
       ...(props.readonly ? [] : [lint, lintGutter()]),

@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .builtin import REGISTRY
+from .builtin import NUMPY, REGISTRY
 from .formula import CROSS, LAG, PAIR, WINDOW
 
 VALID, OUTSIDE, SUSPENDED, MISSING, UNVERIFIED, SHORT, INVALID = range(7)
@@ -39,7 +39,14 @@ def evaluate(tree, inputs, mask, memo=None):
             return np.where(mask, np.nan, n.value), mask
         x, reason = compute(n.args[0])
         why = reason.copy()
-        if len(n.args) == 2 and op not in PAIR:
+        if op in NUMPY:
+            arrays = [x]
+            for child in n.args[1:]:
+                values, other = compute(child)
+                arrays.append(values)
+                why = np.where(why, why, other)
+            result = NUMPY[op][0](*arrays)
+        elif len(n.args) == 2 and op not in PAIR:
             y, other = compute(n.args[1])
             why = np.where(why, why, other)
             result = {"+": np.add, "-": np.subtract, "*": np.multiply, "/": np.divide}[

@@ -205,3 +205,36 @@ def test_registered_python_operators(tmp_path, monkeypatch):
                 ).status_code
                 == 422
             )
+
+
+def test_numpy_operator(tmp_path, monkeypatch):
+    import math
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    populate(tmp_path)
+    with TestClient(app) as c:
+        path = URL + "/catalog/operators"
+
+        def save(expr):
+            return c.post(
+                path,
+                json={
+                    "label": "有符号对数",
+                    "source": "def signed_log(x): return " + expr,
+                },
+            )
+
+        for expr in (
+            "np.mean(x)",
+            "np.log(x,x)",
+            "np.abs(x,out=x)",
+            "np.linalg.norm(x)",
+            "np.load(x)",
+        ):
+            assert save(expr).status_code == 422
+        assert save("np.sign(x)*np.log1p(np.abs(x))").status_code == 200
+        result = c.post(
+            URL + "/preview",
+            json={"symbol": "600000.SH", "formula": "signed_log(np.clip(-close,-5,5))"},
+        ).json()
+        assert math.isclose(result["items"][-1]["value"], -math.log1p(5))

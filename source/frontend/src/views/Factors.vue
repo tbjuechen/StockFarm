@@ -185,13 +185,16 @@ const allOps = computed(
       ]),
     ]) as Record<string, string>,
 );
+const numpy = ref<Record<string, number>>({});
 async function loadOps() {
   const data = await factors<{
     custom?: Record<string, Rule>;
     system: typeof builtins.value;
+    numpy: Record<string, number>;
   }>("/catalog");
   custom.value = data.custom ?? {};
   builtins.value = data.system;
+  numpy.value = data.numpy ?? {};
 }
 function selectOp(id: string) {
   selectedOp.value = id;
@@ -610,11 +613,12 @@ onUnmounted(() => {
         v-model="code"
         :readonly="readonlyOp"
         :operators="ops"
+        :numpy="numpy"
       />
       <p v-if="!readonlyOp" class="muted">
         支持一至两个序列参数，可在末尾添加窗口
-        n。可用局部变量、四则运算和系统算子，最后一行用 return
-        返回结果。已注册版本保留展开结果。
+        n。可用局部变量、四则运算和系统算子。输入 np. 查看可用的 NumPy
+        函数，最后一行用 return 返回结果。已注册版本保留展开结果。
       </p>
       <button v-else @click="copyOp">复制为自定义算子</button>
       <p role="status">{{ message }}</p>
