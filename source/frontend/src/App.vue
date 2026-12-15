@@ -5,6 +5,11 @@ import Processes from "./views/Processes.vue";
 import Instruments from "./views/Instruments.vue";
 import TradingCalendar from "./views/TradingCalendar.vue";
 
+const factorsPage = {
+  path: "#/factors",
+  label: "因子研究",
+  view: defineAsyncComponent(() => import("./views/Factors.vue")),
+};
 const watchPage = {
   path: "#/watchlists",
   label: "自选股",
@@ -74,13 +79,15 @@ function readPath() {
 }
 const hash = ref(readPath());
 const current = computed(() =>
-  hash.value === "#/watchlists"
-    ? watchPage
-    : hash.value.split("/")[1] === "reports"
-      ? reportsPage
-      : hash.value.split("/")[1] === "stock"
-        ? stockPage
-        : (pages.find((p) => p.path === hash.value) ?? pages[0]),
+  hash.value === "#/factors"
+    ? factorsPage
+    : hash.value === "#/watchlists"
+      ? watchPage
+      : hash.value.split("/")[1] === "reports"
+        ? reportsPage
+        : hash.value.split("/")[1] === "stock"
+          ? stockPage
+          : (pages.find((p) => p.path === hash.value) ?? pages[0]),
 );
 function navigate() {
   hash.value = readPath();
@@ -88,6 +95,7 @@ function navigate() {
     current.value !== pages[0] &&
     current.value !== stockPage &&
     current.value !== watchPage &&
+    current.value !== factorsPage &&
     current.value !== reportsPage
   )
     groupOpen.value = true;
@@ -147,6 +155,17 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
               d="M5 5v4m0 7v4M3 9h4v7H3zM12 2v3m0 9v4M10 5h4v9h-4zM19 7v4m0 7v4m-2-11h4v7h-4z"
             /></svg
           ><span>个股看板</span>
+        </a>
+        <a
+          href="#/factors"
+          :aria-current="current === factorsPage ? 'page' : undefined"
+          title="因子研究"
+          aria-label="因子研究"
+        >
+          <svg width="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 4h13M5 20h13M17 4l-9 8 9 8" />
+          </svg>
+          <span>因子研究</span>
         </a>
         <a
           href="#/reports"

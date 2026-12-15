@@ -13,6 +13,7 @@ npm run dev
 
 | 路由 | 入口 | 行为 |
 | --- | --- | --- |
+| `#/factors` | [因子库](src/views/Factors.vue) | 校验、试算和注册公式，查看版本、任务和已发布的全市场截面或单股序列 |
 | `#/processes` | [进程管理](src/views/Processes.vue) | 每秒刷新任务和性能摘要，支持筛选、展开明细、日志与取消。通过[离线导入](src/components/OfflineImport.vue)上传 SFK 文件初始化空库或确认全量覆盖 |
 | `#/daily` | [回补弹窗](src/components/DailyBackfill.vue) | 打开进程管理中的日 K 回补表单，预览区间后手动提交 |
 | `#/stock/600006.SH` | [个股看板](src/views/Stock.vue) | 搜索、读取行情、发起单股同步。省略代码时默认显示上证指数（`000001.SH`） |

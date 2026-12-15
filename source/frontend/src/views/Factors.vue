@@ -1,0 +1,1010 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import {
+  factors,
+  type Version,
+  type Readiness,
+  type Validation,
+  type FactorResult,
+} from "../api/factors";
+
+const status = ref<Readiness>();
+const versions = ref<Version[]>([]);
+const selected = ref("");
+const current = computed(() =>
+  versions.value.find((v) => v.id === selected.value),
+);
+const search = ref("");
+const archived = ref(false);
+const latest = computed(() =>
+  versions.value.filter(
+    (v, i, all) => all.findIndex((o) => o.key === v.key) === i,
+  ),
+);
+const list = computed(() =>
+  latest.value.filter(
+    (v) =>
+      !!v.archived === archived.value &&
+      (v.key + v.name).toLowerCase().includes(search.value.toLowerCase()),
+  ),
+);
+const targets = computed(() =>
+  latest.value.filter(
+    (v) =>
+      current.value &&
+      v.bindings[current.value.key] &&
+      v.bindings[current.value.key] !== current.value.default_version_id,
+  ),
+);
+const name = ref("20 日动量"),
+  key = ref("momentum_20"),
+  formula = ref("RET(adj_close, 20)"),
+  auto = ref(true);
+const editing = ref(true),
+  busy = ref(false),
+  error = ref(""),
+  notice = ref("");
+const report = ref<Validation>(),
+  syntax = ref("");
+const mode = ref<"market" | "series">("market"),
+  ticker = ref("600000.SH"),
+  day = ref(""),
+  start = ref(""),
+  end = ref("");
+const result = ref<FactorResult>(),
+  offset = ref(0),
+  textarea = ref<HTMLTextAreaElement>();
+const pageSize = 50;
+const active = (v: Version) =>
+  ["running", "queued", "blocked", "committing"].includes(v.state);
+const labels: Record<string, string> = {
+  running: "计算中",
+  queued: "排队中",
+  committing: "发布中",
+  blocked: "等待上游",
+  failed: "失败",
+  cancelled: "已取消",
+  succeeded: "已发布",
+};
+const fields: Record<string, string> = {
+  open: "开盘价（元）",
+  close: "收盘价（元）",
+  high: "最高价（元）",
+  low: "最低价（元）",
+  volume: "成交量（股）",
+  amount: "成交额（元）",
+  adj_close: "后复权收盘价",
+  adj_open: "后复权开盘价",
+  adj_high: "后复权最高价",
+  adj_low: "后复权最低价",
+};
+const ops: Record<string, string> = {
+  REF: "前 N 日的值",
+  RET: "N 日收益率",
+  MA: "移动均值",
+  STD: "总体标准差",
+  SUM: "区间合计",
+  MAX: "区间最大",
+  MIN: "区间最小",
+  RANK: "截面百分位",
+  ZSCORE: "截面标准化",
+  ABS: "绝对值",
+  LOG: "自然对数",
+};
+const directory = ref<"字段" | "算子" | "因子">("字段");
+const entries = computed(() =>
+  directory.value === "字段"
+    ? fields
+    : directory.value === "算子"
+      ? ops
+      : Object.fromEntries(
+          latest.value
+            .filter(
+              (v) => v.default_version_id && !v.archived && v.key !== key.value,
+            )
+            .map((v) => [v.key, v.name]),
+        ),
+);
+const formatDate = (date: number | null | undefined) =>
+  date ? String(date).replace(/^(....)(..)(..)$/, "$1-$2-$3") : "—";
+const toNumber = (d: string) => (d ? Number(d.replaceAll("-", "")) : undefined);
+const coverage = computed(() => result.value?.coverage.at(-1));
+const chart = computed(() => {
+  const rows = result.value?.items ?? [];
+  const nums = rows.flatMap((r) => (r.value === null ? [] : [r.value]));
+  const low = Math.min(...nums),
+    high = Math.max(...nums);
+  return rows
+    .map((r, i) =>
+      r.value === null
+        ? ""
+        : (i && rows[i - 1].value !== null ? "L" : "M") +
+          (i * 800) / Math.max(1, rows.length - 1) +
+          "," +
+          (high === low ? 60 : 110 - ((r.value - low) * 100) / (high - low)),
+    )
+    .join(" ");
+});
+let resultGeneration = 0;
+const oldTitle = document.title;
+let timer: number,
+  debounce: number,
+  generation = 0;
+async function refresh() {
+  const [s, rows] = await Promise.all([
+    factors<Readiness>("/readiness"),
+    factors<{ items: Version[] }>(),
+  ]);
+  status.value = s;
+  versions.value = rows.items;
+  if (!day.value) day.value = formatDate(s.latest_available).replace("—", "");
+}
+async function run(action: () => Promise<void>) {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    await action();
+  } catch (e) {
+    error.value = (e as Error).message;
+  } finally {
+    busy.value = false;
+  }
+}
+async function validate() {
+  const g = ++generation;
+  try {
+    const data = await factors<Validation>("/validate", "POST", {
+      key: key.value || null,
+      formula: formula.value,
+    });
+    if (g === generation) {
+      report.value = data;
+      syntax.value = "";
+    }
+    return data;
+  } catch (e) {
+    if (g === generation) {
+      report.value = undefined;
+      syntax.value = (e as Error).message;
+    }
+    return null;
+  }
+}
+watch([key, formula], () => {
+  generation++;
+  resultGeneration++;
+  report.value = undefined;
+  syntax.value = "";
+  result.value = undefined;
+  clearTimeout(debounce);
+  if (editing.value && formula.value)
+    debounce = window.setTimeout(validate, 320);
+});
+watch([mode, ticker, day, start, end], () => {
+  resultGeneration++;
+  result.value = undefined;
+  offset.value = 0;
+});
+function insert(token: string) {
+  const node = textarea.value!;
+  const a = node.selectionStart,
+    b = node.selectionEnd;
+  let text = token;
+  if (token in ops) {
+    const param = formula.value.slice(a, b) || "close";
+    text =
+      token +
+      "(" +
+      param +
+      (["ABS", "LOG", "RANK", "ZSCORE"].includes(token) ? "" : ", 20") +
+      ")";
+  }
+  formula.value = formula.value.slice(0, a) + text + formula.value.slice(b);
+  node.focus();
+  requestAnimationFrame(() =>
+    node.setSelectionRange(a + text.length, a + text.length),
+  );
+}
+function edit(v?: Version) {
+  selected.value = v?.id ?? "";
+  editing.value = true;
+  name.value = v?.name ?? "";
+  key.value = v?.key ?? "";
+  formula.value = v?.formula ?? "";
+  auto.value = v ? !!v.auto_update : true;
+  result.value = undefined;
+  notice.value = "";
+  error.value = "";
+  report.value = undefined;
+  syntax.value = "";
+  if (v) void validate();
+}
+function parameters() {
+  if (mode.value === "market") return { day: toNumber(day.value) };
+  const symbol = ticker.value
+    .toUpperCase()
+    .trim()
+    .replace(/^(\d{6})$/, (_, s) => s + (s.startsWith("6") ? ".SH" : ".SZ"));
+  if (!symbol) throw new Error("请输入证券代码");
+  return { symbol, start: toNumber(start.value), end: toNumber(end.value) };
+}
+async function query(next = 0, paging = false) {
+  const request = ++resultGeneration;
+  const v = current.value!;
+  const params = new URLSearchParams({
+    version_id: v.id,
+    limit: String(pageSize),
+    offset: String(next),
+  });
+  for (const [k, t] of Object.entries(parameters()))
+    if (t) params.set(k, String(t));
+  if (paging && result.value?.release_id)
+    params.set("release_id", result.value.release_id);
+  const response = await factors<FactorResult>(
+    "/" + v.key + "/values?" + params,
+  );
+  if (
+    request !== resultGeneration ||
+    current.value?.id !== v.id ||
+    editing.value
+  )
+    return;
+  result.value = response;
+  offset.value = next;
+}
+async function show(v: Version) {
+  editing.value = false;
+  selected.value = v.id;
+  result.value = undefined;
+  offset.value = 0;
+  error.value = "";
+  if (v.current_release) await query();
+}
+async function tryFormula() {
+  if (!(await validate())) return;
+  const request = ++resultGeneration;
+  result.value = undefined;
+  const response = await factors<FactorResult>("/preview", "POST", {
+    key: key.value || null,
+    formula: formula.value,
+    ...parameters(),
+  });
+  if (request === resultGeneration) result.value = response;
+}
+let submitted = "",
+  token = "";
+async function save() {
+  const info = await validate();
+  if (!info) return;
+  const v = current.value;
+  const payload = {
+    name: name.value.trim(),
+    key: key.value,
+    formula: formula.value,
+    bindings: info.bindings,
+    auto_update: auto.value,
+    base: v?.id,
+  };
+  const serialized = JSON.stringify(payload);
+  if (serialized !== submitted) {
+    submitted = serialized;
+    token = crypto.randomUUID();
+  }
+  const job = await factors<{ version_id: string }>(
+    v ? "/" + v.key + "/versions" : "",
+    "POST",
+    payload,
+    token,
+  );
+  await refresh();
+  await show(versions.value.find((x) => x.id === job.version_id)!);
+  notice.value = "已登记计算任务，可在进程管理中查看进度。";
+}
+async function command(path: string, method: string, body?: unknown) {
+  await factors(path, method, body);
+  await refresh();
+  if (!current.value) edit();
+}
+async function remove(v: Version) {
+  const all = v.id === v.default_version_id || !v.default_version_id;
+  if (
+    confirm(
+      all
+        ? "删除 " + v.name + " 和全部版本的计算结果？"
+        : "删除此版本及其计算结果？",
+    )
+  )
+    await command("/" + v.key + (all ? "" : "/versions/" + v.id), "DELETE");
+}
+onMounted(async () => {
+  document.title = "因子研究 · StockFarm";
+  await run(async () => {
+    await refresh();
+    if (list.value.length) await show(list.value[0]);
+    else await validate();
+  });
+  timer = window.setInterval(async () => {
+    if (document.hidden || busy.value) return;
+    const before = current.value?.current_release;
+    try {
+      await refresh();
+      if (
+        !editing.value &&
+        current.value?.current_release &&
+        before !== current.value.current_release
+      )
+        await query();
+    } catch (e) {
+      error.value = (e as Error).message;
+    }
+  }, 3000);
+});
+onUnmounted(() => {
+  document.title = oldTitle;
+  clearInterval(timer);
+  clearTimeout(debounce);
+});
+</script>
+<template>
+  <main class="wrap research">
+    <header class="heading">
+      <div>
+        <h1>因子研究</h1>
+        沪深 A 股 · 日频 · 本地计算
+      </div>
+      <div class="row">
+        <span
+          v-if="status"
+          class="badge"
+          :class="{ succeeded: status.ready }"
+          >{{
+            status.ready
+              ? "行情就绪至 " + formatDate(status.latest_available)
+              : "行情待补齐"
+          }}</span><button class="primary" :disabled="busy" @click="edit()">
+          ＋ 新建因子
+        </button>
+      </div>
+    </header>
+    <div v-if="status && !status.ready" class="warning">
+      {{ status.message }}。{{
+        status.gaps.length
+          ? "缺少 " +
+            status.gaps.length +
+            " 天，首个缺口 " +
+            formatDate(status.gaps[0])
+          : "仍可编辑和校验公式。"
+      }}
+      <a href="#/daily">前往日 K 回补 →</a>
+    </div>
+    <div class="workspace">
+      <section class="library">
+        <div class="row between">
+          <h2>
+            因子库 <small>{{ list.length }}</small>
+          </h2>
+          <button @click="archived = !archived">
+            {{ archived ? "返回全部" : "已归档" }}
+          </button>
+        </div>
+        <input
+          v-model="search"
+          placeholder="搜索名称或标识"
+          aria-label="搜索因子"
+        />
+        <p v-if="!list.length" class="muted">
+          {{
+            search
+              ? "没有匹配的因子"
+              : archived
+                ? "没有归档因子"
+                : "注册后，因子会出现在这里。"
+          }}
+        </p>
+        <button
+          class="entry"
+          v-for="v in list"
+          :key="v.id"
+          :disabled="busy"
+          :class="{ selected: v.key === current?.key }"
+          @click="run(() => show(v))"
+        >
+          <div class="row between">
+            {{ v.name
+            }}<span class="badge" :class="v.state">{{
+              v.stale && v.current_release && !active(v)
+                ? "待更新"
+                : labels[v.state]
+            }}</span>
+          </div>
+          <code>{{ v.key }}</code>
+          <div v-if="v.coverage" class="muted">
+            {{ formatDate(v.last_date) }} · 有效 {{ v.coverage.valid }} /
+            {{ v.coverage.expected }}
+          </div>
+        </button>
+      </section>
+      <div class="work">
+        <section class="panel">
+          <template v-if="editing">
+            <div class="row between">
+              <h2>{{ current ? "发布新版本" : "公式编辑器" }}</h2>
+              <button v-if="current" @click="run(() => show(current!))">
+                返回详情
+              </button>
+              <label v-else class="row"
+                ><input
+                  type="checkbox"
+                  v-model="auto"
+                />行情更新后自动计算</label
+              >
+            </div>
+            <div class="pair">
+              <label
+                >因子名称<input
+                  v-model="name"
+                  :disabled="!!current"
+                  placeholder="例如 20 日动量"
+                  maxlength="80"
+              /></label>
+              <label
+                >唯一标识<input
+                  v-model.trim="key"
+                  :disabled="!!current"
+                  placeholder="momentum_20"
+                  maxlength="64"
+              /></label>
+            </div>
+            <label
+              >计算公式<textarea
+                ref="textarea"
+                v-model="formula"
+                rows="3"
+                spellcheck="false"
+                placeholder="输入公式，或从下方目录插入字段与算子"
+              ></textarea>
+            </label>
+            <div class="muted feedback" :class="{ off: syntax }">
+              {{
+                syntax ||
+                (report
+                  ? "校验通过 · 回看 " +
+                    report.history +
+                    " 个交易日 · " +
+                    (report.cross ? "全市场截面" : "个股时序") +
+                    " · " +
+                    Object.keys(report.bindings).length +
+                    " 个上游"
+                  : "输入后自动校验")
+              }}
+            </div>
+            <div class="row tabs">
+              <button
+                v-for="tab in ['字段', '算子', '因子'] as const"
+                :key="tab"
+                :class="{ chosen: directory === tab }"
+                @click="directory = tab"
+              >
+                {{ tab }}</button><small>点击插入</small>
+            </div>
+            <div class="row chips">
+              <button
+                v-for="(label, id) in entries"
+                :key="id"
+                :title="label"
+                @click="insert(String(id))"
+              >
+                <code>{{ id }}</code> {{ label }}</button
+              ><span v-if="!Object.keys(entries).length" class="muted"
+                >暂无已发布的其他因子</span
+              >
+            </div>
+          </template>
+          <template v-else-if="current">
+            <div class="row between">
+              <h2>
+                {{ current.name }}
+                <span class="badge" :class="current.state">{{
+                  labels[current.state]
+                }}</span>
+              </h2>
+              <select
+                aria-label="版本"
+                :value="current.id"
+                @change="
+                  run(() =>
+                    show(
+                      versions.find(
+                        (v) =>
+                          v.id === ($event.target as HTMLSelectElement).value,
+                      )!,
+                    ),
+                  )
+                "
+              >
+                <option
+                  v-for="v in versions.filter((x) => x.key === current?.key)"
+                  :key="v.id"
+                  :value="v.id"
+                >
+                  v{{ v.revision }}
+                  {{ v.id === v.default_version_id ? "· 默认" : "" }}
+                </option>
+              </select>
+            </div>
+            <p class="muted">
+              {{ current.key }} ·
+              {{ current.auto_update ? "自动更新" : "手动更新" }} ·
+              {{
+                current.last_date
+                  ? "已发布至 " + formatDate(current.last_date)
+                  : "尚无发布"
+              }}
+            </p>
+            <pre>{{ current.formula }}</pre>
+            <div class="row" v-if="Object.keys(current.bindings).length">
+              引用
+              <button
+                v-for="(id, k) in current.bindings"
+                :key="id"
+                @click="run(() => show(versions.find((v) => v.id === id)!))"
+              >
+                {{ k }} · v{{ versions.find((v) => v.id === id)?.revision }}
+              </button>
+            </div>
+            <div class="row controls">
+              <button
+                v-if="active(current)"
+                class="stop"
+                @click="
+                  run(() =>
+                    command('/jobs/' + current!.job_id + '/cancel', 'POST'),
+                  )
+                "
+              >
+                取消任务
+              </button>
+              <template v-else>
+                <button
+                  v-if="
+                    latest.find((v) => v.key === current?.key)?.id ===
+                    current.id
+                  "
+                  @click="edit(current)"
+                >
+                  编辑新版
+                </button>
+                <button
+                  @click="
+                    run(() =>
+                      command('/' + current!.key + '/jobs', 'POST', {
+                        version_id: current!.id,
+                        mode: 'incremental',
+                      }),
+                    )
+                  "
+                >
+                  增量更新
+                </button>
+                <button
+                  @click="
+                    run(() =>
+                      command('/' + current!.key + '/jobs', 'POST', {
+                        version_id: current!.id,
+                        mode: 'full',
+                      }),
+                    )
+                  "
+                >
+                  全量重算
+                </button>
+                <button
+                  @click="
+                    run(() =>
+                      command('/' + current!.key, 'PATCH', {
+                        auto_update: !current!.auto_update,
+                      }),
+                    )
+                  "
+                >
+                  {{ current.auto_update ? "关闭" : "开启" }}自动更新
+                </button>
+                <button
+                  @click="
+                    run(() =>
+                      command('/' + current!.key, 'PATCH', {
+                        archived: !current!.archived,
+                      }),
+                    )
+                  "
+                >
+                  {{ current.archived ? "恢复" : "归档" }}
+                </button>
+                <button class="stop" @click="run(() => remove(current!))">
+                  删除
+                </button>
+              </template>
+              <a href="#/processes">进程管理 ↗</a>
+            </div>
+            <div v-if="targets.length" class="warning">
+              仍引用旧版的下游 {{ targets.map((v) => v.name).join("、") }}
+              <button
+                @click="
+                  run(() =>
+                    command(
+                      '/' + current!.key + '/upgrade-dependents',
+                      'POST',
+                      targets.map((v) => v.key),
+                    ),
+                  )
+                "
+              >
+                批量升级
+              </button>
+            </div>
+            <p role="alert" v-if="current.error">{{ current.error }}</p>
+          </template>
+          <hr />
+          <div class="row tabs">
+            <button
+              :class="{ chosen: mode === 'market' }"
+              @click="mode = 'market'"
+            >
+              市场截面</button
+            ><button
+              :class="{ chosen: mode === 'series' }"
+              @click="mode = 'series'"
+            >
+              个股序列
+            </button>
+          </div>
+          <div class="row dates">
+            <input
+              v-if="mode === 'market'"
+              type="date"
+              aria-label="交易日期"
+              v-model="day"
+            />
+            <template v-else>
+              <input
+                v-model="ticker"
+                aria-label="股票代码"
+                placeholder="600000.SH"
+              />
+              <input
+                type="date"
+                aria-label="起始日期"
+                v-model="start"
+              />至<input type="date" aria-label="结束日期" v-model="end" />
+            </template>
+            <template v-if="editing"
+              ><button
+                class="outline"
+                :disabled="busy || !status?.ready || !formula"
+                @click="run(tryFormula)"
+              >
+                试算
+              </button>
+              <button
+                class="primary"
+                :disabled="
+                  busy ||
+                  !status?.ready ||
+                  !formula ||
+                  !key ||
+                  !name ||
+                  !!syntax
+                "
+                @click="run(save)"
+              >
+                注册并计算
+              </button></template
+            >
+            <button
+              v-else
+              class="primary"
+              :disabled="busy || !current?.current_release"
+              @click="run(() => query())"
+            >
+              查询结果
+            </button>
+          </div>
+          <p v-if="editing && mode === 'series'" class="muted">
+            不填日期时试算最近 60 个交易日。
+          </p>
+          <p v-if="busy" class="muted">处理中…</p>
+          <p v-if="error" role="alert">{{ error }}</p>
+          <p v-else-if="notice" class="muted">{{ notice }}</p>
+        </section>
+        <section v-if="result">
+          <div class="row between summary">
+            <h2>{{ editing ? "试算结果" : "计算结果" }}</h2>
+            <span class="muted" v-if="coverage"
+              >{{ formatDate(coverage.day) }} · 有效 {{ coverage.valid }} /
+              {{ coverage.expected }}</span
+            >
+          </div>
+          <div v-if="!result.items.length" class="empty">所选区间没有记录</div>
+          <template v-else>
+            <svg
+              v-if="mode === 'series' && chart.trim()"
+              viewBox="0 0 800 120"
+              aria-label="本页因子曲线"
+            >
+              <path :d="chart" fill="none" stroke="#08775f" stroke-width="2" />
+            </svg>
+            <div class="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>交易日</th>
+                    <th>证券代码</th>
+                    <th>因子值</th>
+                    <th>缺失原因</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="r in result.items.slice(0, editing ? 500 : pageSize)"
+                    :key="r.security_id + r.day"
+                  >
+                    <td>{{ formatDate(r.day) }}</td>
+                    <td>
+                      <a :href="'#/stock/' + r.symbol">{{ r.symbol }}</a>
+                    </td>
+                    <td>
+                      {{
+                        r.value === null ? "—" : Number(r.value.toPrecision(8))
+                      }}
+                    </td>
+                    <td>{{ r.reason || "—" }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-if="!editing && result.total" class="row summary">
+              第 {{ offset + 1 }} – {{ offset + result.items.length }} 条，共
+              {{ result.total }} 条
+              <button
+                :disabled="busy || !offset"
+                @click="run(() => query(Math.max(0, offset - pageSize), true))"
+              >
+                上一页
+              </button>
+              <button
+                :disabled="busy || offset + pageSize >= result.total"
+                @click="run(() => query(offset + pageSize, true))"
+              >
+                下一页
+              </button>
+            </div>
+            <p
+              class="muted summary"
+              v-if="editing && result.items.length > 500"
+            >
+              试算仅展示前 500 行，注册后可分页查询。
+            </p>
+          </template>
+        </section>
+      </div>
+    </div>
+  </main>
+</template>
+<style scoped>
+.research {
+  min-width: 0;
+}
+.workspace {
+  display: grid;
+  grid-template-columns: 255px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.between {
+  justify-content: space-between;
+}
+h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.library,
+.panel,
+.summary {
+  padding: 20px;
+}
+.work {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.entry {
+  display: block;
+  text-align: left;
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid #e8edef;
+  border-radius: 9px;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+.entry.selected {
+  border-color: #87c8b8;
+}
+.entry code {
+  font-size: 12px;
+  color: #607881;
+}
+label {
+  display: block;
+  font-size: 13px;
+  color: #576976;
+}
+input:not([type="checkbox"]),
+textarea,
+select,
+pre {
+  font: inherit;
+  border: 1px solid #d8e3e4;
+  background: white;
+  color: #183732;
+  border-radius: 8px;
+  min-width: 0;
+  padding: 9px 12px;
+}
+input:focus,
+textarea:focus {
+  outline: 2px solid #9fd6c6;
+}
+input[type="checkbox"] {
+  accent-color: #08775f;
+}
+.library input,
+.pair input,
+textarea {
+  width: 100%;
+  margin-top: 6px;
+}
+.library input {
+  margin: 14px 0 4px;
+}
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 16px 0;
+}
+textarea,
+pre {
+  background: #f6faf9;
+  font:
+    15px/1.7 ui-monospace,
+    monospace;
+  resize: vertical;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.feedback {
+  min-height: 22px;
+  margin-bottom: 12px;
+}
+.feedback.off {
+  color: #bd423b;
+}
+.tabs button {
+  color: #637583;
+  padding: 5px 0;
+  margin-right: 10px;
+  border-bottom: 2px solid transparent;
+}
+.tabs .chosen {
+  color: #08775f;
+  border-color: currentColor;
+}
+.chips {
+  margin-top: 12px;
+  gap: 7px;
+  max-height: 160px;
+  overflow: auto;
+}
+.chips button {
+  background: #f2f6f6;
+  color: #60757b;
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 6px;
+}
+.chips code {
+  color: #08694f;
+  font-size: 13px;
+  margin-right: 3px;
+}
+hr {
+  border: 0;
+  border-top: 1px solid #eaf0ef;
+  margin: 20px 0 14px;
+}
+.dates {
+  margin-top: 14px;
+}
+.dates input {
+  max-width: 150px;
+}
+.outline {
+  border: 1px solid #aecfc6;
+  border-radius: 8px;
+  padding: 9px 18px;
+}
+.warning {
+  margin: 0 0 16px;
+  background: #fff5dc;
+  color: #805813;
+  padding: 12px 16px;
+  border-radius: 9px;
+}
+a {
+  color: #08775f;
+  text-decoration: none;
+}
+.controls {
+  margin: 18px 0;
+}
+table {
+  min-width: 480px;
+}
+td,
+th {
+  padding: 10px 18px;
+}
+td:nth-child(3),
+th:nth-child(3) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.scroll {
+  max-height: 460px;
+}
+.scroll th {
+  position: sticky;
+  top: 0;
+}
+svg {
+  width: 94%;
+  margin: 0 3% 10px;
+  background: repeating-linear-gradient(#eaf1ef 0 1px, transparent 1px 25%);
+}
+@media (max-width: 1000px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .library {
+    max-height: 250px;
+    overflow: auto;
+  }
+}
+@media (max-width: 600px) {
+  .pair {
+    grid-template-columns: 1fr;
+  }
+  .library,
+  .panel,
+  .summary {
+    padding: 14px;
+  }
+  .dates input {
+    max-width: 100%;
+  }
+  .heading {
+    gap: 10px;
+  }
+}
+</style>
