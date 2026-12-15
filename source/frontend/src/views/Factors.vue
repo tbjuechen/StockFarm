@@ -141,38 +141,38 @@ function applyTemplate(event: Event) {
   name.value = rule[1];
   formula.value = rule[2];
 }
-const ops: Record<string, string> = {
-  REF: "前 N 日的值",
-  RET: "N 日收益率",
-  MA: "移动均值",
-  DELTA: "与 N 日前的差值",
-  TS_RANK: "当日在窗口内的百分位排名",
-  DECAY_LINEAR: "线性加权均值，近期权重更高",
-  MEDIAN: "滚动中位数",
-  CORR: "滚动相关系数",
-  COV: "滚动总体协方差",
-  STD: "总体标准差",
-  SUM: "区间合计",
-  MAX: "区间最大",
-  MIN: "区间最小",
-  RANK: "截面百分位",
-  ZSCORE: "截面标准化",
-  ABS: "绝对值",
-  LOG: "自然对数",
-};
 type Rule = { source: string; params: string[]; label: string };
 const custom = ref<Record<string, Rule>>({});
-const signatures = ref<Record<string, string[]>>({});
+const builtins = ref<Record<string, Rule & { kind: string }>>({});
+const ops = computed(() =>
+  Object.fromEntries(
+    Object.entries(builtins.value).map(([id, r]) => [
+      id.toUpperCase(),
+      r.label,
+    ]),
+  ),
+);
+const selectedSystem = computed(
+  () => builtins.value[selectedOp.value.toLowerCase()],
+);
+const categories: Record<string, string> = {
+  point: "数学",
+  cross: "截面",
+  ref: "历史引用",
+  lag: "历史差分",
+  pair: "双序列统计",
+  rolling: "滚动窗口",
+};
 const manager = ref<HTMLDialogElement>();
 const selectedOp = ref(""),
   code = ref(""),
   description = ref(""),
   message = ref("");
-const readonlyOp = computed(() => Object.hasOwn(ops, selectedOp.value));
+const readonlyOp = computed(() => Object.hasOwn(ops.value, selectedOp.value));
 const allOps = computed(
   () =>
     Object.fromEntries([
-      ...Object.entries(ops),
+      ...Object.entries(ops.value),
       ...Object.entries(custom.value).map(([k, v]) => [
         k.toUpperCase(),
         v.label,
@@ -182,10 +182,10 @@ const allOps = computed(
 async function loadOps() {
   const data = await factors<{
     custom?: Record<string, Rule>;
-    signatures?: Record<string, string[]>;
+    system: typeof builtins.value;
   }>("/catalog");
   custom.value = data.custom ?? {};
-  signatures.value = data.signatures ?? {};
+  builtins.value = data.system;
 }
 function selectOp(id: string) {
   selectedOp.value = id;
@@ -193,10 +193,26 @@ function selectOp(id: string) {
   description.value = allOps.value[id] ?? "均线偏离度";
   code.value =
     rule?.source ??
-    (id
-      ? id + "(" + (signatures.value[id.toLowerCase()] ?? []).join(", ") + ")"
-      : "def bias(x, n):\n    return x / MA(x, n) - 1");
+    selectedSystem.value?.source ??
+    "def bias(x, n):\n    average = MA(x, n)\n    return x / average - 1";
   message.value = "";
+}
+function copyOp() {
+  const id = selectedOp.value;
+  const args = selectedSystem.value.params.join(", ");
+  const label = description.value;
+  selectOp("");
+  description.value = label + "副本";
+  code.value =
+    "def my_" +
+    id.toLowerCase() +
+    "(" +
+    args +
+    "):\n    return " +
+    id +
+    "(" +
+    args +
+    ")";
 }
 async function openOps() {
   await loadOps();
@@ -344,12 +360,13 @@ function insert(token: string) {
   if (Object.hasOwn(allOps.value, token)) {
     const param = formula.value.slice(a, b) || "close";
     const id = token.toLowerCase();
-    const params = custom.value[id]?.params ?? signatures.value[id] ?? ["x"];
+    const params = custom.value[id]?.params ??
+      builtins.value[id]?.params ?? ["x"];
     text =
       token +
       "(" +
       params
-        .map((p) => (p === "x" ? param : p === "y" ? "volume" : "20"))
+        .map((p, i) => (p === "n" ? "20" : i === 0 ? param : "volume"))
         .join(", ") +
       ")";
   }
@@ -584,19 +601,30 @@ onUnmounted(() => {
       <label
         >说明<input v-model="description" :readonly="readonlyOp" maxlength="80"
       /></label>
+      <p v-if="selectedSystem" class="muted">
+        {{ categories[selectedSystem.kind] }} ·
+        <code>{{ selectedOp }}({{ selectedSystem.params.join(", ") }})</code
+        ><br v-if="['rolling', 'pair'].includes(selectedSystem.kind)" />{{
+          ["rolling", "pair"].includes(selectedSystem.kind)
+            ? "引擎先截取最近 n 个交易日，再将窗口传给函数。"
+            : ""
+        }}
+      </p>
       <label
-        >{{ readonlyOp ? "系统算子 · 只读签名" : "Python 函数"
+        >{{ readonlyOp ? "系统算子 · 只读源码" : "Python 函数"
         }}<textarea
           v-model="code"
           :readonly="readonlyOp"
-          rows="5"
+          :rows="Math.min(12, Math.max(6, code.split('\n').length))"
           spellcheck="false"
         />
       </label>
-      <p class="muted">
-        x 和 y 为序列，n 为窗口。支持 x、x,y、x,n 或 x,y,n。函数只写一条
-        return，可组合四则运算与系统算子。修改仅影响新公式，已注册版本保留展开结果。
+      <p v-if="!readonlyOp" class="muted">
+        支持一至两个序列参数，可在末尾添加窗口
+        n。可用局部变量、四则运算和系统算子，最后一行用 return
+        返回结果。已注册版本保留展开结果。
       </p>
+      <button v-else @click="copyOp">复制为自定义算子</button>
       <p role="status">{{ message }}</p>
       <button v-if="!readonlyOp" class="primary" @click="saveOp">
         保存算子
