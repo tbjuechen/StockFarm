@@ -103,6 +103,14 @@ class Market:
         self.bounds = {
             s.pk: (s.first, s.stop, self.slots[s.security]) for s in self.items
         }
+        limit = max(self.bounds) + 1
+        self.pk_slot = np.full(limit, -1, dtype=np.intp)
+        self.pk_first = np.zeros(limit, dtype=np.int64)
+        self.pk_stop = np.zeros(limit, dtype=np.int64)
+        for pk, (a, b, j) in self.bounds.items():
+            self.pk_first[pk] = a
+            self.pk_stop[pk] = b
+            self.pk_slot[pk] = j
         self.multiplier = np.ones(self.width)
         self.invalid = np.zeros(self.width, dtype=bool)
         self.previous = None
@@ -173,7 +181,7 @@ class Market:
         m[bad] = np.nan
         return m
 
-    def read(self, days):
+    def read_raw(self, days):
         shape = len(days), self.width
         mask = np.full(shape, OUTSIDE, dtype=np.uint8)
         verified = np.ones(shape, dtype=bool)
@@ -195,15 +203,40 @@ class Market:
         if set(self.fields).intersection(QLIB_FIELDS):
             table += " LEFT JOIN qlib_daily q USING(instrument_id, trade_date)"
         cols = "factors_checked" + "".join("," + column(name) for name in self.fields)
-        for pk, d, ok, *values in self.select(
+        fetched = self.select(
             table, cols, first, last, "AND is_final=1 AND adjust_flag=3"
-        ):
-            pos = index(pk, d)
-            if pos:
-                mask[pos] = VALID
-                verified[pos] = ok
-                if values:
-                    raw[pos] = values
+        ).fetchall()
+        if fetched:
+            arr = np.asarray(fetched, dtype=np.float64)
+            pks = arr[:, 0].astype(np.intp)
+            ds = arr[:, 1].astype(np.int64)
+            days_arr = np.asarray(days, dtype=np.int64)
+            idx = np.flatnonzero((pks >= 0) & (pks < len(self.pk_slot)))
+            if len(idx):
+                p = pks[idx]
+                d = ds[idx]
+                s_idx = self.pk_slot[p]
+                ri = np.searchsorted(days_arr, d)
+                keep = (
+                    (s_idx >= 0)
+                    & (d >= self.pk_first[p])
+                    & (d < self.pk_stop[p])
+                    & (ri < len(days_arr))
+                )
+                if keep.any():
+                    idx = idx[keep]
+                    ri = ri[keep]
+                    s_idx = s_idx[keep]
+                    d = d[keep]
+                    match = days_arr[ri] == d
+                    if match.any():
+                        idx = idx[match]
+                        ri = ri[match]
+                        s_idx = s_idx[match]
+                        mask[ri, s_idx] = VALID
+                        verified[ri, s_idx] = arr[idx, 2] != 0
+                        if self.fields:
+                            raw[ri, s_idx] = arr[idx, 3:]
         for table, col, where in (
             ("meta.instrument_status", "is_trading", "AND is_trading=0"),
             ("daily_suspensions", "factors_checked", ""),
@@ -219,18 +252,24 @@ class Market:
             i, j = np.argwhere(mask == MISSING)[0]
             code = next(k for k, v in self.slots.items() if v == j)
             raise ValueError(f"{days[i]} {code} 缺少正式日 K 或停牌记录")
-        if self.adj:
-            mult = self.multiply(days, verified)
-        inputs = {}
-        for name in self.names:
-            field = name.removeprefix("adj_")
-            data = raw[:, :, self.fields.index(field)] / (
+        mult = self.multiply(days, verified) if self.adj else None
+        scaled = {}
+        for i, field in enumerate(self.fields):
+            scaled[field] = raw[:, :, i] / (
                 10000
                 if field in (*PRICES, "prev_close")
                 else 100
                 if field == "amount"
                 else 1
             )
+        return scaled, mask, mult
+
+    def read(self, days):
+        scaled, mask, mult = self.read_raw(days)
+        inputs = {}
+        for name in self.names:
+            field = name.removeprefix("adj_")
+            data = scaled[field].copy()
             why = mask.copy()
             if field in PRICES and name.startswith("adj_"):
                 data *= mult

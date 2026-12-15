@@ -31,6 +31,8 @@ def cursor_matches(root, state) -> bool:
 
 def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None):
     with store(root) as market, registry.catalog(root) as db:
+        market.execute("PRAGMA cache_size=-131072")
+        market.execute("PRAGMA mmap_size=268435456")
         market.execute("BEGIN")
         days = checked_days(market)
         info = registry.describe(db, formula, key)
@@ -182,6 +184,8 @@ class BatchPanel:
 
 def compute(root, job_id, progress=lambda *_: None, batch=None):
     with store(root) as market, ExitStack() as connections:
+        market.execute("PRAGMA cache_size=-131072")
+        market.execute("PRAGMA mmap_size=268435456")
         market.execute("BEGIN")
         days = checked_days(market)
         state = cursor(market)
@@ -300,7 +304,7 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
                 stats = tiles.summary(dates, values, why, mask[-len(dates) :])
                 block = registry.uid()
                 tiles.save(out, block, stats, values, why)
-                tiles.read(out, block, stats)
+                tiles.verify(out, block, stats)
                 manifest[month] = (block, stats)
                 previous = month
                 count += 1
