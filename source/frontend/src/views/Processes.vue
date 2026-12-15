@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import FactorMeter from "../components/FactorMeter.vue";
+import { factorProgress } from "../api/processes";
 import UpdateSchedule from "../components/UpdateSchedule.vue";
 import FinancialBackfill from "../components/FinancialBackfill.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
@@ -143,7 +145,15 @@ async function refresh() {
       show(filter.value);
       return;
     }
-    runs.value = data;
+    runs.value = data.map((run) =>
+      run.trigger === "因子队列" && run.name.startsWith("因子 · field_")
+        ? {
+            ...run,
+            name: run.name.replace(/^因子/, "字段"),
+            trigger: "字段队列",
+          }
+        : run,
+    );
     clock.value = Date.now();
     online.value = true;
     const hash = location.hash;
@@ -474,8 +484,24 @@ onUnmounted(() => {
                 }}</span>
               </td>
               <td>
+                <FactorMeter
+                  v-if="
+                    r.options?.source === 'factor' &&
+                    (factorProgress(r) != null || r.state === 'running')
+                  "
+                  :percent="factorProgress(r)"
+                  :stage="
+                    r.state === 'running' ? '计算与校验' : states[r.state]
+                  "
+                  :summary="r.state === 'running' ? r.last : undefined"
+                />
+                <span
+                  v-else-if="r.options?.source === 'factor'"
+                  class="muted"
+                  >{{ states[r.state] }}</span
+                >
                 <FinancialMeter
-                  v-if="r.options?.source === 'f10'"
+                  v-else-if="r.options?.source === 'f10'"
                   :run="r"
                   :clock="clock"
                 />

@@ -8,6 +8,7 @@ from time import time_ns
 
 from stockfarm.services.backfill.qlib import rows
 
+from ..changes import changed
 from .archive import Equity
 
 
@@ -100,6 +101,12 @@ def import_group(
                 (pk, baseline, tag, days[low], days[stop - 1], stamp)
                 for pk, low, _, stop in windows.values()
             ),
+        )
+        changed(
+            db,
+            "qlib",
+            min(days[w[2]] for w in windows.values()),
+            max(days[w[3] - 1] for w in windows.values()),
         )
         authorize()
     return *totals, skipped

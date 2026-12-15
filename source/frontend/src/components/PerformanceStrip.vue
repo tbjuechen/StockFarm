@@ -1,5 +1,15 @@
 <script setup lang="ts">
 import { bytes, type PerformanceSample } from "../api/processes";
+const databases = {
+  intraday: "全市场分时",
+  snapshots: "看板分时",
+  daily: "日 K",
+  financial: "财务",
+  factors: "因子",
+  metadata: "元数据",
+  system: "系统",
+  user: "用户",
+};
 defineProps<{ sample?: PerformanceSample | null }>();
 function percent(n?: number | null) {
   return n == null ? "—" : n.toFixed(n > 0 && n < 1 ? 2 : 1) + "%";
@@ -60,6 +70,7 @@ function rate(n?: number | null) {
       </p>
     </div>
     <div
+      class="sqlite"
       title="后端和采集进程的 SQLite 查询次数与受影响行数，包含进程日志及回滚前的变更。按进度事件汇总，非磁盘读写字节。"
     >
       <h2>
@@ -67,6 +78,12 @@ function rate(n?: number | null) {
           <ellipse cx="12" cy="5" rx="8" ry="3" />
           <path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0" /></svg
         >SQLite <small>每秒</small>
+        <svg class="arrow" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4" /></svg>
+        <button
+          type="button"
+          popovertarget="database-sizes"
+          aria-label="查看 SQLite 数据库大小"
+        ></button>
       </h2>
       <p>
         读 <b>{{ rate(sample?.reads) }}</b> 次
@@ -75,6 +92,18 @@ function rate(n?: number | null) {
         写 <b>{{ rate(sample?.writes) }}</b> 行
       </p>
     </div>
+    <section id="database-sizes" class="databases" popover="auto">
+      <h2>数据库大小</h2>
+      <template v-for="(label, name) in databases" :key="name">
+        <p :title="name === 'factors' ? 'factors.db + factors/*.db' : name + '.db'">
+          {{ label }} <b>{{ bytes(sample?.database_bytes?.[name]) }}</b>
+        </p>
+        <p v-if="name === 'factors'" class="results">
+          其中二进制结果 <span>{{ bytes(sample?.factor_result_bytes) }}</span>
+        </p>
+      </template>
+      <small>各库大小含 WAL 和 SHM</small>
+    </section>
   </section>
 </template>
 <style scoped>
@@ -84,6 +113,61 @@ function rate(n?: number | null) {
   margin-bottom: 16px;
   padding: 14px 0;
   container-type: inline-size;
+}
+.sqlite {
+  position: relative;
+}
+.sqlite button {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.sqlite:hover h2,
+.perf:has(:popover-open) .sqlite h2 {
+  color: #078266;
+}
+.sqlite .arrow {
+  width: 13px;
+}
+.perf:has(:popover-open) .arrow {
+  transform: rotate(180deg);
+}
+.databases {
+  box-sizing: border-box;
+  width: min(280px, 92vw);
+  max-height: 85dvh;
+  overflow: auto;
+  padding: 16px 18px;
+  border: 1px solid #dce8e7;
+  border-radius: 12px;
+  background: white;
+  box-shadow: 0 8px 32px #15343c24;
+}
+.databases p {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 0;
+}
+.databases .results {
+  padding: 0 0 6px 12px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.databases b {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.databases small {
+  display: block;
+  margin-top: 5px;
+  padding-top: 10px;
+  border-top: 1px solid #e5edee;
 }
 .perf > div {
   display: flex;

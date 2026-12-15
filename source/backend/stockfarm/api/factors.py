@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from stockfarm.services.factors import operators
 from stockfarm.services.factors.diagnosis import diagnosis
 from stockfarm.services.factors.formula import (
     CROSS,
@@ -85,11 +86,24 @@ def check_ready(worker):
             raise ValueError(status["message"])
 
 
+class Operator(BaseModel):
+    source: str = Field(min_length=1, max_length=2048)
+    label: str = Field(min_length=1, max_length=80)
+    base: str | None = None
+
+
+@router.post("/catalog/operators")
+def save_operator(request: Request, body: Operator):
+    return operators.save(request.app.state.factors.root, **body.model_dump())
+
+
 @router.get("/catalog")
 def catalog(request: Request):
     with reg.catalog(request.app.state.factors.root) as db:
         return {
             "fields": FIELDS,
+            "custom": operators.read(request.app.state.factors.root),
+            "signatures": {k: operators.signature(k) for k in operators.SYSTEM},
             "operators": POINT + CROSS + WINDOW,
             "factors": reg.defaults(db),
         }
@@ -98,7 +112,13 @@ def catalog(request: Request):
 @router.post("/validate")
 def validate(request: Request, body: Formula):
     with reg.catalog(request.app.state.factors.root) as db:
-        return reg.describe(db, body.formula, body.key)
+        return reg.describe(
+            db,
+            operators.expand(
+                body.formula, operators.read(request.app.state.factors.root)
+            ),
+            body.key,
+        )
 
 
 @router.post("/preview")
@@ -106,6 +126,7 @@ async def preview(request: Request, body: Preview):
     worker = request.app.state.factors
     if worker.previewing:
         raise HTTPException(429, "试算繁忙")
+    body.formula = operators.expand(body.formula, operators.read(worker.root))
     validate(request, body)
     return await worker.preview(body.model_dump())
 
@@ -133,6 +154,7 @@ def index(request: Request):
 async def create(request, body, token):
     worker = request.app.state.factors
     await asyncio.to_thread(check_ready, worker)
+    body.formula = operators.expand(body.formula, operators.read(worker.root))
     with reg.catalog(worker.root, True) as db:
         info = reg.register(db, **body.model_dump(), request_key=token)
     worker.wake.set()

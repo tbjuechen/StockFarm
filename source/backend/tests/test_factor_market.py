@@ -74,3 +74,28 @@ def test_unchecked_suspension_before_window(tmp_path):
             source = Market(db, days, {"adj_close"}, "600000.SH")
             inputs, _ = source.read(window)
             assert inputs["adj_close"][1][-1, 0] == UNVERIFIED
+
+
+def test_daily_metrics(tmp_path):
+    from stockfarm.services.factors.calculate import MISSING
+    from stockfarm.services.factors.formula import FIELDS
+
+    populate(tmp_path)
+    with store(tmp_path) as db:
+        days, _ = calendar(db)
+        db.execute(
+            "UPDATE bars_1d SET prev_close=90000, pct_chg=2, pb_mrq=3, pe_ttm=NULL"
+        )
+        db.execute("""INSERT INTO qlib_daily(instrument_id,trade_date,factor_base,pb,pe_ttm,total_mv)
+                      SELECT instrument_id,trade_date,20261210,4,11,123456 FROM bars_1d WHERE trade_date=20261210""")
+        reader = Market(db, days, FIELDS, "600000.SH")
+        data, _ = reader.read(days)
+        for key, value in {
+            "prev_close": 9,
+            "pct_chg": 0.02,
+            "pb": 3,
+            "pe_ttm": 11,
+            "total_mv": 123456,
+        }.items():
+            assert data[key][0][0, 0] == value
+        assert data["total_mv"][1][1, 0] == MISSING

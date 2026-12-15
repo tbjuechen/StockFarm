@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import FactorMeter from "../components/FactorMeter.vue";
+import { factorProgress, request, type Run } from "../api/processes";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   factors,
@@ -25,6 +27,9 @@ const current = computed(() =>
 );
 const search = ref("");
 const archived = ref(false);
+const libraryField = ref(false);
+const derived = ref(false);
+const isField = (id: string) => id.startsWith("field_");
 const latest = computed(() =>
   versions.value.filter(
     (v, i, all) => all.findIndex((o) => o.key === v.key) === i,
@@ -33,6 +38,7 @@ const latest = computed(() =>
 const list = computed(() =>
   latest.value.filter(
     (v) =>
+      isField(v.key) === libraryField.value &&
       !!v.archived === archived.value &&
       (v.key + v.name).toLowerCase().includes(search.value.toLowerCase()),
   ),
@@ -76,22 +82,84 @@ const labels: Record<string, string> = {
   cancelled: "已取消",
   succeeded: "已发布",
 };
-const fields: Record<string, string> = {
-  open: "开盘价（元）",
-  close: "收盘价（元）",
-  high: "最高价（元）",
-  low: "最低价（元）",
-  volume: "成交量（股）",
-  amount: "成交额（元）",
-  adj_close: "后复权收盘价",
-  adj_open: "后复权开盘价",
-  adj_high: "后复权最高价",
-  adj_low: "后复权最低价",
+const groups: Record<string, Record<string, string>> = {
+  行情: {
+    open: "开盘价（元）",
+    high: "最高价（元）",
+    low: "最低价（元）",
+    close: "收盘价（元）",
+    prev_close: "昨收价（元）",
+    pct_chg: "涨跌幅（小数）",
+    is_st: "ST 标记（1 为是）",
+  },
+  后复权: {
+    adj_open: "后复权开盘价",
+    adj_high: "后复权最高价",
+    adj_low: "后复权最低价",
+    adj_close: "后复权收盘价",
+  },
+  量能: {
+    volume: "成交量（股）",
+    amount: "成交额（元）",
+    turnover_rate: "换手率（小数）",
+    turnover_rate_f: "自由流通换手率（小数）",
+    volume_ratio: "量比",
+  },
+  估值与分红: {
+    pe: "市盈率",
+    pe_ttm: "滚动市盈率",
+    pb: "市净率",
+    ps: "市销率",
+    ps_ttm: "滚动市销率",
+    pcf_ncf_ttm: "滚动市现率（净现金流）",
+    dv_ratio: "股息率（小数）",
+    dv_ttm: "滚动股息率（小数）",
+  },
+  股本与市值: {
+    total_share: "总股本（股）",
+    float_share: "流通股本（股）",
+    free_share: "自由流通股本（股）",
+    total_mv: "总市值（元）",
+    circ_mv: "流通市值（元）",
+  },
 };
+const group = ref("行情");
+const templates = [
+  ["vwap", "成交均价", "amount / volume"],
+  ["amplitude", "振幅", "(high - low) / prev_close"],
+  ["gap", "开盘跳空幅度", "open / prev_close - 1"],
+  ["intraday_ret", "日内收益率", "close / open - 1"],
+  ["overnight_ret", "隔夜收益率", "adj_open / REF(adj_close, 1) - 1"],
+  ["ep", "盈利收益率", "1 / pe_ttm"],
+  ["bp", "账面市值比", "1 / pb"],
+  ["free_mv", "自由流通市值", "close * free_share"],
+  ["vwap_deviation", "均价偏离度", "close * volume / amount - 1"],
+  ["turnover_ratio", "相对换手率", "turnover_rate / MA(turnover_rate, 20)"],
+];
+function applyTemplate(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const rule = templates.find(([id]) => id === select.value);
+  select.value = "";
+  if (!rule) return;
+  if (
+    (formula.value || name.value || key.value !== "field_") &&
+    !confirm("用模板替换当前草稿？")
+  )
+    return;
+  key.value = "field_" + rule[0];
+  name.value = rule[1];
+  formula.value = rule[2];
+}
 const ops: Record<string, string> = {
   REF: "前 N 日的值",
   RET: "N 日收益率",
   MA: "移动均值",
+  DELTA: "与 N 日前的差值",
+  TS_RANK: "当日在窗口内的百分位排名",
+  DECAY_LINEAR: "线性加权均值，近期权重更高",
+  MEDIAN: "滚动中位数",
+  CORR: "滚动相关系数",
+  COV: "滚动总体协方差",
   STD: "总体标准差",
   SUM: "区间合计",
   MAX: "区间最大",
@@ -101,16 +169,77 @@ const ops: Record<string, string> = {
   ABS: "绝对值",
   LOG: "自然对数",
 };
-const directory = ref<"字段" | "算子" | "因子">("字段");
+type Rule = { source: string; params: string[]; label: string };
+const custom = ref<Record<string, Rule>>({});
+const signatures = ref<Record<string, string[]>>({});
+const manager = ref<HTMLDialogElement>();
+const selectedOp = ref(""),
+  code = ref(""),
+  description = ref(""),
+  message = ref("");
+const readonlyOp = computed(() => Object.hasOwn(ops, selectedOp.value));
+const allOps = computed(
+  () =>
+    Object.fromEntries([
+      ...Object.entries(ops),
+      ...Object.entries(custom.value).map(([k, v]) => [
+        k.toUpperCase(),
+        v.label,
+      ]),
+    ]) as Record<string, string>,
+);
+async function loadOps() {
+  const data = await factors<{
+    custom?: Record<string, Rule>;
+    signatures?: Record<string, string[]>;
+  }>("/catalog");
+  custom.value = data.custom ?? {};
+  signatures.value = data.signatures ?? {};
+}
+function selectOp(id: string) {
+  selectedOp.value = id;
+  const rule = custom.value[id.toLowerCase()];
+  description.value = allOps.value[id] ?? "均线偏离度";
+  code.value =
+    rule?.source ??
+    (id
+      ? id + "(" + (signatures.value[id.toLowerCase()] ?? []).join(", ") + ")"
+      : "def bias(x, n):\n    return x / MA(x, n) - 1");
+  message.value = "";
+}
+async function openOps() {
+  await loadOps();
+  selectOp("MA");
+  manager.value?.showModal();
+}
+async function saveOp() {
+  try {
+    const id = await factors<string>("/catalog/operators", "POST", {
+      source: code.value,
+      label: description.value.trim(),
+      base: custom.value[selectedOp.value.toLowerCase()]?.source,
+    });
+    await loadOps();
+    selectOp(id.toUpperCase());
+    message.value = "已保存，可在算子目录插入";
+  } catch (e) {
+    message.value = (e as Error).message;
+  }
+}
+const directory = ref<"字段" | "衍生字段" | "算子" | "因子">("字段");
 const entries = computed(() =>
   directory.value === "字段"
-    ? fields
+    ? groups[group.value]
     : directory.value === "算子"
-      ? ops
+      ? allOps.value
       : Object.fromEntries(
           latest.value
             .filter(
-              (v) => v.default_version_id && !v.archived && v.key !== key.value,
+              (v) =>
+                isField(v.key) === (directory.value === "衍生字段") &&
+                v.default_version_id &&
+                !v.archived &&
+                v.key !== key.value,
             )
             .map((v) => [v.key, v.name]),
         ),
@@ -129,15 +258,14 @@ const chart = computed(() => {
     r.value === null
       ? null
       : {
-          x:
-            rows.length === 1
-              ? 400
-              : (i * 800) / Math.max(1, rows.length - 1),
+          x: rows.length === 1 ? 400 : (i * 800) / Math.max(1, rows.length - 1),
           y: high === low ? 60 : 110 - ((r.value - low) * 100) / (high - low),
         },
   );
   const path = coords
-    .map((p, i) => (p ? (i && coords[i - 1] ? "L" : "M") + p.x + "," + p.y : ""))
+    .map((p, i) =>
+      p ? (i && coords[i - 1] ? "L" : "M") + p.x + "," + p.y : "",
+    )
     .join(" ");
   const dots = coords.filter(
     (p, i): p is { x: number; y: number } =>
@@ -150,6 +278,10 @@ const oldTitle = document.title;
 let timer: number,
   debounce: number,
   generation = 0;
+const progress = ref<Record<string, number | undefined>>({});
+function percent(v: Version) {
+  return v.run_id && active(v) ? progress.value[v.run_id] : undefined;
+}
 async function refresh() {
   const [s, rows] = await Promise.all([
     factors<Readiness>("/readiness"),
@@ -157,6 +289,12 @@ async function refresh() {
   ]);
   status.value = s;
   versions.value = rows.items;
+  if (rows.items.some((v) => active(v) && v.run_id)) {
+    const runs = await request<Run[]>("processes").catch(() => []);
+    progress.value = Object.fromEntries(
+      runs.map((r) => [r.id, factorProgress(r)]),
+    );
+  }
   if (!day.value) day.value = formatDate(s.latest_available).replace("—", "");
 }
 async function run(action: () => Promise<void>) {
@@ -212,13 +350,16 @@ function insert(token: string) {
   const a = node.selectionStart,
     b = node.selectionEnd;
   let text = token;
-  if (token in ops) {
+  if (Object.hasOwn(allOps.value, token)) {
     const param = formula.value.slice(a, b) || "close";
+    const id = token.toLowerCase();
+    const params = custom.value[id]?.params ?? signatures.value[id] ?? ["x"];
     text =
       token +
       "(" +
-      param +
-      (["ABS", "LOG", "RANK", "ZSCORE"].includes(token) ? "" : ", 20") +
+      params
+        .map((p) => (p === "x" ? param : p === "y" ? "volume" : "20"))
+        .join(", ") +
       ")";
   }
   formula.value = formula.value.slice(0, a) + text + formula.value.slice(b);
@@ -227,11 +368,15 @@ function insert(token: string) {
     node.setSelectionRange(a + text.length, a + text.length),
   );
 }
-function edit(v?: Version) {
+function edit(v?: Version, field = false) {
+  libraryField.value = derived.value = v ? isField(v.key) : field;
+  archived.value = !!v?.archived;
+  search.value = "";
+  directory.value = "字段";
   selected.value = v?.id ?? "";
   editing.value = true;
   name.value = v?.name ?? "";
-  key.value = v?.key ?? "";
+  key.value = v?.key ?? (field ? "field_" : "");
   formula.value = v?.formula ?? "";
   auto.value = v ? !!v.auto_update : true;
   result.value = undefined;
@@ -281,6 +426,7 @@ async function query(next = 0, paging = false) {
   offset.value = next;
 }
 async function show(v: Version) {
+  libraryField.value = derived.value = isField(v.key);
   editing.value = false;
   selected.value = v.id;
   result.value = undefined;
@@ -302,6 +448,10 @@ async function tryFormula() {
 let submitted = "",
   token = "";
 async function save() {
+  if (isField(key.value) !== derived.value || key.value === "field_")
+    throw new Error(
+      "衍生字段标识须以 field_ 开头并填写后缀，普通因子不能使用此前缀",
+    );
   const info = await validate();
   if (!info) return;
   const v = current.value;
@@ -346,17 +496,18 @@ async function cleanup() {
     )
   )
     return;
-  const done = await factors<{ bytes: number; releases: number; files: number }>(
-    "/maintenance/gc?execute=true",
-    "POST",
-  );
+  const done = await factors<{
+    bytes: number;
+    releases: number;
+    files: number;
+  }>("/maintenance/gc?execute=true", "POST");
   await refresh();
   notice.value = `已回收 ${done.releases} 个过期发布与 ${done.files} 个文件（约 ${(done.bytes / 1048576).toFixed(2)} MB）。`;
 }
 async function command(path: string, method: string, body?: unknown) {
   await factors(path, method, body);
   await refresh();
-  if (!current.value) edit();
+  if (!current.value) edit(undefined, derived.value);
 }
 async function remove(v: Version) {
   const all = v.id === v.default_version_id || !v.default_version_id;
@@ -395,7 +546,7 @@ function schedulePoll() {
 onMounted(async () => {
   document.title = "因子研究 · StockFarm";
   await run(async () => {
-    await refresh();
+    await Promise.all([refresh(), loadOps()]);
     if (list.value.length) await show(list.value[0]);
     else await validate();
   });
@@ -410,6 +561,56 @@ onUnmounted(() => {
 </script>
 <template>
   <main class="wrap research">
+    <dialog ref="manager" class="op-manager">
+      <div class="row between">
+        <h2>算子管理</h2>
+        <button @click="manager?.close()">关闭</button>
+      </div>
+      <div class="row">
+        <select
+          aria-label="选择算子"
+          :value="selectedOp"
+          @change="selectOp(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">新建自定义算子</option>
+          <optgroup
+            v-for="system in [true, false]"
+            :key="String(system)"
+            :label="system ? '系统算子 · 只读' : '自定义算子'"
+          >
+            <option
+              v-for="id in Object.keys(allOps).filter(
+                (k) => Object.hasOwn(ops, k) === system,
+              )"
+              :key="id"
+              :value="id"
+            >
+              {{ id }} · {{ allOps[id] }}
+            </option>
+          </optgroup></select
+        ><button @click="selectOp('')">＋ 自定义算子</button>
+      </div>
+      <label
+        >说明<input v-model="description" :readonly="readonlyOp" maxlength="80"
+      /></label>
+      <label
+        >{{ readonlyOp ? "系统算子 · 只读签名" : "Python 函数"
+        }}<textarea
+          v-model="code"
+          :readonly="readonlyOp"
+          rows="5"
+          spellcheck="false"
+        />
+      </label>
+      <p class="muted">
+        x 和 y 为序列，n 为窗口。支持 x、x,y、x,n 或 x,y,n。函数只写一条
+        return，可组合四则运算与系统算子。修改仅影响新公式，已注册版本保留展开结果。
+      </p>
+      <p role="status">{{ message }}</p>
+      <button v-if="!readonlyOp" class="primary" @click="saveOp">
+        保存算子
+      </button>
+    </dialog>
     <header class="heading">
       <div>
         <h1>因子研究</h1>
@@ -424,9 +625,21 @@ onUnmounted(() => {
             status.ready
               ? "行情就绪至 " + formatDate(status.latest_available)
               : "行情待补齐"
-          }}</span><button class="outline" :disabled="busy" @click="run(cleanup)">
-          清理存储
-        </button><button class="primary" :disabled="busy" @click="edit()">
+          }}</span><button
+          class="outline"
+          :disabled="busy"
+          @click="run(openOps)"
+        >
+          算子管理</button
+        ><button class="outline" :disabled="busy" @click="run(cleanup)">
+          清理存储</button
+        ><button
+          class="outline"
+          :disabled="busy"
+          @click="edit(undefined, true)"
+        >
+          ＋ 新建衍生字段</button
+        ><button class="primary" :disabled="busy" @click="edit()">
           ＋ 新建因子
         </button>
       </div>
@@ -444,9 +657,24 @@ onUnmounted(() => {
     </div>
     <div class="workspace">
       <section class="library">
+        <div class="row tabs">
+          <button
+            v-for="field in [false, true]"
+            :key="String(field)"
+            :class="{ chosen: libraryField === field }"
+            @click="
+              libraryField = field;
+              archived = false;
+              search = '';
+            "
+          >
+            {{ field ? "衍生字段" : "因子" }}
+          </button>
+        </div>
         <div class="row between">
           <h2>
-            因子库 <small>{{ list.length }}</small>
+            {{ libraryField ? "衍生字段库" : "因子库" }}
+            <small>{{ list.length }}</small>
           </h2>
           <button @click="archived = !archived">
             {{ archived ? "返回全部" : "已归档" }}
@@ -463,7 +691,9 @@ onUnmounted(() => {
               ? "没有匹配的因子"
               : archived
                 ? "没有归档因子"
-                : "注册后，因子会出现在这里。"
+                : libraryField
+                  ? "暂无规则，点击新建衍生字段。"
+                  : "注册后，因子会出现在这里。"
           }}
         </p>
         <button
@@ -482,7 +712,11 @@ onUnmounted(() => {
                 : labels[v.state]
             }}</span>
           </div>
-          <code>{{ v.key }}</code>
+          <code>{{ v.key }}</code><FactorMeter
+            v-if="percent(v) != null"
+            stage="计算与校验"
+            :percent="percent(v)"
+          />
           <div v-if="v.coverage" class="muted">
             {{ formatDate(v.last_date) }} · 有效 {{ v.coverage.valid }} /
             {{ v.coverage.expected }}
@@ -493,7 +727,15 @@ onUnmounted(() => {
         <section class="panel">
           <template v-if="editing">
             <div class="row between">
-              <h2>{{ current ? "发布新版本" : "公式编辑器" }}</h2>
+              <h2>
+                {{
+                  current
+                    ? "发布新版本"
+                    : derived
+                      ? "新建衍生字段"
+                      : "公式编辑器"
+                }}
+              </h2>
               <button v-if="current" @click="run(() => show(current!))">
                 返回详情
               </button>
@@ -504,22 +746,36 @@ onUnmounted(() => {
                 />行情更新后自动计算</label
               >
             </div>
-            <label v-if="!current">常用公式
+            <label v-if="!derived && !current">常用公式
               <select aria-label="常用公式" @change="fillExample">
                 <option value="">选择后填入编辑器，确认后再注册</option>
                 <option v-for="[id, title] in examples" :key="id" :value="id">{{ title }}</option>
               </select>
             </label>
+            <label v-if="derived && !current"
+              >规则模板<select @change="applyTemplate">
+                <option value="">自定义，或选择模板填入公式</option>
+                <option
+                  v-for="[id, title, expr] in templates"
+                  :key="id"
+                  :value="id"
+                >
+                  {{ title }} · {{ expr }}
+                </option>
+              </select></label
+            >
             <div class="pair">
               <label
-                >因子名称<input
+                >{{ derived ? "字段名称" : "因子名称"
+                }}<input
                   v-model="name"
                   :disabled="!!current"
-                  placeholder="例如 20 日动量"
+                  :placeholder="derived ? '例如 成交均价' : '例如 20 日动量'"
                   maxlength="80"
               /></label>
               <label
-                >唯一标识<input
+                >{{ derived ? "唯一标识（保留 field_ 前缀）" : "唯一标识"
+                }}<input
                   v-model.trim="key"
                   :disabled="!!current"
                   placeholder="momentum_20"
@@ -527,7 +783,8 @@ onUnmounted(() => {
               /></label>
             </div>
             <label
-              >计算公式<textarea
+              >{{ derived ? "生产规则（发布后可在其他公式中引用）" : "计算公式"
+              }}<textarea
                 ref="textarea"
                 v-model="formula"
                 rows="3"
@@ -551,12 +808,22 @@ onUnmounted(() => {
             </div>
             <div class="row tabs">
               <button
-                v-for="tab in ['字段', '算子', '因子'] as const"
+                v-for="tab in ['字段', '衍生字段', '算子', '因子'] as const"
                 :key="tab"
                 :class="{ chosen: directory === tab }"
                 @click="directory = tab"
               >
                 {{ tab }}</button><small>点击插入</small>
+            </div>
+            <div v-if="directory === '字段'" class="row tabs field-groups">
+              <button
+                v-for="(_, category) in groups"
+                :key="category"
+                :class="{ chosen: group === category }"
+                @click="group = String(category)"
+              >
+                {{ category }}
+              </button>
             </div>
             <div class="row chips">
               <button
@@ -566,9 +833,11 @@ onUnmounted(() => {
                 @click="insert(String(id))"
               >
                 <code>{{ id }}</code> {{ label }}</button
-              ><span v-if="!Object.keys(entries).length" class="muted"
-                >暂无已发布的其他因子</span
-              >
+              ><span v-if="!Object.keys(entries).length" class="muted">{{
+                directory === "衍生字段"
+                  ? "暂无可引用的已发布衍生字段"
+                  : "暂无已发布的其他因子"
+              }}</span>
             </div>
           </template>
           <template v-else-if="current">
@@ -603,6 +872,11 @@ onUnmounted(() => {
                 </option>
               </select>
             </div>
+            <FactorMeter
+              v-if="percent(current) != null"
+              stage="计算与校验"
+              :percent="percent(current)"
+            />
             <p class="muted">
               {{ current.key }} ·
               {{ current.auto_update ? "自动更新" : "手动更新" }} ·
@@ -798,7 +1072,9 @@ onUnmounted(() => {
           <div v-if="!result.items.length" class="empty">所选区间没有记录</div>
           <template v-else>
             <svg
-              v-if="mode === 'series' && (chart.path.trim() || chart.dots.length)"
+              v-if="
+                mode === 'series' && (chart.path.trim() || chart.dots.length)
+              "
               viewBox="0 0 800 120"
               aria-label="本页因子曲线"
             >
@@ -992,6 +1268,36 @@ pre {
 .tabs .chosen {
   color: #08775f;
   border-color: currentColor;
+}
+.op-manager {
+  width: min(540px, 92vw);
+  box-sizing: border-box;
+  border: none;
+  border-radius: 14px;
+  padding: 22px;
+  color: inherit;
+}
+.op-manager::backdrop {
+  background: #14372f55;
+}
+.op-manager label,
+.op-manager p {
+  display: block;
+  margin: 16px 0;
+  line-height: 1.6;
+}
+.op-manager input,
+.op-manager textarea,
+.op-manager select {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.op-manager textarea {
+  font: 14px/1.6 monospace;
+  width: 100%;
+}
+.field-groups {
+  margin-top: 10px;
 }
 .chips {
   margin-top: 12px;

@@ -154,7 +154,13 @@ def test_qlib_batch_chart_and_resume(tmp_path, monkeypatch):
                 authorize,
             )
 
+        def updates():
+            return db.execute(
+                "SELECT count(*) FROM change_log WHERE dataset='qlib'"
+            ).fetchone()[0]
+
         assert load(DAY) == (1, 1, 0)
+        assert updates() == 1
         assert not chart_data(tmp_path, "600000.SH")["adjustment_ready"]
 
         def cancel():
@@ -163,8 +169,10 @@ def test_qlib_batch_chart_and_resume(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="cancel"):
             load(NEXT, cancel)
         assert db.execute("SELECT COUNT(*) FROM qlib_daily").fetchone() == (1,)
+        assert updates() == 1
         assert load(NEXT) == (1, 1, 0)
         assert load(NEXT) == (0, 0, 1)
+        assert updates() == 2
         quote = chart_data(tmp_path, "600000.SH")
         assert quote["adjustment_ready"] and quote["factor_source"] == "qlib"
         assert quote["factors"][0]["back_adjust_factor"] == pytest.approx(1.2)

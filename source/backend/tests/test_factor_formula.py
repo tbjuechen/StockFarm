@@ -58,3 +58,24 @@ def test_windows_and_arithmetic():
     assert calc("ZSCORE(close)", [[1, 1]])[1][0, 1] == INVALID
     assert parse("MA(RET(close,5),20)").history == 24
     assert parse("  rank(foo) ", ["foo"]).cross
+
+
+def test_extended_windows():
+    x = [[1], [3], [3]]
+    for expr, expected in [
+        ("delta(close,2)", 2),
+        ("ts_rank(close,3)", 0.75),
+        ("median(close,3)", 3),
+        ("decay_linear(close,3)", 16 / 6),
+        ("corr(close,-close,3)", -1),
+        ("cov(close,close,3)", 8 / 9),
+    ]:
+        values, why = calc(expr, x)
+        np.testing.assert_equal(why[:, 0], [SHORT, SHORT, 0])
+        assert values[-1, 0] == pytest.approx(expected)
+    assert calc("ts_rank(close,1)", x)[0][0, 0] == 0.5
+    assert calc("corr(close,0.1,3)", x)[1][-1, 0] == INVALID
+    assert calc("cov(close,ref(close,1),2)", [[None], [2], [3]])[1][-1, 0] == SUSPENDED
+    assert parse("corr(ma(close,3),delta(volume,5),10)").history == 14
+    with pytest.raises(FormulaError):
+        parse("corr(close,3)")
