@@ -6,6 +6,8 @@ const PythonEditor = defineAsyncComponent(
 );
 
 import FactorMeter from "../components/FactorMeter.vue";
+import TopologyGraph from "../components/TopologyGraph.vue";
+import { topology, type Topology } from "../api/factors";
 import { factorProgress, request, type Run } from "../api/processes";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
@@ -65,6 +67,7 @@ const mode = ref<"market" | "series">("market"),
   start = ref(""),
   end = ref("");
 const result = ref<FactorResult>(),
+  graph = ref<Topology>();
   offset = ref(0),
   textarea = ref<HTMLTextAreaElement>();
 const pageSize = 50;
@@ -895,6 +898,8 @@ onUnmounted(() => {
                   : "尚无发布"
               }}
             </p>
+            <div class="row"><button @click="run(async () => { graph.value = await topology(current!.key, current!.id); })">查看拓扑</button></div>
+            <TopologyGraph v-if="graph" :graph="graph" @select="(k, v) => run(async () => { show(versions.find(x => x.id === v) ?? versions.find(x => x.key === k)!); graph.value = await topology(k, v); })" />
             <pre>{{ current.formula }}</pre>
             <div class="row" v-if="Object.keys(current.bindings).length">
               引用
