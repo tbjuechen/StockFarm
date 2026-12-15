@@ -4,7 +4,13 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from stockfarm.storage.backends.sqlite import TABLES, initialize_databases
+from stockfarm.storage.backends.sqlite import (
+    CHANGE_TABLES,
+    TABLES,
+    initialize_databases,
+)
+
+DAILY_TABLES = TABLES["daily"] - CHANGE_TABLES
 
 
 def copy_rows(db, target, source, table, *, replace=False):
@@ -25,7 +31,7 @@ def copy_rows(db, target, source, table, *, replace=False):
 def load_tables(db, replace):
     if not replace and any(
         db.execute(f"SELECT 1 FROM main.{name} LIMIT 1").fetchone()
-        for name in TABLES["daily"]
+        for name in DAILY_TABLES
     ):
         raise ValueError("已有日线数据，确认全量覆盖请使用 --replace")
     newer = db.execute("""SELECT COALESCE((SELECT max(effective_date) FROM meta.metadata_versions),0)
@@ -69,7 +75,7 @@ def load_tables(db, replace):
     db.execute("DELETE FROM meta.status_imports")
     copy_rows(db, "meta", "catalog", "status_imports")
     copy_rows(db, "meta", "catalog", "instrument_status")
-    for table in sorted(TABLES["daily"]):
+    for table in sorted(DAILY_TABLES):
         db.execute(f"DELETE FROM main.{table}")
         copy_rows(db, "main", "quotes", table)
 
@@ -98,6 +104,11 @@ def initialize_market(
             with db:
                 db.execute("BEGIN EXCLUSIVE")
                 load_tables(db, replace)
+                for schema in ("main", "meta"):
+                    db.execute(
+                        f"UPDATE {schema}.input_state SET instance=lower(hex(randomblob(16)))"
+                    )
+                    db.execute(f"DELETE FROM {schema}.change_log")
                 if before_commit:
                     before_commit()
         finally:

@@ -10,6 +10,7 @@ def test_initialize_and_repeat(tmp_path):
     paths = storage.initialize_databases(tmp_path)
     assert {p.name for p in paths} == {
         "metadata.db",
+        "factors.db",
         "system.db",
         "user.db",
         "daily.db",

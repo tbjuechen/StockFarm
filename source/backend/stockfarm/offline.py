@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 from stockfarm.storage.backends.sqlite import (
+    CHANGE_TABLES,
     TABLES,
     VERSION,
     data_directory,
@@ -88,6 +89,7 @@ def restore(source: Path, target: Path):
                 8,
                 9,
                 10,
+                11,
                 VERSION,
             ):
                 raise ValueError("离线包版本不匹配")
@@ -107,7 +109,10 @@ def restore(source: Path, target: Path):
                             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                         )
                     }
-                    if tables != TABLES[path.stem]:
+                    expected = TABLES[path.stem] - (
+                        CHANGE_TABLES if manifest["schema"] < 12 else set()
+                    )
+                    if tables != expected:
                         raise ValueError(f"{name} 数据表不匹配")
                     version = db.execute("PRAGMA user_version").fetchone()[0]
                     if version != manifest["schema"] or db.execute(
@@ -115,6 +120,10 @@ def restore(source: Path, target: Path):
                     ).fetchall() != [("ok",)]:
                         raise ValueError(f"{name} 数据库校验失败")
         initialize_databases(work)
+        for name in FILES.values():
+            with closing(sqlite3.connect(work / name)) as db, db:
+                db.execute("UPDATE input_state SET instance=lower(hex(randomblob(16)))")
+                db.execute("DELETE FROM change_log")
         work.rename(target)
 
 

@@ -13,6 +13,7 @@ def test_first_start_and_restart(tmp_path, monkeypatch):
         assert client.get("/api/health").json() == {"status": "ok"}
         assert {p.stem for p in root.glob("*.db")} == {
             "metadata",
+            "factors",
             "daily",
             "system",
             "user",

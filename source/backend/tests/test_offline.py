@@ -302,3 +302,23 @@ def test_import_api(tmp_path, monkeypatch):
         assert (
             client.get("/api/daily/bars/600000.SH").json()["bars"][0]["volume"] == 120
         )
+
+
+@pytest.mark.parametrize("schema", [8, 9, 10, 11])
+def test_pre_factor_snapshot(tmp_path, monkeypatch, schema):
+    from stockfarm import offline as transfer
+    from stockfarm.storage.backends import sqlite
+
+    src = tmp_path / "src"
+    with monkeypatch.context() as m:
+        m.setattr(sqlite, "VERSION", schema)
+        m.setattr(transfer, "VERSION", schema)
+        if schema < 10:
+            m.setitem(sqlite.TABLES, "user", {"watchlist_groups", "watchlist_items"})
+        sqlite.initialize_databases(src)
+        export(src, tmp_path / "old.sfk")
+    restore(tmp_path / "old.sfk", tmp_path / "dest")
+    with store(tmp_path / "dest") as db:
+        assert db.execute("pragma user_version").fetchone() == (sqlite.VERSION,)
+        assert db.execute("select instance from input_state").fetchone()
+        assert not db.execute("select * from meta.change_log").fetchall()
