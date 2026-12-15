@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from stockfarm.services.factors import builtin, operators
+from stockfarm.services.factors import builtin, operators, panel_cache
 from stockfarm.services.factors.formula import (
     CROSS,
     FIELDS,
@@ -385,11 +385,13 @@ async def gc(request: Request, execute: bool = False):
 async def reconcile(request: Request):
     worker = request.app.state.factors
     await asyncio.to_thread(check_ready, worker)
-    with reg.catalog(worker.root, True) as db:
-        jobs = [
-            reg.enqueue(db, row[0], "full")
-            for row in db.execute("SELECT id FROM factor_versions ORDER BY rowid")
-        ]
+    async with worker.lock:
+        await asyncio.to_thread(panel_cache.remove_files, worker.root)
+        with reg.catalog(worker.root, True) as db:
+            jobs = [
+                reg.enqueue(db, row[0], "full")
+                for row in db.execute("SELECT id FROM factor_versions ORDER BY rowid")
+            ]
     worker.wake.set()
     return {"jobs": jobs}
 

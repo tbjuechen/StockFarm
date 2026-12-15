@@ -12,6 +12,7 @@ from stockfarm.storage.repositories import tiles
 from stockfarm.storage.repositories.bars.daily import store
 from stockfarm.storage.repositories.changes import changes_since, cursor
 
+from . import panel_cache
 from .calculate import INVALID, OUTSIDE, REASONS, evaluate
 from .formula import FIELDS, parse
 from .identity import code_at, identity, listings
@@ -62,15 +63,38 @@ def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None
             plans[v] = (tree, bindings)
 
         visit(None, formula, info["bindings"])
-        source = Market(market, days, fields, None if info["cross"] else symbol)
-        inputs, mask = source.read(sample)
+        state = cursor(market)
+        use_cache = False
+        slots_map = None
+        if info["cross"] or not symbol:
+            slots_map = dict(
+                db.execute("SELECT security_id,slot_id FROM security_slots")
+            )
+            active_sec = {s.security for s in listings(market)}
+            if (
+                slots_map
+                and active_sec.issubset(slots_map)
+                and panel_cache.is_fresh(
+                    root, state, days, max(slots_map.values()) + 1, fields
+                )
+            ):
+                use_cache = True
+        if use_cache:
+            with panel_cache.CachedMarketReader(
+                root, fields, max(slots_map.values()) + 1
+            ) as cached:
+                inputs, mask = cached.read(sample)
+            selected = slots_map
+        else:
+            source = Market(market, days, fields, None if info["cross"] else symbol)
+            inputs, mask = source.read(sample)
+            selected = source.slots
         results = {}
         for v, (tree, bindings) in plans.items():
             results[v] = evaluate(
                 tree, inputs | {k: results[d] for k, d in bindings.items()}, mask
             )
         values, why = results[None]
-        selected = source.slots
         if symbol:
             if identity(symbol) not in selected:
                 raise ValueError("证券不存在")
@@ -91,7 +115,7 @@ def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None
             items=items,
             coverage=stats,
             read_start=sample[0],
-            input_cursor=cursor(market),
+            input_cursor=state,
             **info,
         )
 
@@ -180,6 +204,20 @@ class BatchPanel:
             self.memo.clear()
         # Each job adds its own version-pinned upstream fields.
         return self.inputs.copy(), self.mask
+
+
+def warm_cache(root, names):
+    """Synchronize _market.db once before fanning out multiple read-only workers."""
+    with store(root) as market:
+        market.execute("PRAGMA cache_size=-131072")
+        market.execute("PRAGMA mmap_size=268435456")
+        market.execute("BEGIN")
+        days = checked_days(market)
+        state = cursor(market)
+        with registry.catalog(root, True) as db:
+            mapping = registry.slots(db, {s.security for s in listings(market)})
+        panel_cache.sync(root, market, days, state, mapping, names)
+        return state
 
 
 def compute(root, job_id, progress=lambda *_: None, batch=None):
@@ -274,6 +312,20 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
         count = 0
         tail = None
         previous = None
+        cached_reader = None
+        if dirty and not share:
+            panel_cache.sync(
+                root,
+                market,
+                days,
+                state,
+                mapping,
+                fields,
+                force=bool(old and job["mode"] == "full"),
+            )
+            cached_reader = connections.enter_context(
+                panel_cache.CachedMarketReader(root, fields, max(mapping.values()) + 1)
+            )
         with tiles.blocks(root, version, True) as out:
             for month, dates in groups.items():
                 if month not in dirty:
@@ -286,15 +338,13 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
                     if share:
                         history = next(t for t in (20, 60, 125) if t >= history)
                     chunk = days[max(0, first - history) : first] + dates
-                    if not share:
-                        reader = Market(market, days, fields, slots=mapping)
                     tail = None
                 if share:
                     inputs, mask = batch.read(
                         market, days, chunk, state, mapping, fields
                     )
                 else:
-                    inputs, mask = reader.read(chunk)
+                    inputs, mask = cached_reader.read(chunk)
                 for key, (conn, parts) in sources.items():
                     inputs[key] = load_upstream(conn, parts, chunk, mask.shape[1])
                 tail = extend(tail, inputs, mask, tree.history)
