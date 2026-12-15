@@ -45,7 +45,6 @@ export interface FactorRow {
   formula: string;
   coverage: number;
   value: number | null;
-  history: (number | null)[];
   bucket: number | null;
   percentile: number | null;
   description_only: boolean;
@@ -59,6 +58,18 @@ export interface Diagnosis {
   total: number;
   count: number;
   skipped: number;
+  pending: { key: string; version_id: string }[];
+  missing: number;
+  filled: number;
+  series_start: number | null;
+  summary: {
+    score: number | null;
+    positive: number;
+    negative: number;
+    positive_weight: number;
+    negative_weight: number;
+    total: number;
+  } | null;
   price_release: string | null;
   items: FactorRow[];
   message: string;

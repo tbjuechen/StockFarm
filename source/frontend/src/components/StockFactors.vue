@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { factors } from "../api/factors";
+import { computed, onUnmounted, ref, watch } from "vue";
+import { factors, type FactorResult } from "../api/factors";
 import { examples, type Diagnosis, type FactorRow } from "../api/diagnosis";
 
 const props = defineProps<{ symbol: string }>();
@@ -42,8 +42,21 @@ const picks = computed(() => {
     list.reverse().find((r) => r.test?.signal === "偏空"),
   ];
 });
+const summary = computed(() => report.value?.summary);
+const verdict = computed(() => {
+  const score = summary.value?.score;
+  return score == null
+    ? "证据不足"
+    : score > 0
+      ? "偏多"
+      : score < 0
+        ? "偏空"
+        : "中性";
+});
+const series = ref<(number | null)[]>([]);
+const trendError = ref("");
 const spark = computed(() => {
-  const values = selected.value?.history ?? [];
+  const values = series.value;
   const valid = values.filter((v) => v != null);
   const min = Math.min(...valid),
     range = Math.max(...valid) - min;
@@ -83,94 +96,132 @@ function label(r: FactorRow) {
   if (!r.test) return "样本不足";
   return r.test.signal ?? "无法分组";
 }
-function show(r: FactorRow) {
+async function show(r: FactorRow) {
   key.value = r.key;
   dialog.value?.showModal();
-}
-async function load() {
-  busy.value = true;
-  error.value = "";
+  trendError.value = "";
+  series.value = [];
+  const start = report.value?.series_start;
+  if (!start || r.value == null) return;
   try {
+    const query = new URLSearchParams({
+      symbol: props.symbol,
+      release_id: r.current_release,
+      start: String(start),
+    });
+    const data = await factors<FactorResult>("/" + r.key + "/values?" + query);
+    if (key.value === r.key) series.value = data.items.map((x) => x.value);
+  } catch (e) {
+    if (key.value === r.key) trendError.value = String(e);
+  }
+}
+const progress = ref(""),
+  notice = ref("");
+let disposed = false;
+onUnmounted(() => {
+  disposed = true;
+});
+async function fillSources() {
+  for (const item of [...(report.value?.pending ?? [])].reverse()) {
+    if (disposed) return;
+    progress.value = "正在增量更新 " + item.key + "…";
+    const job = await factors<{ job_id: string }>(
+      "/" + item.key + "/jobs",
+      "POST",
+      { version_id: item.version_id, mode: "incremental" },
+    );
+    while (!disposed) {
+      const state = await factors<{ state: string; error?: string }>(
+        "/jobs/" + job.job_id,
+      );
+      if (state.state === "succeeded") break;
+      if (["failed", "cancelled", "blocked"].includes(state.state))
+        throw new Error(state.error || "请到因子研究检查任务状态");
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+}
+async function load(fill = false) {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = notice.value = "";
+  progress.value = "读取已保存的诊断结果…";
+  try {
+    if (fill) {
+      await fillSources();
+      if (disposed) return;
+      progress.value = "正在补充当前股票池的 5 种持有期，已完成因子会保留…";
+    }
     const query = new URLSearchParams({
       pool: pool.value,
       horizon: String(horizon.value),
       page: String(page.value),
     });
-    report.value = await factors<Diagnosis>(
-      "/diagnosis/stock/" + encodeURIComponent(props.symbol) + "?" + query,
-    );
+    const path =
+      "/diagnosis/stock/" + encodeURIComponent(props.symbol) + "?" + query;
+    report.value = await factors<Diagnosis>(path, fill ? "POST" : "GET");
+    if (fill)
+      notice.value = report.value.filled
+        ? "已补充 " + report.value.filled + " 个因子，可直接切换股票和持有期。"
+        : "本次未重算因子。";
   } catch (e) {
     error.value = String(e);
   } finally {
     busy.value = false;
   }
 }
-watch([pool, horizon, page], load, { immediate: true });
+watch([pool, horizon, page], () => load(), { immediate: true });
 </script>
 <template>
   <div class="analysis" aria-label="个股因子分析">
-    <template v-if="selected && !busy && !error">
-      <section class="lead">
-        <div>
-          <div class="eyebrow">
-            因子解读 · {{ horizon }} 日 <small>{{ kind(selected) }}</small>
-          </div>
-          <h3>{{ selected.name }}</h3>
-          <b class="verdict" :data-tone="test?.signal">{{ label(selected) }}</b>
+    <section v-if="summary && !busy && !error" class="lead">
+      <div>
+        <div class="eyebrow">综合技术面 · {{ horizon }} 日</div>
+        <h3>{{ report?.pools.find((p) => p.id === pool)?.name }} · 等权</h3>
+        <b class="verdict" :data-tone="verdict"
+          >{{ verdict }}
+          {{
+            summary.score == null
+              ? ""
+              : (summary.score > 0 ? "+" : "") +
+                summary.score.toFixed(1) +
+                " 分"
+          }}</b
+        >
+      </div>
+      <div>
+        <div class="rating">
+          有效因子 {{ summary.positive + summary.negative }} /
+          {{ summary.total }}
+          <span
+            >未参与
+            {{ summary.total - summary.positive - summary.negative }} 项</span
+          >
         </div>
-        <div>
-          <div class="rating">
-            质量
-            <span v-if="test?.score != null" class="stars"
-              >{{ "★".repeat(test.score + 1)
-              }}<i>{{ "★".repeat(4 - test.score) }}</i></span
-            >{{ quality(selected)
-            }}<span
-              >暴露
-              {{ selected.bucket ? exposure[selected.bucket - 1] : "—" }} ·
-              {{ percent(selected.percentile, 0) }}</span
+        <div class="numbers">
+          <div>
+            偏多 {{ summary.positive }} 项<b class="gain"
+              >{{ summary.positive_weight }} 票</b
             >
           </div>
-          <div class="numbers">
-            <div>
-              本组历史平均超额<b
-                :class="{
-                  gain: (test?.excess ?? 0) > 0,
-                  loss: (test?.excess ?? 0) < 0,
-                }"
-                >{{ percent(test?.excess) }}</b
-              >
-            </div>
-            <div>
-              本组跑赢比例<b>{{ percent(test?.win, 1) }}</b>
-            </div>
+          <div>
+            偏空 {{ summary.negative }} 项<b class="loss"
+              >{{ summary.negative_weight }} 票</b
+            >
           </div>
         </div>
-        <div class="trend">
-          <svg viewBox="0 0 180 56" role="img" aria-label="近期因子走势">
-            <path :d="spark" fill="none" stroke="#07816d" stroke-width="2" />
-          </svg>
-          近 {{ selected.history.length }} 日 · 当前值
-          {{ selected.value?.toFixed(4) ?? "—" }}
-        </div>
-        <div class="basis">
-          <p v-if="test?.matches">
-            本股位于第 {{ selected.bucket }} 组。留出期 8 段中有
-            {{ test.matches.filter(Boolean).length }} 段与本组平均超额同向。{{
-              test.score == null ? "样本或方向不足，暂不评级。" : ""
-            }}
-          </p>
-          <p v-else>
-            {{
-              selected.description_only
-                ? "绝对均线反映价格水平，不参与收益排序。"
-                : report?.message ||
-                  "需要至少 25 只有效股票，训练期和留出期各至少 8 次有效观测。"
-            }}
-          </p>
-          <button @click="show(selected)">查看判断依据 →</button>
-        </div>
-      </section>
+      </div>
+      <div class="basis">
+        <p>
+          池内股票等权。全部页面的已评级因子中，本组至少 5/8
+          段同向才参与，一颗星计一票。分类筛选不改变总分。
+        </p>
+        <small
+          >综合分 = 100 ×（偏多票 − 偏空票）÷ 总票数。无有效票时不评分。</small
+        >
+      </div>
+    </section>
+    <template v-if="selected && !busy && !error">
       <section class="strip">
         <b>{{ horizon }} 日观察</b>
         <template v-for="(pick, i) in picks" :key="i">
@@ -214,7 +265,16 @@ watch([pool, horizon, page], load, { immediate: true });
             {{ p.name }}
           </option>
         </select>
-        <button :disabled="busy" @click="load">刷新</button>
+        <button :disabled="busy" @click="load()">刷新</button>
+        <button
+          class="primary"
+          :disabled="
+            busy || !report || (!report.missing && !report.pending.length)
+          "
+          @click="load(true)"
+        >
+          补充因子数据
+        </button>
       </div>
       <div class="line">
         <div class="tabs">
@@ -245,14 +305,24 @@ watch([pool, horizon, page], load, { immediate: true });
           </button>
         </div>
       </div>
-      <p v-if="busy" role="status">正在读取已发布因子并检验历史分组…</p>
+      <p v-if="busy" role="status">{{ progress }}</p>
       <p v-else-if="error" role="alert">{{ error }}</p>
       <template v-else-if="report">
+        <p v-if="report.missing">
+          补充将保存所选池内全部股票的 1、5、10、20、60 日结果，跳过已有项。
+        </p>
+        <p v-else-if="summary && !notice">
+          已保存 5 种持有期 · 切换个股直接读取
+        </p>
+        <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="report.message">
           {{ report.message }} <a href="#/factors">因子研究 →</a>
         </p>
         <p v-if="report.skipped">
-          已跳过 {{ report.skipped }} 个过期或未发布版本。
+          {{
+            report.skipped
+          }}
+          个因子待更新。补充会先提交引擎增量任务，再保存本池评价。
         </p>
         <p v-if="rows.length">
           蓝格表示{{
@@ -367,12 +437,17 @@ watch([pool, horizon, page], load, { immediate: true });
           {{ selected.coverage }} 只 · 公式内的截面运算沿用原发布范围
         </p>
         <code>{{ selected.formula }}</code>
+        <div class="trend" v-if="series.length">
+          <svg viewBox="0 0 180 56" role="img" aria-label="近期因子走势">
+            <path :d="spark" fill="none" stroke="#07816d" stroke-width="2" />
+          </svg>
+          近 {{ series.length }} 日 · 当前值 {{ selected.value?.toFixed(4) }}
+        </div>
+        <p v-if="trendError">{{ trendError }}</p>
         <template v-if="test">
           <p>
             训练 IC {{ test.train_ic.toFixed(4) }} · 训练方向
-            {{
-              test.direction > 0 ? "正" : test.direction < 0 ? "负" : "未定"
-            }}
+            {{ test.direction > 0 ? "正" : test.direction < 0 ? "负" : "未定" }}
             · 留出期 {{ test.observations }} 次 · 平均 Rank IC
             {{ test.ic.toFixed(4) }} · 因子同向
             {{ test.same.filter(Boolean).length }}/8 · 本组同向
@@ -413,9 +488,9 @@ watch([pool, horizon, page], load, { immediate: true });
             {{ horizon }} 日取样，剔除缺失成交价，未模拟涨跌停、手续费和滑点。
           </p>
           <p>
-            试评规则：方向调整后 IC 超过 0.02、至少 6 段 IC 同向、方向调整后 Q5
+            试评规则：方向调整后 IC 超过 0.02、至少 5 段 IC 同向、方向调整后 Q5
             减 Q1 为正，各加一星，基础一星。留出期不足 40
-            次或方向未定不评级。至少三星且本组至少 6
+            次或方向未定不评级。已评级且本组至少 5
             段同向才按历史超额标记偏多或偏空。历史表现不代表未来收益。
           </p>
         </template>
@@ -448,7 +523,7 @@ watch([pool, horizon, page], load, { immediate: true });
 }
 .lead {
   display: grid;
-  grid-template-columns: 1fr 1.55fr 0.93fr 1.32fr;
+  grid-template-columns: 1fr 1.25fr 1.7fr;
   align-items: center;
   padding: 17px 20px;
   gap: 22px;
@@ -529,6 +604,7 @@ h3 {
   font-size: 11px;
 }
 .trend svg {
+  max-height: 100px;
   width: 100%;
   display: block;
 }
@@ -728,9 +804,7 @@ dialog .line span {
     grid-template-columns: 1fr;
     gap: 10px;
   }
-  .trend {
-    display: none;
-  }
+
   .line,
   .strip {
     padding: 12px;
