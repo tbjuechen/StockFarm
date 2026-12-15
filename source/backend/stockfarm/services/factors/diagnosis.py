@@ -158,30 +158,21 @@ HORIZONS = (1, 5, 10, 20, 60)
 
 
 def composite(rows):
-    weights = {"偏多": 0, "偏空": 0}
     counts = {"偏多": 0, "偏空": 0}
-    total = 0
+    weighted_excess = total_weight = 0.0
     for row in rows:
-        if row["description_only"]:
-            continue
-        total += 1
         test = row["test"]
-        if not test or test.get("signal") not in weights:
+        if not test or test.get("signal") not in counts:
             continue
-        side = test["signal"]
-        counts[side] += 1
-        weights[side] += test["score"] + 1
-    denominator = sum(weights.values())
-    score = (
-        100 * (weights["偏多"] - weights["偏空"]) / denominator if denominator else None
-    )
+        counts[test["signal"]] += 1
+        strength = sum(test["matches"]) / len(test["matches"])
+        weight = (test["score"] + 1) * strength
+        weighted_excess += test["excess"] * weight
+        total_weight += weight
     return {
-        "score": score,
+        "weighted_excess": weighted_excess / total_weight if total_weight else None,
         "positive": counts["偏多"],
         "negative": counts["偏空"],
-        "total": total,
-        "positive_weight": weights["偏多"],
-        "negative_weight": weights["偏空"],
     }
 
 
@@ -191,16 +182,13 @@ def save_result(root, pool, digest, members, v, price_id, x, prices, days):
     percentiles = [None] * len(values)
     buckets = [None] * len(values)
     evaluations = {}
-    if not v["description_only"]:
-        if len(values) >= 5:
-            percentiles = (
-                (rank(values) * (len(values) - 1) + 0.5) / len(values)
-            ).tolist()
-            groups = grouping(values)
-            if len(np.unique(groups)) == 5:
-                buckets = (groups + 1).tolist()
-        if prices is not None:
-            evaluations = {h: evaluate(x, prices, days, h) for h in HORIZONS}
+    if len(values) >= 5:
+        percentiles = ((rank(values) * (len(values) - 1) + 0.5) / len(values)).tolist()
+        groups = grouping(values)
+        if len(np.unique(groups)) == 5:
+            buckets = (groups + 1).tolist()
+    if prices is not None:
+        evaluations = {h: evaluate(x, prices, days, h) for h in HORIZONS}
     # A completed factor and all its exposures become visible together.
     with registry.catalog(root, True) as db:
         db.execute(
@@ -237,11 +225,7 @@ def supplement(root, pool, days, members, mapping, digest, missing, price):
             manifest = tiles.manifest(db, v["current_release"])
         return panel(root, v["id"], manifest, days, slots)
 
-    prices = (
-        read(price)
-        if price and any(not v["description_only"] for v in missing)
-        else None
-    )
+    prices = read(price) if price else None
     for v in missing:
         save_result(
             root,
@@ -264,27 +248,22 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
         days = days[-1260:]
         versions = registry.versions(db)
         stale = registry.stale_versions(versions, status)
+
+        def formula(v):
+            return "".join(v["formula"].lower().split())
+
+        levels = {"ma(adj_close,5)", "ma(adj_close,20)", "ma(close,5)", "ma(close,20)"}
         active = [
             v
             for v in versions
             if not v["archived"]
             and v["id"] == v["default_version_id"]
             and not v["key"].startswith("field_")
+            and formula(v) not in levels
         ]
         published = [v for v in active if v["current_release"] and v["id"] not in stale]
-
-        def formula(v):
-            return "".join(v["formula"].lower().split())
-
         price = next((v for v in published if formula(v) == "adj_open"), None)
         factors = [v for v in published if formula(v) != "adj_open"]
-        for v in factors:
-            v["description_only"] = formula(v) in (
-                "ma(adj_close,5)",
-                "ma(adj_close,20)",
-                "ma(close,5)",
-                "ma(close,20)",
-            )
         mapping = dict(db.execute("SELECT security_id,slot_id FROM security_slots"))
         choices, stamp, members = universe(
             root, market, pool, days[-1] if days else watchlists.today(), mapping
@@ -345,7 +324,7 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
     response["missing"] = len(missing)
     notes = []
     if missing:
-        notes.append(f"{len(missing)} 项待补充，补齐前不展示综合评分。")
+        notes.append(f"{len(missing)} 项待补充，补齐前不展示综合评价。")
     if not price:
         notes.append("请在因子研究中注册并发布公式 adj_open，以计算历史超额。")
     if symbol not in members:
@@ -364,7 +343,6 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
                 "formula",
                 "revision",
                 "current_release",
-                "description_only",
             )
         }
         row.update({k: r[k] for k in ("coverage", "value", "percentile", "bucket")})

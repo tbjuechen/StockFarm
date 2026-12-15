@@ -45,9 +45,9 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
     with TestClient(app) as c:
         r = c.get(url)
         assert r.status_code == 200, r.text
-        assert r.json()["missing"] == 2 and not r.json()["items"]
+        assert r.json()["missing"] == 1 and not r.json()["items"]
         report = c.post(url).json()
-        assert report["filled"] == 2
+        assert report["filled"] == 1
 
         def forbidden(*args):
             raise AssertionError("read must not recompute")
@@ -58,16 +58,16 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
             assert c.post(url).json()["filled"] == 0
             assert (
                 c.get(url.replace("600000", "600001") + "?horizon=10").json()["items"][
-                    1
+                    0
                 ]["test"]["observations"]
                 == 23
             )
             assert c.get(url + "?page=1").json()["summary"] == report["summary"]
 
         assert report["count"] == 32
-        avg, move = report["items"]
-        assert avg["percentile"] is None
-        assert avg["description_only"] and avg["test"] is None
+        assert report["total"] == 1
+        (move,) = report["items"]
+        assert move["key"] == "move"
         assert move["value"] is not None
         assert len(move["test"]["segments"]) == 8
         assert move["test"]["observations"] == 47
@@ -77,7 +77,7 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
         with connection(tmp_path / "user.db") as db, db:
             watchlists.save(db, gid, days[-2], {"600000.SH": "changed"})
         changed = c.get(url + f"?pool={gid}").json()
-        assert changed["missing"] == 2 and not changed["items"]
+        assert changed["missing"] == 1 and not changed["items"]
         assert c.get(url).json()["missing"] == 0
         with reg.catalog(tmp_path, True) as db:
             db.execute("DELETE FROM diagnosis_results WHERE pool='all' AND key='move'")
@@ -90,12 +90,12 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
             db.execute("UPDATE factors SET archived=1 WHERE key='entry'")
         no_price = c.post(url).json()
         assert "adj_open" in no_price["message"]
-        assert no_price["items"][1]["test"] is None
-        assert no_price["items"][1]["value"] == move["value"]
+        assert no_price["items"][0]["test"] is None
+        assert no_price["items"][0]["value"] == move["value"]
         with reg.catalog(tmp_path, True) as db:
             db.execute("UPDATE factor_releases SET cursor='{}'")
         stale = c.get(url).json()
-        assert stale["skipped"] == 2 and not stale["items"]
+        assert stale["skipped"] == 1 and not stale["items"]
 
 
 def test_majority_and_quality_weights():
@@ -109,12 +109,19 @@ def test_majority_and_quality_weights():
             },
             1,
         )
-        return {"description_only": False, "test": result}
+        return {"test": result}
 
-    rows = [item(1, 5, 0), item(-1, 6, 2), item(1, 4, 3), item(1, 8, None)]
-    assert composite(rows)["score"] == -50
-    assert composite(rows[2:])["score"] is None
-    assert composite([rows[0]] * 12 + [rows[1]])["score"] == 60
+    rows = [item(0.002, 5, 0), item(-0.001, 6, 2), item(1, 4, 3), item(1, 8, None)]
+    result = composite(rows)
+    assert result["positive"] == result["negative"] == 1
+    np.testing.assert_allclose(result["weighted_excess"], (0.002 * 5 - 0.001 * 18) / 23)
+    assert composite(rows[2:])["weighted_excess"] is None
+    np.testing.assert_allclose(
+        composite([rows[0]] * 12 + [rows[1]])["weighted_excess"],
+        (0.002 * 60 - 0.001 * 18) / 78,
+    )
+    assert composite([item(0.003, 5, 0), item(-0.002, 5, 0)])["weighted_excess"] > 0
+    assert composite([item(0.002, 5, 0), item(-0.002, 5, 0)])["weighted_excess"] == 0
 
 
 def test_equal_weight_groups():

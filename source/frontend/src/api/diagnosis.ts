@@ -47,7 +47,6 @@ export interface FactorRow {
   value: number | null;
   bucket: number | null;
   percentile: number | null;
-  description_only: boolean;
   test: Evaluation | null;
 }
 
@@ -63,12 +62,9 @@ export interface Diagnosis {
   filled: number;
   series_start: number | null;
   summary: {
-    score: number | null;
+    weighted_excess: number | null;
     positive: number;
     negative: number;
-    positive_weight: number;
-    negative_weight: number;
-    total: number;
   } | null;
   price_release: string | null;
   items: FactorRow[];

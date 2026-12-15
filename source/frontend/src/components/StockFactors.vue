@@ -44,7 +44,7 @@ const picks = computed(() => {
 });
 const summary = computed(() => report.value?.summary);
 const verdict = computed(() => {
-  const score = summary.value?.score;
+  const score = summary.value?.weighted_excess;
   return score == null
     ? "证据不足"
     : score > 0
@@ -81,17 +81,14 @@ function date(n: number) {
 }
 function quality(r: FactorRow) {
   const t = r.test;
-  return r.description_only
-    ? "描述项"
-    : !t
-      ? "暂无评价"
-      : t.score == null
-        ? "暂不评级"
-        : ["较弱", "待观察", "一般", "较好"][t.score];
+  return !t
+    ? "暂无评价"
+    : t.score == null
+      ? "暂不评级"
+      : ["较弱", "待观察", "一般", "较好"][t.score];
 }
 function label(r: FactorRow) {
   if (r.value == null) return "无暴露数据";
-  if (r.description_only) return "仅作描述";
   if (!report.value?.price_release) return "缺回测基准";
   if (!r.test) return "样本不足";
   return r.test.signal ?? "无法分组";
@@ -178,46 +175,24 @@ watch([pool, horizon, page], () => load(), { immediate: true });
       <div>
         <div class="eyebrow">综合技术面 · {{ horizon }} 日</div>
         <h3>{{ report?.pools.find((p) => p.id === pool)?.name }} · 等权</h3>
-        <b class="verdict" :data-tone="verdict"
-          >{{ verdict }}
-          {{
-            summary.score == null
-              ? ""
-              : (summary.score > 0 ? "+" : "") +
-                summary.score.toFixed(1) +
-                " 分"
-          }}</b
-        >
+        <b class="verdict" :data-tone="verdict">{{ verdict }}</b>
       </div>
-      <div>
-        <div class="rating">
-          有效因子 {{ summary.positive + summary.negative }} /
-          {{ summary.total }}
-          <span
-            >未参与
-            {{ summary.total - summary.positive - summary.negative }} 项</span
-          >
+      <div class="numbers">
+        <div>
+          看多因子<b class="gain">{{ summary.positive }} 个</b>
         </div>
-        <div class="numbers">
-          <div>
-            偏多 {{ summary.positive }} 项<b class="gain"
-              >{{ summary.positive_weight }} 票</b
-            >
-          </div>
-          <div>
-            偏空 {{ summary.negative }} 项<b class="loss"
-              >{{ summary.negative_weight }} 票</b
-            >
-          </div>
+        <div>
+          看空因子<b class="loss">{{ summary.negative }} 个</b>
         </div>
       </div>
       <div class="basis">
-        <p>
-          池内股票等权。全部页面的已评级因子中，本组至少 5/8
-          段同向才参与，一颗星计一票。分类筛选不改变总分。
-        </p>
+        <div>
+          加权历史超额
+          <b :data-tone="verdict">{{ percent(summary.weighted_excess) }}</b>
+        </div>
         <small
-          >综合分 = 100 ×（偏多票 − 偏空票）÷ 总票数。无有效票时不评分。</small
+          >按因子星级 × 本组同向比例，对各组历史超额加权平均。仅纳入至少 5/8
+          段同向的已评级因子。</small
         >
       </div>
     </section>
@@ -319,9 +294,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
           {{ report.message }} <a href="#/factors">因子研究 →</a>
         </p>
         <p v-if="report.skipped">
-          {{
-            report.skipped
-          }}
+          {{ report.skipped }}
           个因子待更新。补充会先提交引擎增量任务，再保存本池评价。
         </p>
         <p v-if="rows.length">
@@ -371,7 +344,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
                 </td>
                 <td>
                   {{
-                    mode === "原始分位" || r.description_only
+                    mode === "原始分位"
                       ? (r.value?.toFixed(4) ?? "—")
                       : (r.bucket ? exposure[r.bucket - 1] + " " : "") +
                         percent(r.percentile, 0)
@@ -495,11 +468,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
           </p>
         </template>
         <p v-else>
-          {{
-            selected.description_only
-              ? "绝对均线仅作价格描述。"
-              : report?.message || "有效观测不足，无法分八段评价。"
-          }}
+          {{ report?.message || "有效观测不足，无法分八段评价。" }}
         </p>
         <p>
           因子发布 {{ selected.current_release }} · 开盘价发布
@@ -547,7 +516,6 @@ h3 {
 .verdict {
   font-size: 23px;
 }
-.rating,
 .strip,
 .line,
 .tabs,
@@ -557,17 +525,12 @@ h3 {
   gap: 8px;
   flex-wrap: wrap;
 }
-.rating {
-  font-size: 12px;
-}
-.rating span:last-child,
 .strip small {
   margin-left: auto;
 }
 .numbers {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  margin-top: 10px;
   background: #f3f7f6;
   border-radius: 10px;
   padding: 12px;
@@ -612,8 +575,9 @@ h3 {
   font-size: 12px;
   line-height: 1.75;
 }
-.basis p {
-  margin: 0 0 7px;
+.basis b {
+  font-size: 18px;
+  margin-left: 8px;
 }
 .basis button,
 td button {
@@ -791,6 +755,9 @@ dialog .line span {
 @container (max-width:980px) {
   .lead {
     grid-template-columns: 1fr 1.4fr;
+  }
+  .basis {
+    grid-column: 1 / -1;
   }
   .trend {
     max-width: 180px;
