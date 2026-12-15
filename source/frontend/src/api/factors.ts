@@ -82,6 +82,7 @@ export interface TopologyNode {
   version_id?: string;
   revision?: number | null;
   status?: "normal" | "stale" | "unavailable";
+  reference_count?: number;
   referenced_by?: { key: string; name: string; version_id: string; revision: number }[];
 }
 export interface Topology {
