@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from stockfarm.services.factors.diagnosis import diagnosis
 from stockfarm.services.factors.formula import (
     CROSS,
     FIELDS,
@@ -233,6 +234,23 @@ async def reconcile(request: Request):
         ]
     worker.wake.set()
     return {"jobs": jobs}
+
+
+@router.get("/diagnosis/stock/{symbol}")
+async def stock_diagnosis(
+    request: Request,
+    symbol: str,
+    pool: str = "all",
+    horizon: int = 5,
+    page: int = Query(0, ge=0),
+):
+    if horizon not in (1, 5, 10, 20, 60):
+        raise ValueError("持有期无效")
+    worker = request.app.state.factors
+    async with worker.readers:
+        return await asyncio.to_thread(
+            diagnosis, worker.root, symbol, pool, horizon, page
+        )
 
 
 @router.get("/{key}/values")
