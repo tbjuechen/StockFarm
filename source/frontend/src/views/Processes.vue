@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FactorMeter from "../components/FactorMeter.vue";
 import { factorProgress } from "../api/processes";
 import UpdateSchedule from "../components/UpdateSchedule.vue";
 import FinancialBackfill from "../components/FinancialBackfill.vue";
@@ -483,24 +484,22 @@ onUnmounted(() => {
                 }}</span>
               </td>
               <td>
-                <template v-if="r.options?.source === 'factor'">
-                  <div class="meter">
-                    {{
-                      r.state === "succeeded"
-                        ? "完成"
-                        : r.last || states[r.state]
-                    }}
-                    <strong v-if="factorProgress(r) != null"
-                      >{{ factorProgress(r) }}%</strong
-                    >
-                  </div>
-                  <progress
-                    v-if="factorProgress(r) != null || r.state === 'running'"
-                    :value="factorProgress(r)"
-                    max="100"
-                    aria-label="计算进度"
-                  />
-                </template>
+                <FactorMeter
+                  v-if="
+                    r.options?.source === 'factor' &&
+                    (factorProgress(r) != null || r.state === 'running')
+                  "
+                  :percent="factorProgress(r)"
+                  :stage="
+                    r.state === 'running' ? '计算与校验' : states[r.state]
+                  "
+                  :summary="r.state === 'running' ? r.last : undefined"
+                />
+                <span
+                  v-else-if="r.options?.source === 'factor'"
+                  class="muted"
+                  >{{ states[r.state] }}</span
+                >
                 <FinancialMeter
                   v-else-if="r.options?.source === 'f10'"
                   :run="r"

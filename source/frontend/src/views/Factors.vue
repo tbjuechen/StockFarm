@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FactorMeter from "../components/FactorMeter.vue";
 import { factorProgress, request, type Run } from "../api/processes";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
@@ -269,9 +270,8 @@ let timer: number,
   debounce: number,
   generation = 0;
 const progress = ref<Record<string, number | undefined>>({});
-function statusLabel(v: Version) {
-  const percent = v.run_id && active(v) ? progress.value[v.run_id] : undefined;
-  return labels[v.state] + (percent == null ? "" : " " + percent + "%");
+function percent(v: Version) {
+  return v.run_id && active(v) ? progress.value[v.run_id] : undefined;
 }
 async function refresh() {
   const [s, rows] = await Promise.all([
@@ -700,10 +700,14 @@ onUnmounted(() => {
             }}<span class="badge" :class="v.state">{{
               v.stale && v.current_release && !active(v)
                 ? "待更新"
-                : statusLabel(v)
+                : labels[v.state]
             }}</span>
           </div>
-          <code>{{ v.key }}</code>
+          <code>{{ v.key }}</code><FactorMeter
+            v-if="percent(v) != null"
+            stage="计算与校验"
+            :percent="percent(v)"
+          />
           <div v-if="v.coverage" class="muted">
             {{ formatDate(v.last_date) }} · 有效 {{ v.coverage.valid }} /
             {{ v.coverage.expected }}
@@ -826,7 +830,7 @@ onUnmounted(() => {
               <h2>
                 {{ current.name }}
                 <span class="badge" :class="current.state">{{
-                  statusLabel(current)
+                  labels[current.state]
                 }}</span>
               </h2>
               <select
@@ -853,6 +857,11 @@ onUnmounted(() => {
                 </option>
               </select>
             </div>
+            <FactorMeter
+              v-if="percent(current) != null"
+              stage="计算与校验"
+              :percent="percent(current)"
+            />
             <p class="muted">
               {{ current.key }} ·
               {{ current.auto_update ? "自动更新" : "手动更新" }} ·
