@@ -17,7 +17,7 @@ const data = ref<BenchmarkSnapshot>();
 const templateId = ref<"light" | "medium" | "heavy">("medium");
 const months = ref<0 | 12 | 36 | 60>(12);
 const factorCount = ref<number>(1);
-const factorPresets = [1, 4, 10, 20, 50, 100];
+const factorPresets = [1, 10, 50, 100];
 const includeWrite = ref(true);
 const submitting = ref(false);
 const resizing = ref(false);
@@ -422,51 +422,47 @@ onUnmounted(() => {
       </div>
 
       <div class="controls">
-        <label>
-          历史范围
+        <label class="field">
+          <span>历史范围</span>
           <select v-model.number="months" :disabled="!!active">
             <option :value="12">最近 12 个月</option>
             <option :value="36">最近 36 个月</option>
             <option :value="60">最近 60 个月</option>
-            <option :value="0">全部可用历史</option>
+            <option :value="0">全部历史</option>
           </select>
         </label>
-        <label>
-          模拟因子数（由上方常驻池分片消费）
-          <div class="count-picker">
-            <select
-              v-model.number="factorCount"
+        <div class="field">
+          <span>压测因子数</span>
+          <input
+            v-model.number="factorCount"
+            type="number"
+            min="1"
+            max="100"
+            class="count-input"
+            aria-label="压测因子数"
+            :disabled="!!active"
+          />
+          <div class="preset-group" role="group" aria-label="快捷因子数">
+            <button
+              v-for="n in factorPresets"
+              :key="n"
+              type="button"
+              class="preset-btn"
+              :class="{ active: factorCount === n }"
               :disabled="!!active"
-              aria-label="常用因子数量"
+              @click="factorCount = n"
             >
-              <option v-for="n in factorPresets" :key="n" :value="n">
-                {{ n }} 个因子
-              </option>
-              <option
-                v-if="!factorPresets.includes(factorCount)"
-                :value="factorCount"
-              >
-                {{ factorCount }} 个因子
-              </option>
-            </select>
-            <input
-              v-model.number="factorCount"
-              type="number"
-              min="1"
-              max="100"
-              class="count-input"
-              aria-label="自定义因子数量"
-              :disabled="!!active"
-            />
+              {{ n }}
+            </button>
           </div>
-        </label>
+        </div>
         <label class="check-label">
           <input
             v-model="includeWrite"
             type="checkbox"
             :disabled="!!active"
           />
-          包含分块压缩落盘与摘要校验
+          含压缩落盘校验
         </label>
         <div class="control-actions">
           <button
@@ -853,18 +849,20 @@ onUnmounted(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 16px;
-  padding: 12px;
+  gap: 10px 16px;
+  padding: 10px 14px;
   border-radius: 10px;
   background: #f5faf9;
   border: 1px solid #e1ecea;
 }
-.controls label {
-  display: flex;
+.controls .field,
+.controls .check-label {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 13px;
   color: #36525b;
+  white-space: nowrap;
 }
 .pool-picker {
   display: flex;
@@ -876,20 +874,49 @@ onUnmounted(() => {
 .pool-picker select,
 .controls select,
 .count-input {
-  padding: 5px 8px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 9px;
   border-radius: 7px;
   border: 1px solid #c9dcd9;
   background: #fff;
   color: #16333b;
-}
-.count-picker {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  font-size: 13px;
 }
 .count-input {
-  width: 64px;
+  width: 62px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
+}
+.preset-group {
+  display: inline-flex;
+  border: 1px solid #c9dcd9;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #fff;
+}
+.preset-btn {
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-right: 1px solid #e1ecea;
+  background: transparent;
+  color: #46626b;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.preset-btn:last-child {
+  border-right: none;
+}
+.preset-btn.active {
+  background: #e3f5ef;
+  color: #08775f;
+  font-weight: 600;
+}
+.preset-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 .stat-sub progress,
 .slot-job :deep(progress),
@@ -902,6 +929,10 @@ onUnmounted(() => {
 }
 .control-actions {
   margin-left: auto;
+}
+.control-actions button {
+  height: 34px;
+  padding: 0 16px;
 }
 .live-bench {
   margin-top: 14px;
