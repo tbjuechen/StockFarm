@@ -78,6 +78,7 @@ class BenchmarkRequest(BaseModel):
     months: Literal[0, 12, 36, 60] = 12
     factor_count: int = Field(default=1, ge=1, le=100)
     include_write: bool = True
+    use_cache: bool = True
 
 
 class PoolConfig(BaseModel):
@@ -347,6 +348,7 @@ async def benchmark_run(request: Request, body: BenchmarkRequest):
         months=body.months,
         factor_count=body.factor_count,
         include_write=body.include_write,
+        use_cache=body.use_cache,
     )
 
 

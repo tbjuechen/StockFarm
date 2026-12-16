@@ -97,6 +97,7 @@ class BenchmarkSession:
         self.root = root
         self.formula = str(payload["formula"])
         self.include_write = bool(payload.get("include_write", True))
+        self.use_cache = bool(payload.get("use_cache", True))
         self.temp_dir = Path(str(payload["temp_dir"]))
         self.shard_path = payload.get("shard_path")
         self.tree = parse(self.formula)
@@ -125,7 +126,7 @@ class BenchmarkSession:
                 slots_map = dict(
                     db.execute("SELECT security_id,slot_id FROM security_slots")
                 )
-            if slots_map and active_sec.issubset(slots_map):
+            if self.use_cache and slots_map and active_sec.issubset(slots_map):
                 candidate = self._stack.enter_context(
                     panel_cache.preview_reader(
                         root, state, self.days, max(slots_map.values()) + 1, self.fields
@@ -538,6 +539,7 @@ class FactorBenchmark:
         months: int = 12,
         factor_count: int = 1,
         include_write: bool = True,
+        use_cache: bool = True,
     ) -> dict[str, object]:
         if template_id not in TEMPLATES:
             raise ValueError("未知压测模板")
@@ -577,6 +579,7 @@ class FactorBenchmark:
             "done_shards": 0,
             "pool_workers": self.worker.pool_size,
             "include_write": include_write,
+            "use_cache": use_cache,
             "started_at": started_at,
             "overall_percent": 0.0,
             "peak_rss": 0,
@@ -584,7 +587,13 @@ class FactorBenchmark:
         }
         self._task = asyncio.create_task(
             self._run_suite(
-                tpl, months, factor_count, include_write, run_id, started_at
+                tpl,
+                months,
+                factor_count,
+                include_write,
+                use_cache,
+                run_id,
+                started_at,
             )
         )
         return self.snapshot()
@@ -607,6 +616,7 @@ class FactorBenchmark:
         months: int,
         factor_count: int,
         include_write: bool,
+        use_cache: bool,
         run_id: str,
         started_at: int,
     ) -> None:
@@ -692,6 +702,7 @@ class FactorBenchmark:
                             "formula": tpl.formula,
                             "months": months,
                             "include_write": include_write,
+                            "use_cache": use_cache,
                             "temp_dir": tmp_dir,
                             "shard_path": str(shard_path),
                             "worker_index": slot,
@@ -915,6 +926,7 @@ class FactorBenchmark:
                     "days": days_count,
                     "stocks": stocks_count,
                     "include_write": include_write,
+                    "use_cache": use_cache,
                     "cache_hit": all(bool(r["cache_hit"]) for r in shard_results),
                     "started_at": started_at,
                     "finished_at": finished_at,
@@ -944,6 +956,7 @@ class FactorBenchmark:
                     "days": 0,
                     "stocks": 0,
                     "include_write": include_write,
+                    "use_cache": use_cache,
                     "cache_hit": False,
                     "started_at": started_at,
                     "finished_at": finished_at,

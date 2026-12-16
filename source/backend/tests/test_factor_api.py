@@ -424,8 +424,33 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         assert second["template_id"] == "heavy"
         assert second["factor_count"] == 1
         assert second["cache_hit"] is True
+        assert second["use_cache"] is True
         assert cur["pool"]["slots"][0]["pid"] == first_pids[0]
         assert cur["cache"]["exists"] is True and cur["cache"]["fresh"] is True
+
+        # Explicitly disabling cache must bypass _market.db even when fresh.
+        res3 = client.post(
+            URL + "/benchmark/run",
+            json={
+                "template_id": "light",
+                "months": 12,
+                "factor_count": 1,
+                "include_write": False,
+                "use_cache": False,
+            },
+        )
+        assert res3.status_code == 202
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            cur = client.get(URL + "/benchmark").json()
+            if cur["active"] is None and len(cur["history"]) >= 3:
+                break
+            time.sleep(0.05)
+        third = cur["history"][0]
+        assert third["state"] == "succeeded"
+        assert third["use_cache"] is False
+        assert third["cache_hit"] is False
+        assert cur["cache"]["fresh"] is True
 
         # Cancel when idle is safe and returns snapshot.
         assert client.post(URL + "/benchmark/cancel").status_code == 202

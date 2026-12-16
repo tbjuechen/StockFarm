@@ -142,6 +142,7 @@ export interface ActiveBenchmark {
   done_shards: number;
   pool_workers: number;
   include_write: boolean;
+  use_cache?: boolean;
   started_at: number;
   elapsed_ms: number;
   overall_percent: number;
@@ -163,6 +164,7 @@ export interface BenchmarkRecord {
   days: number;
   stocks: number;
   include_write: boolean;
+  use_cache?: boolean;
   cache_hit: boolean;
   started_at: number;
   finished_at: number;

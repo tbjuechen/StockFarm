@@ -19,6 +19,7 @@ const templateId = ref<"light" | "medium" | "heavy">("medium");
 const months = ref<0 | 12 | 36 | 60>(12);
 const factorCount = ref<number>(1);
 const factorPresets = [1, 10, 50, 100];
+const useCache = ref(true);
 const includeWrite = ref(true);
 const submitting = ref(false);
 const resizing = ref(false);
@@ -151,6 +152,7 @@ async function startBenchmark() {
       months: months.value,
       factor_count: count,
       include_write: includeWrite.value,
+      use_cache: useCache.value,
     });
     clearPoll();
     timer = window.setTimeout(poll, 600);
@@ -418,13 +420,21 @@ onUnmounted(() => {
             <span class="level-tag" :class="t.id">{{ t.level }}</span>
             <span
               class="pill"
-              :class="templateCached(t) ? 'ok' : 'warn'"
+              :class="!useCache ? 'neutral' : templateCached(t) ? 'ok' : 'warn'"
               :title="
-                templateCached(t)
-                  ? '所需字段与复权已在 _market.db 命中'
-                  : '压测将从 daily.db 只读加载缺失字段'
+                !useCache
+                  ? '已关闭行情缓存，本次压测将强制从 daily.db 直读'
+                  : templateCached(t)
+                    ? '所需字段与复权已在 _market.db 命中'
+                    : '压测将从 daily.db 只读加载缺失字段'
               "
-              >{{ templateCached(t) ? "缓存命中" : "直读行情" }}</span
+              >{{
+                !useCache
+                  ? "强制直读"
+                  : templateCached(t)
+                    ? "缓存命中"
+                    : "直读行情"
+              }}</span
             >
           </div>
           <div class="tpl-name">{{ t.name }}</div>
@@ -472,6 +482,14 @@ onUnmounted(() => {
         </div>
         <label class="check-label">
           <input
+            v-model="useCache"
+            type="checkbox"
+            :disabled="!!active"
+          />
+          使用行情缓存
+        </label>
+        <label class="check-label">
+          <input
             v-model="includeWrite"
             type="checkbox"
             :disabled="!!active"
@@ -507,7 +525,8 @@ onUnmounted(() => {
             <span class="muted">
               · 模拟 {{ active.factor_count }} 个因子 ·
               {{ fmtMonths(active.months) }} · {{ active.pool_workers }} Worker
-              池 · 已耗时 {{ fmtSec(active.elapsed_ms) }}
+              池<template v-if="active.use_cache === false"> · 禁用缓存</template>
+              · 已耗时 {{ fmtSec(active.elapsed_ms) }}
             </span>
           </div>
           <div class="live-peaks">
@@ -560,8 +579,27 @@ onUnmounted(() => {
                 <span
                   v-if="r.state === 'succeeded'"
                   class="pill"
-                  :class="r.cache_hit ? 'ok' : 'warn'"
-                  >{{ r.cache_hit ? "缓存命中" : "直读日 K" }}</span
+                  :class="
+                    r.cache_hit
+                      ? 'ok'
+                      : r.use_cache === false
+                        ? 'neutral'
+                        : 'warn'
+                  "
+                  :title="
+                    r.cache_hit
+                      ? '读取 _market.db 列式行情缓存'
+                      : r.use_cache === false
+                        ? '手动关闭行情缓存，直接读取 daily.db'
+                        : '缓存未命中，直接读取 daily.db'
+                  "
+                  >{{
+                    r.cache_hit
+                      ? "缓存命中"
+                      : r.use_cache === false
+                        ? "强制直读"
+                        : "直读日 K"
+                  }}</span
                 >
                 <span v-else class="muted">—</span>
               </td>
