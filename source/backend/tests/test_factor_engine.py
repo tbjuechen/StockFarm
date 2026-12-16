@@ -474,3 +474,73 @@ def test_batch_panel_reuses_warm_cache_and_merges_new_fields(tmp_path, monkeypat
     assert not market_reads
     assert set(batch.inputs) == {"close", "volume"}
     assert all(k in batch.memo for k in memo_before)
+
+
+def test_sliding_rolling_fast_paths_match_reference_and_edge_cases(monkeypatch):
+    import numpy as np
+
+    from stockfarm.services.factors import builtin, calculate
+    from stockfarm.services.factors.formula import parse
+
+    rng = np.random.default_rng(123)
+    rows, cols = 100, 12
+    close = rng.uniform(5.0, 80.0, size=(rows, cols))
+    volume = rng.uniform(1e3, 1e7, size=(rows, cols))
+    mask = np.zeros((rows, cols), dtype=np.uint8)
+
+    # Column 0: random NaN/suspended entries
+    mask[[12, 47, 83], 0] = 2
+    # Column 1: constant sub-window after a spike (must yield exact 0 STD / NaN CORR)
+    close[0, 1] = 999.0
+    close[1:, 1] = 12.34
+    # Column 2: huge early spike followed by tiny local variation (cancellation guard)
+    close[0, 2] = 1e12
+    close[1:, 2] = 10.0 + np.linspace(0.0, 0.05, rows - 1)
+    volume[0, 2] = 1e12
+    volume[1:, 2] = 20.0 + np.sin(np.arange(rows - 1)) * 0.01
+    # Column 3 & 4: extreme magnitudes (1e-100 and 1e100)
+    close[:, 3] = 1e-100 * (1.0 + np.linspace(0.0, 0.1, rows))
+    volume[:, 3] = 1e-100 * (2.0 + np.cos(np.arange(rows)) * 0.1)
+    close[:, 4] = 1e100 * (1.0 + np.linspace(0.0, 0.1, rows))
+    volume[:, 4] = 1e100 * (2.0 + np.cos(np.arange(rows)) * 0.1)
+    # Column 5: all suspended
+    mask[:, 5] = 2
+
+    close[mask != 0] = np.nan
+    volume[mask != 0] = np.nan
+    inputs = {"close": (close, mask.copy()), "volume": (volume, mask.copy())}
+
+    formulas = [
+        "CORR(RET(close, 1), volume, 20)",
+        "COV(close, volume, 15)",
+        "STD(close, 20)",
+        "MA(close, 35)",
+        "SUM(volume, 35)",
+        "RANK(TS_RANK(CORR(RET(close, 1), volume, 20), 20))",
+    ]
+
+    for expr in formulas:
+        tree = parse(expr)
+        fast_val, fast_why = calculate.evaluate(tree, inputs, mask, start=20, trim=True)
+        # Force fallback to reference builtin loop via passthrough wrappers.
+        with monkeypatch.context() as m:
+            for name in ("corr", "cov", "std", "ma", "sum"):
+                orig = builtin.REGISTRY[name]
+                m.setitem(
+                    builtin.REGISTRY,
+                    name,
+                    builtin.Operator(
+                        orig.label, orig.kind, lambda *a, _f=orig.fn: _f(*a)
+                    ),
+                )
+            ref_val, ref_why = calculate.evaluate(
+                tree, inputs, mask, start=20, trim=True
+            )
+        np.testing.assert_array_equal(fast_why, ref_why)
+        np.testing.assert_allclose(
+            fast_val, ref_val, rtol=1e-10, atol=1e-12, equal_nan=True
+        )
+
+    # Constant sub-window after spike must produce exact 0.0 STD.
+    std_val, _ = calculate.evaluate(parse("STD(close, 10)"), inputs, mask)
+    assert np.all(std_val[15:, 1] == 0.0)

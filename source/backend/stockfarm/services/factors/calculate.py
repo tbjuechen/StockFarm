@@ -4,7 +4,7 @@ from time import monotonic
 
 import numpy as np
 
-from .builtin import NUMPY, REGISTRY
+from .builtin import CORR, COV, MA, NUMPY, REGISTRY, STD, SUM
 from .formula import CROSS, LAG, PAIR, WINDOW
 
 VALID, OUTSIDE, SUSPENDED, MISSING, UNVERIFIED, SHORT, INVALID = range(7)
@@ -17,6 +17,219 @@ REASONS = (
     "窗口不足",
     "算术异常",
 )
+
+_BUILTIN_FAST = {
+    "corr": CORR,
+    "cov": COV,
+    "std": STD,
+    "ma": MA,
+    "sum": SUM,
+}
+
+
+def _sliding_sum(x, reason, c_begin: int, t: int, out_val, out_why, pulse, label: str):
+    """O(N) sliding-row sum for large windows and output lengths."""
+    n = len(x)
+    out_rows = n - c_begin
+    start = c_begin - t + 1
+    sub = x[start:]
+    bad_m = ~np.isfinite(sub)
+    safe = np.where(bad_m, 0.0, sub)
+    cur = safe[:t].sum(axis=0)
+    bc = bad_m[:t].sum(axis=0, dtype=np.int32)
+    for k in range(out_rows):
+        if k > 0:
+            out_x = safe[k - 1]
+            cur += safe[t - 1 + k]
+            cur -= out_x
+            bc += bad_m[t - 1 + k]
+            bc -= bad_m[k - 1]
+            # Re-accumulate any column where an outgoing spike could leave rounding drift.
+            spiked = np.flatnonzero(
+                (bc == 0) & (np.abs(out_x) > 1e3 * np.maximum(np.abs(cur), 1.0))
+            )
+            if len(spiked):
+                cur[spiked] = safe[k : k + t, spiked].sum(axis=0)
+        out_val[k] = np.where(bc == 0, cur, np.nan)
+        out_why[k] = reason[start + k : start + k + t].max(axis=0)
+        if pulse is not None:
+            pulse(label, k + 1, out_rows)
+
+
+def _sliding_std(x, reason, c_begin: int, t: int, out_val, out_why, pulse, label: str):
+    """O(N) scaled sliding-row population std with cancellation fallback."""
+    n = len(x)
+    out_rows = n - c_begin
+    start = c_begin - t + 1
+    sx = x[start:]
+    bad_m = ~np.isfinite(sx)
+    dx = np.where(bad_m, 0.0, sx)
+    mx = np.max(np.abs(dx), axis=0)
+    scale = np.where(mx > 0, mx, 1.0)
+    dx /= scale
+    # Shift by first finite value per column to minimize cancellation.
+    first_idx = np.argmax(~bad_m, axis=0)
+    anchor = dx[first_idx, np.arange(dx.shape[1])]
+    dx -= anchor
+    dx[bad_m] = 0.0
+
+    chg = np.empty(dx.shape, dtype=np.uint8)
+    chg[0] = 0
+    np.not_equal(sx[1:], sx[:-1], out=chg[1:])
+
+    sum_x = dx[:t].sum(axis=0)
+    sum_xx = np.einsum("ij,ij->j", dx[:t], dx[:t])
+    bc = bad_m[:t].sum(axis=0, dtype=np.int32)
+    cx = chg[1:t].sum(axis=0, dtype=np.int32)
+    inv_t = 1.0 / t
+
+    for k in range(out_rows):
+        if k > 0:
+            in_i = t - 1 + k
+            out_i = k - 1
+            in_x = dx[in_i]
+            out_x = dx[out_i]
+            sum_x += in_x
+            sum_x -= out_x
+            sum_xx += in_x * in_x
+            sum_xx -= out_x * out_x
+            bc += bad_m[in_i]
+            bc -= bad_m[out_i]
+            cx += chg[in_i]
+            cx -= chg[k]
+            spiked = np.flatnonzero(
+                (bc == 0) & (out_x * out_x > 1e4 * np.maximum(sum_xx, 1e-30))
+            )
+            if len(spiked):
+                w = dx[k : k + t, spiked]
+                sum_x[spiked] = w.sum(axis=0)
+                sum_xx[spiked] = np.einsum("ij,ij->j", w, w)
+        vx = sum_xx - sum_x * sum_x * inv_t
+        res = np.sqrt(np.maximum(vx * inv_t, 0.0)) * scale
+        res[cx == 0] = 0.0
+        res[bc > 0] = np.nan
+        # Guard against catastrophic cancellation when a column has a large prior spike.
+        retry = np.flatnonzero((bc == 0) & (cx > 0) & (vx < 1e-8 * sum_xx))
+        if len(retry):
+            res[retry] = STD(sx[k : k + t, retry])
+        out_val[k] = res
+        out_why[k] = reason[start + k : start + k + t].max(axis=0)
+        if pulse is not None:
+            pulse(label, k + 1, out_rows)
+
+
+def _sliding_pair(
+    op: str, x, y, reason, c_begin: int, t: int, out_val, out_why, pulse, label: str
+):
+    """O(N) scaled sliding-row CORR / COV with cancellation fallback."""
+    n = len(x)
+    out_rows = n - c_begin
+    start = c_begin - t + 1
+    sx = x[start:]
+    sy = y[start:]
+    bad_m = ~(np.isfinite(sx) & np.isfinite(sy))
+    dx = np.where(bad_m, 0.0, sx)
+    dy = np.where(bad_m, 0.0, sy)
+    mx = np.max(np.abs(dx), axis=0)
+    my = np.max(np.abs(dy), axis=0)
+    scale_x = np.where(mx > 0, mx, 1.0)
+    scale_y = np.where(my > 0, my, 1.0)
+    dx /= scale_x
+    dy /= scale_y
+    cols_idx = np.arange(dx.shape[1])
+    first_idx = np.argmax(~bad_m, axis=0)
+    dx -= dx[first_idx, cols_idx]
+    dy -= dy[first_idx, cols_idx]
+    dx[bad_m] = 0.0
+    dy[bad_m] = 0.0
+
+    chg_x = np.empty(dx.shape, dtype=np.uint8)
+    chg_x[0] = 0
+    np.not_equal(sx[1:], sx[:-1], out=chg_x[1:])
+    chg_y = np.empty(dy.shape, dtype=np.uint8)
+    chg_y[0] = 0
+    np.not_equal(sy[1:], sy[:-1], out=chg_y[1:])
+
+    sum_x = dx[:t].sum(axis=0)
+    sum_y = dy[:t].sum(axis=0)
+    sum_xx = np.einsum("ij,ij->j", dx[:t], dx[:t])
+    sum_yy = np.einsum("ij,ij->j", dy[:t], dy[:t])
+    sum_xy = np.einsum("ij,ij->j", dx[:t], dy[:t])
+    bc = bad_m[:t].sum(axis=0, dtype=np.int32)
+    cx = chg_x[1:t].sum(axis=0, dtype=np.int32)
+    cy = chg_y[1:t].sum(axis=0, dtype=np.int32)
+    inv_t = 1.0 / t
+    is_corr = op == "corr"
+    ref_fn = CORR if is_corr else COV
+
+    for k in range(out_rows):
+        if k > 0:
+            in_i = t - 1 + k
+            out_i = k - 1
+            in_x = dx[in_i]
+            out_x = dx[out_i]
+            in_y = dy[in_i]
+            out_y = dy[out_i]
+            sum_x += in_x
+            sum_x -= out_x
+            sum_y += in_y
+            sum_y -= out_y
+            sum_xx += in_x * in_x
+            sum_xx -= out_x * out_x
+            sum_yy += in_y * in_y
+            sum_yy -= out_y * out_y
+            sum_xy += in_x * in_y
+            sum_xy -= out_x * out_y
+            bc += bad_m[in_i]
+            bc -= bad_m[out_i]
+            cx += chg_x[in_i]
+            cx -= chg_x[k]
+            cy += chg_y[in_i]
+            cy -= chg_y[k]
+            spiked = np.flatnonzero(
+                (bc == 0)
+                & (
+                    (out_x * out_x > 1e4 * np.maximum(sum_xx, 1e-30))
+                    | (out_y * out_y > 1e4 * np.maximum(sum_yy, 1e-30))
+                )
+            )
+            if len(spiked):
+                wx = dx[k : k + t, spiked]
+                wy = dy[k : k + t, spiked]
+                sum_x[spiked] = wx.sum(axis=0)
+                sum_y[spiked] = wy.sum(axis=0)
+                sum_xx[spiked] = np.einsum("ij,ij->j", wx, wx)
+                sum_yy[spiked] = np.einsum("ij,ij->j", wy, wy)
+                sum_xy[spiked] = np.einsum("ij,ij->j", wx, wy)
+        cv = sum_xy - sum_x * sum_y * inv_t
+        if is_corr:
+            vx = sum_xx - sum_x * sum_x * inv_t
+            vy = sum_yy - sum_y * sum_y * inv_t
+            denom = np.sqrt(np.maximum(vx, 0.0) * np.maximum(vy, 0.0))
+            res = np.clip(cv / denom, -1.0, 1.0)
+            res[(denom <= 0) | (bc > 0) | (cx == 0) | (cy == 0)] = np.nan
+            retry = np.flatnonzero(
+                (bc == 0)
+                & (cx > 0)
+                & (cy > 0)
+                & ((vx < 1e-8 * sum_xx) | (vy < 1e-8 * sum_yy))
+            )
+        else:
+            res = (cv * inv_t) * scale_x * scale_y
+            res[(cx == 0) | (cy == 0)] = 0.0
+            res[bc > 0] = np.nan
+            retry = np.flatnonzero(
+                (bc == 0)
+                & (cx > 0)
+                & (cy > 0)
+                & (np.abs(cv) < 1e-8 * np.sqrt(sum_xx * sum_yy))
+            )
+        if len(retry):
+            res[retry] = ref_fn(sx[k : k + t, retry], sy[k : k + t, retry])
+        out_val[k] = res
+        out_why[k] = reason[start + k : start + k + t].max(axis=0)
+        if pulse is not None:
+            pulse(label, k + 1, out_rows)
 
 
 def evaluate(
@@ -97,18 +310,71 @@ def evaluate(
                     reason = np.where(reason, reason, other)
                 begin = max(t - 1, req_start)
                 total_steps = max(1, total_rows - begin)
-                for g in range(begin, total_rows):
-                    out_i = g - req_start
-                    c_i = g - child_start
-                    window = slice(c_i - t + 1, c_i + 1)
-                    result[out_i] = (
-                        kernel.fn(x[window], y[window])
-                        if op in PAIR
-                        else kernel.fn(x[window])
+                out_off = begin - req_start
+                c_begin = begin - child_start
+                fast_ok = (
+                    op in _BUILTIN_FAST
+                    and kernel.fn is _BUILTIN_FAST[op]
+                    and begin < total_rows
+                    and (total_rows - begin) >= 2
+                )
+                label = f"{op.upper()}({t})"
+                p_cb = pulse if progress is not None else None
+                if fast_ok and op in ("corr", "cov") and t >= 3:
+                    _sliding_pair(
+                        op,
+                        x,
+                        y,
+                        reason,
+                        c_begin,
+                        t,
+                        result[out_off:],
+                        why[out_off:],
+                        p_cb,
+                        label,
                     )
-                    why[out_i] = reason[window].max(axis=0)
-                    if progress is not None:
-                        pulse(f"{op.upper()}({t})", g - begin + 1, total_steps)
+                elif fast_ok and op == "std" and t >= 3:
+                    _sliding_std(
+                        x,
+                        reason,
+                        c_begin,
+                        t,
+                        result[out_off:],
+                        why[out_off:],
+                        p_cb,
+                        label,
+                    )
+                elif (
+                    fast_ok
+                    and op in ("ma", "sum")
+                    and t >= 32
+                    and (total_rows - begin) >= 32
+                ):
+                    _sliding_sum(
+                        x,
+                        reason,
+                        c_begin,
+                        t,
+                        result[out_off:],
+                        why[out_off:],
+                        p_cb,
+                        label,
+                    )
+                    if op == "ma":
+                        result[out_off:] /= t
+                else:
+                    for g in range(begin, total_rows):
+                        out_i = g - req_start
+                        c_i = g - child_start
+                        window = slice(c_i - t + 1, c_i + 1)
+                        result[out_i] = (
+                            kernel.fn(x[window], y[window])
+                            if op in PAIR
+                            else kernel.fn(x[window])
+                        )
+                        why[out_i] = reason[window].max(axis=0)
+                        if progress is not None:
+                            pulse(label, g - begin + 1, total_steps)
         else:
             why = reason.copy()
             if op in NUMPY:
