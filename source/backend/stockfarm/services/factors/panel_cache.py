@@ -168,7 +168,7 @@ def _decompress_array(
     buf = decompressor.decompress(blob)
     arr = np.frombuffer(buf, dtype=dtype, count=rows * cols).reshape(rows, cols)
     if cols == width:
-        return arr.copy()
+        return arr
     out = np.full((rows, width), fill, dtype=dtype)
     out[:, :cols] = arr
     return out
@@ -635,9 +635,13 @@ class CachedMarketReader:
         offset = 0
         self._read_into(self._db, groups, mask, mult, scaled, offset)
         inputs = {}
+        remaining: dict[str, int] = defaultdict(int)
+        for name in self.names:
+            remaining[name.removeprefix("adj_")] += 1
         for name in self.names:
             field = name.removeprefix("adj_")
-            data = scaled[field].copy()
+            remaining[field] -= 1
+            data = scaled[field].copy() if remaining[field] > 0 else scaled[field]
             why = mask.copy()
             if field in PRICES and name.startswith("adj_"):
                 data *= mult

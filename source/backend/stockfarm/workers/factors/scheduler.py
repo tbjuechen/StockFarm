@@ -1167,7 +1167,75 @@ class FactorWorker:
             if run.pid is None:
                 run.pid = proc.pid
             assert proc.stdin is not None and proc.stdout is not None
+            session_open = False
+
+            async def _read_event():
+                nonlocal first_error
+                while True:
+                    read_task = asyncio.create_task(proc.stdout.readline())
+                    stop_task = asyncio.create_task(run.stop.wait())
+                    try:
+                        await asyncio.wait(
+                            [read_task, stop_task],
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if run.stop.is_set():
+                            read_task.cancel()
+                            await asyncio.gather(read_task, return_exceptions=True)
+                            await _shutdown_process(proc)
+                            if self._pool[slot] is proc:
+                                self._pool[slot] = None
+                            return None
+                        raw = read_task.result()
+                    finally:
+                        stop_task.cancel()
+                        await asyncio.gather(stop_task, return_exceptions=True)
+                    if not raw:
+                        await proc.wait()
+                        if self._pool[slot] is proc:
+                            self._pool[slot] = None
+                        if first_error is None:
+                            first_error = (
+                                "ERROR",
+                                f"分片计算进程异常退出 ({proc.returncode})",
+                            )
+                        return None
+                    text = raw.decode(errors="replace").strip()
+                    if not text.startswith("SF_EVENT "):
+                        continue
+                    return json.loads(text.removeprefix("SF_EVENT "))
+
             try:
+                open_payload = {
+                    "shard_path": str(shard_path),
+                    "spec": {
+                        "version_id": plan["version_id"],
+                        "formula": plan["formula"],
+                        "bindings": plan["bindings"],
+                        "state": plan["state"],
+                        "upstream": plan["upstream"],
+                    },
+                }
+                proc.stdin.write(
+                    (
+                        "SHARD_OPEN "
+                        + json.dumps(open_payload, ensure_ascii=False)
+                        + "\n"
+                    ).encode()
+                )
+                await proc.stdin.drain()
+                ready_ev = await _read_event()
+                if ready_ev is None:
+                    return
+                if ready_ev.get("kind") != "session_ready":
+                    if first_error is None:
+                        first_error = (
+                            str(ready_ev.get("code") or "ERROR"),
+                            str(ready_ev.get("message") or "分片会话初始化失败"),
+                        )
+                    return
+                session_open = True
+
                 while shards and first_error is None:
                     if run.stop.is_set() or self.busy():
                         break
@@ -1183,58 +1251,18 @@ class FactorWorker:
                         "run_id": run.id,
                         "shard": label,
                     }
-                    payload = {
-                        "shard_path": str(shard_path),
-                        "spec": {
-                            "version_id": plan["version_id"],
-                            "formula": plan["formula"],
-                            "bindings": plan["bindings"],
-                            "state": plan["state"],
-                            "upstream": plan["upstream"],
-                            "months": chunk_months,
-                        },
-                    }
                     proc.stdin.write(
                         (
-                            "SHARD " + json.dumps(payload, ensure_ascii=False) + "\n"
+                            "SHARD_RUN " + json.dumps({"months": chunk_months}) + "\n"
                         ).encode()
                     )
                     await proc.stdin.drain()
 
                     finished_shard = False
                     while True:
-                        read_task = asyncio.create_task(proc.stdout.readline())
-                        stop_task = asyncio.create_task(run.stop.wait())
-                        try:
-                            await asyncio.wait(
-                                [read_task, stop_task],
-                                return_when=asyncio.FIRST_COMPLETED,
-                            )
-                            if run.stop.is_set():
-                                read_task.cancel()
-                                await asyncio.gather(read_task, return_exceptions=True)
-                                await _shutdown_process(proc)
-                                if self._pool[slot] is proc:
-                                    self._pool[slot] = None
-                                return
-                            raw = read_task.result()
-                        finally:
-                            stop_task.cancel()
-                            await asyncio.gather(stop_task, return_exceptions=True)
-                        if not raw:
-                            await proc.wait()
-                            if self._pool[slot] is proc:
-                                self._pool[slot] = None
-                            if first_error is None:
-                                first_error = (
-                                    "ERROR",
-                                    f"分片计算进程异常退出 ({proc.returncode})",
-                                )
+                        event = await _read_event()
+                        if event is None:
                             return
-                        text = raw.decode(errors="replace").strip()
-                        if not text.startswith("SF_EVENT "):
-                            continue
-                        event = json.loads(text.removeprefix("SF_EVENT "))
                         kind = event.get("kind")
                         if kind == "shard_month":
                             done_months += 1
@@ -1268,6 +1296,33 @@ class FactorWorker:
                     if not finished_shard:
                         return
             finally:
+                if (
+                    session_open
+                    and proc.returncode is None
+                    and not run.stop.is_set()
+                    and proc.stdin is not None
+                    and not proc.stdin.is_closing()
+                ):
+                    try:
+                        proc.stdin.write(b"SESSION_END\n")
+                        await proc.stdin.drain()
+                        while True:
+                            raw = await asyncio.wait_for(proc.stdout.readline(), 3.0)
+                            if not raw:
+                                break
+                            line = raw.decode(errors="replace").strip()
+                            if (
+                                line.startswith("SF_EVENT ")
+                                and json.loads(line.removeprefix("SF_EVENT ")).get(
+                                    "kind"
+                                )
+                                == "session_closed"
+                            ):
+                                break
+                    except (OSError, TimeoutError, json.JSONDecodeError):
+                        await _shutdown_process(proc)
+                        if self._pool[slot] is proc:
+                            self._pool[slot] = None
                 self.slot_jobs.pop(slot, None)
                 active_procs.pop(slot, None)
 

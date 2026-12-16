@@ -635,6 +635,125 @@ def plan_job(root, job_id):
         }
 
 
+class ShardSession:
+    """Reusable read-only market/cache/upstream handles for one sharded job in a worker."""
+
+    def __init__(self, root: Path, spec: dict[str, object], shard_path: Path):
+        self.root = root
+        self.formula = str(spec["formula"])
+        self.bindings = dict(spec["bindings"])
+        self.state = spec["state"]
+        self.upstream = dict(spec["upstream"])
+        self.tree = parse(self.formula, self.bindings)
+        self.fields = self.tree.names.intersection(FIELDS)
+        self._stack = ExitStack()
+        self.cached_reader = None
+        self.direct_reader = None
+        self.sources = {}
+        self.out = None
+        self.compressor = zstd.ZstdCompressor(level=1, threads=0)
+        try:
+            with store(root) as market:
+                market.execute("BEGIN")
+                if self.state != cursor(market):
+                    raise RetryableFactorError("STALE_INPUT", "行情已变化，等待重算")
+                self.days = checked_days(market)
+            self.groups = months(self.days)
+            all_months = list(self.groups.keys())
+            self.month_pos = {m: idx for idx, m in enumerate(all_months)}
+
+            with registry.catalog(root) as db:
+                mapping = dict(
+                    db.execute("SELECT security_id,slot_id FROM security_slots")
+                )
+                for key, dep in self.bindings.items():
+                    rel_id = self.upstream[dep]
+                    self.sources[key] = (
+                        self._stack.enter_context(tiles.blocks(root, dep)),
+                        tiles.manifest(db, rel_id),
+                    )
+            if mapping:
+                candidate = self._stack.enter_context(
+                    panel_cache.preview_reader(
+                        root,
+                        self.state,
+                        self.days,
+                        max(mapping.values()) + 1,
+                        self.fields,
+                    )
+                )
+                if candidate is not None:
+                    self.cached_reader = candidate
+            if self.cached_reader is None:
+                market = self._stack.enter_context(store(root))
+                market.execute("PRAGMA cache_size=-131072")
+                market.execute("BEGIN")
+                if self.state != cursor(market):
+                    raise RetryableFactorError("STALE_INPUT", "行情已变化，等待重算")
+                self.direct_reader = Market(
+                    market, self.days, self.fields, slots=mapping or None
+                )
+            self.out = self._stack.enter_context(tiles.blocks_at(shard_path, True))
+            self._stack.enter_context(self.out)
+        except BaseException:
+            self._stack.close()
+            raise
+
+    def run_shard(
+        self,
+        target_months: list[int],
+        *,
+        on_month=None,
+        on_eval=None,
+    ) -> dict[int, tuple[str, dict]]:
+        shard_manifest: dict[int, tuple[str, dict]] = {}
+        tail = None
+        previous_idx: int | None = None
+        for month in target_months:
+            dates = self.groups[month]
+            pos = self.month_pos[month]
+            chunk = dates
+            if previous_idx is None or pos != previous_idx + 1:
+                first = bisect_left(self.days, dates[0])
+                chunk = self.days[max(0, first - self.tree.history) : first] + dates
+                tail = None
+            if self.cached_reader is not None:
+                inputs, mask = self.cached_reader.read(chunk)
+            else:
+                inputs, mask = self.direct_reader.read(chunk)
+            for key, (conn, parts) in self.sources.items():
+                inputs[key] = load_upstream(conn, parts, chunk, mask.shape[1])
+            tail = extend(tail, inputs, mask, self.tree.history)
+            eval_start = len(tail[1]) - len(dates)
+            eval_cb = (
+                (lambda label, sd, st, _m=month: on_eval(_m, label, sd, st))
+                if on_eval is not None
+                else None
+            )
+            values, why = evaluate(self.tree, *tail, start=eval_start, progress=eval_cb)
+            values, why = values[-len(dates) :], why[-len(dates) :]
+            stats = tiles.summary(dates, values, why, mask[-len(dates) :])
+            block = registry.uid()
+            tiles.save(
+                self.out,
+                block,
+                stats,
+                values,
+                why,
+                compressor=self.compressor,
+                commit=False,
+            )
+            tiles.verify(self.out, block, stats)
+            shard_manifest[month] = (block, stats)
+            previous_idx = pos
+            if on_month is not None:
+                on_month(month)
+        return shard_manifest
+
+    def close(self) -> None:
+        self._stack.close()
+
+
 def compute_shard(
     root: Path,
     spec: dict[str, object],
@@ -644,86 +763,13 @@ def compute_shard(
     on_eval=None,
 ) -> dict[int, tuple[str, dict]]:
     """Compute one month-range shard inside a resident worker into `shard_path`."""
-    formula = str(spec["formula"])
-    bindings = dict(spec["bindings"])
-    state = spec["state"]
-    upstream = dict(spec["upstream"])
-    target_months = [int(m) for m in spec["months"]]
-    tree = parse(formula, bindings)
-    fields = tree.names.intersection(FIELDS)
-
-    with store(root) as market, ExitStack() as connections:
-        market.execute("PRAGMA cache_size=-131072")
-        market.execute("PRAGMA mmap_size=268435456")
-        market.execute("BEGIN")
-        if state != cursor(market):
-            raise RetryableFactorError("STALE_INPUT", "行情已变化，等待重算")
-        days = checked_days(market)
-        groups = months(days)
-        sources = {}
-        with registry.catalog(root) as db:
-            mapping = dict(db.execute("SELECT security_id,slot_id FROM security_slots"))
-            for key, dep in bindings.items():
-                rel_id = upstream[dep]
-                sources[key] = (
-                    connections.enter_context(tiles.blocks(root, dep)),
-                    tiles.manifest(db, rel_id),
-                )
-        cached_reader = None
-        direct_reader = None
-        if mapping:
-            candidate = connections.enter_context(
-                panel_cache.preview_reader(
-                    root, state, days, max(mapping.values()) + 1, fields
-                )
-            )
-            if candidate is not None:
-                cached_reader = candidate
-        if cached_reader is None:
-            direct_reader = Market(market, days, fields, slots=mapping or None)
-
-        shard_manifest: dict[int, tuple[str, dict]] = {}
-        tail = None
-        previous_idx: int | None = None
-        all_months = list(groups.keys())
-        month_pos = {m: idx for idx, m in enumerate(all_months)}
-
-        with tiles.blocks_at(shard_path, True) as out, out:
-            compressor = zstd.ZstdCompressor(level=1, threads=0)
-            for month in target_months:
-                dates = groups[month]
-                pos = month_pos[month]
-                chunk = dates
-                if previous_idx is None or pos != previous_idx + 1:
-                    first = bisect_left(days, dates[0])
-                    chunk = days[max(0, first - tree.history) : first] + dates
-                    tail = None
-                if cached_reader is not None:
-                    inputs, mask = cached_reader.read(chunk)
-                else:
-                    inputs, mask = direct_reader.read(chunk)
-                for key, (conn, parts) in sources.items():
-                    inputs[key] = load_upstream(conn, parts, chunk, mask.shape[1])
-                tail = extend(tail, inputs, mask, tree.history)
-                eval_start = len(tail[1]) - len(dates)
-                eval_cb = (
-                    (lambda label, sd, st, _m=month: on_eval(_m, label, sd, st))
-                    if on_eval is not None
-                    else None
-                )
-                values, why = evaluate(tree, *tail, start=eval_start, progress=eval_cb)
-                values, why = values[-len(dates) :], why[-len(dates) :]
-                stats = tiles.summary(dates, values, why, mask[-len(dates) :])
-                block = registry.uid()
-                tiles.save(
-                    out, block, stats, values, why, compressor=compressor, commit=False
-                )
-                tiles.verify(out, block, stats)
-                shard_manifest[month] = (block, stats)
-                previous_idx = pos
-                if on_month is not None:
-                    on_month(month)
-    return shard_manifest
+    session = ShardSession(root, spec, shard_path)
+    try:
+        return session.run_shard(
+            [int(m) for m in spec["months"]], on_month=on_month, on_eval=on_eval
+        )
+    finally:
+        session.close()
 
 
 def finalize_sharded_job(

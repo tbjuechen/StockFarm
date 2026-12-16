@@ -90,92 +90,85 @@ def _emit(payload: dict[str, object]) -> None:
     print("SF_EVENT", json.dumps(payload, ensure_ascii=False), flush=True)
 
 
-def run_worker_benchmark(root: Path, payload: dict[str, object]) -> dict[str, object]:
-    """Execute one isolated benchmark pass (full or 6-month shard) in a worker."""
-    formula = str(payload["formula"])
-    month_limit = int(payload.get("months") or 0)
-    explicit_months = payload.get("months_list")
-    include_write = bool(payload.get("include_write", True))
-    temp_dir = Path(str(payload["temp_dir"]))
-    shard_path = payload.get("shard_path")
-    tree = parse(formula)
-    fields = tree.names.intersection(FIELDS)
+class BenchmarkSession:
+    """Reusable read-only handles and compressor for one benchmark run in a worker."""
 
-    total_start = perf_counter()
-    read_s = 0.0
-    eval_s = 0.0
-    write_s = 0.0
-    total_days = 0
-    stocks = 0
-    cache_hit = False
+    def __init__(self, root: Path, payload: dict[str, object]):
+        self.root = root
+        self.formula = str(payload["formula"])
+        self.include_write = bool(payload.get("include_write", True))
+        self.temp_dir = Path(str(payload["temp_dir"]))
+        self.shard_path = payload.get("shard_path")
+        self.tree = parse(self.formula)
+        self.fields = self.tree.names.intersection(FIELDS)
+        self._stack = ExitStack()
+        self.cached = None
+        self.reader = None
+        self.cache_hit = False
+        self.out = None
+        self.compressor = zstd.ZstdCompressor(level=1, threads=0)
+        self._shards_written = 0
+        try:
+            with store(root) as market:
+                market.execute("BEGIN")
+                self.days = checked_days(market)
+                state = cursor(market)
+                active_sec = {s.security for s in listings(market)}
+            self.groups: dict[int, list[int]] = {}
+            for d in self.days:
+                self.groups.setdefault(d // 100, []).append(d)
+            all_months = list(self.groups.keys())
+            self.month_pos = {m: idx for idx, m in enumerate(all_months)}
 
-    with store(root) as market, ExitStack() as stack:
-        market.execute("PRAGMA cache_size=-131072")
-        market.execute("PRAGMA mmap_size=268435456")
-        market.execute("BEGIN")
-        days = checked_days(market)
-        state = cursor(market)
-
-        groups: dict[int, list[int]] = {}
-        for d in days:
-            groups.setdefault(d // 100, []).append(d)
-        all_months = list(groups.keys())
-        month_pos = {m: idx for idx, m in enumerate(all_months)}
-        if explicit_months is not None:
-            target_months = [int(m) for m in explicit_months if int(m) in groups]
-        else:
-            target_months = (
-                all_months[-month_limit:]
-                if month_limit > 0 and len(all_months) > month_limit
-                else all_months
-            )
-        total = len(target_months)
-
-        if explicit_months is None:
-            _emit(
-                {
-                    "kind": "bench_progress",
-                    "done": 0,
-                    "total": total,
-                    "month": target_months[0] if target_months else None,
-                    "phase": "准备数据",
-                }
-            )
-
-        reader = None
-        cached = None
-        slots_map = None
-        with suppress(sqlite3.Error, OSError), registry.catalog(root) as db:
-            slots_map = dict(
-                db.execute("SELECT security_id,slot_id FROM security_slots")
-            )
-        active_sec = {s.security for s in listings(market)}
-        if slots_map and active_sec.issubset(slots_map):
-            candidate = stack.enter_context(
-                panel_cache.preview_reader(
-                    root, state, days, max(slots_map.values()) + 1, fields
+            slots_map = None
+            with suppress(sqlite3.Error, OSError), registry.catalog(root) as db:
+                slots_map = dict(
+                    db.execute("SELECT security_id,slot_id FROM security_slots")
                 )
-            )
-            if candidate is not None:
-                cached = candidate
-                cache_hit = True
-        if cached is None:
-            reader = Market(market, days, fields, slots=slots_map or None)
+            if slots_map and active_sec.issubset(slots_map):
+                candidate = self._stack.enter_context(
+                    panel_cache.preview_reader(
+                        root, state, self.days, max(slots_map.values()) + 1, self.fields
+                    )
+                )
+                if candidate is not None:
+                    self.cached = candidate
+                    self.cache_hit = True
+            if self.cached is None:
+                market = self._stack.enter_context(store(root))
+                market.execute("PRAGMA cache_size=-131072")
+                market.execute("BEGIN")
+                self.reader = Market(
+                    market, self.days, self.fields, slots=slots_map or None
+                )
+            if self.include_write:
+                if self.shard_path:
+                    self.out = self._stack.enter_context(
+                        tiles.blocks_at(Path(str(self.shard_path)), True)
+                    )
+                else:
+                    self.out = self._stack.enter_context(
+                        tiles.blocks(self.temp_dir, registry.uid(), True)
+                    )
+        except BaseException:
+            self._stack.close()
+            raise
 
-        out = None
-        compressor = None
-        if include_write:
-            if shard_path:
-                out = stack.enter_context(tiles.blocks_at(Path(str(shard_path)), True))
-                # Reuse the slot's temporary DB across benchmark shards so 100-factor
-                # stress runs measure real write + verify I/O without filling disk.
-                with out:
-                    out.execute("DELETE FROM tiles")
-            else:
-                out = stack.enter_context(tiles.blocks(temp_dir, registry.uid(), True))
-            stack.enter_context(out)
-            compressor = zstd.ZstdCompressor(level=1, threads=0)
+    def run_shard(
+        self,
+        target_months: list[int],
+        *,
+        emit_month_events: bool = True,
+    ) -> dict[str, object]:
+        import numpy as np
 
+        total_start = perf_counter()
+        read_s = 0.0
+        eval_s = 0.0
+        write_s = 0.0
+        total_days = 0
+        stocks = 0
+        total = len(target_months)
         tail = None
         previous_idx: int | None = None
         last_sent = 0.0
@@ -196,83 +189,136 @@ def run_worker_benchmark(root: Path, payload: dict[str, object]) -> dict[str, ob
                 }
             )
 
-        for count, month in enumerate(target_months, 1):
-            dates = groups[month]
-            pos = month_pos[month]
-            chunk = dates
-            if previous_idx is None or pos != previous_idx + 1:
-                first = bisect_left(days, dates[0])
-                chunk = days[max(0, first - tree.history) : first] + dates
-                tail = None
+        if self.out is not None and self._shards_written >= 8:
+            with self.out:
+                self.out.execute("DELETE FROM tiles")
+            self._shards_written = 0
 
-            t0 = perf_counter()
-            if cached is not None:
-                inputs, mask = cached.read(chunk)
-            else:
-                inputs, mask = reader.read(chunk)
-            read_s += perf_counter() - t0
-            stocks = mask.shape[1]
+        with self.out if self.out is not None else ExitStack():
+            for count, month in enumerate(target_months, 1):
+                dates = self.groups[month]
+                pos = self.month_pos[month]
+                chunk = dates
+                if previous_idx is None or pos != previous_idx + 1:
+                    first = bisect_left(self.days, dates[0])
+                    chunk = self.days[max(0, first - self.tree.history) : first] + dates
+                    tail = None
 
-            if tail and tree.history:
-                prev_inputs, prev_mask = tail
-                import numpy as np
+                t0 = perf_counter()
+                if self.cached is not None:
+                    inputs, mask = self.cached.read(chunk)
+                else:
+                    inputs, mask = self.reader.read(chunk)
+                read_s += perf_counter() - t0
+                stocks = mask.shape[1]
 
-                tail = (
-                    {
-                        k: (
-                            np.concatenate([prev_inputs[k][0][-tree.history :], v]),
-                            np.concatenate([prev_inputs[k][1][-tree.history :], w]),
-                        )
-                        for k, (v, w) in inputs.items()
-                    },
-                    np.concatenate([prev_mask[-tree.history :], mask]),
+                if tail and self.tree.history:
+                    prev_inputs, prev_mask = tail
+                    tail = (
+                        {
+                            k: (
+                                np.concatenate(
+                                    [prev_inputs[k][0][-self.tree.history :], v]
+                                ),
+                                np.concatenate(
+                                    [prev_inputs[k][1][-self.tree.history :], w]
+                                ),
+                            )
+                            for k, (v, w) in inputs.items()
+                        },
+                        np.concatenate([prev_mask[-self.tree.history :], mask]),
+                    )
+                else:
+                    tail = (inputs, mask)
+
+                eval_start = len(tail[1]) - len(dates)
+                t1 = perf_counter()
+                values, why = evaluate(
+                    self.tree,
+                    *tail,
+                    start=eval_start,
+                    progress=lambda label, sd, st, _c=count - 1, _m=month: (
+                        _maybe_report(_c, _m, f"计算 {label} ({sd}/{st})")
+                    ),
                 )
-            else:
-                tail = (inputs, mask)
+                values, why = values[-len(dates) :], why[-len(dates) :]
+                eval_s += perf_counter() - t1
 
-            eval_start = len(tail[1]) - len(dates)
-            t1 = perf_counter()
-            values, why = evaluate(
-                tree,
-                *tail,
-                start=eval_start,
-                progress=lambda label, sd, st, _c=count - 1, _m=month: _maybe_report(
-                    _c, _m, f"计算 {label} ({sd}/{st})"
-                ),
+                t2 = perf_counter()
+                stats = tiles.summary(dates, values, why, mask[-len(dates) :])
+                if self.out is not None:
+                    block = registry.uid()
+                    tiles.save(
+                        self.out,
+                        block,
+                        stats,
+                        values,
+                        why,
+                        compressor=self.compressor,
+                        commit=False,
+                    )
+                    tiles.verify(self.out, block, stats)
+                write_s += perf_counter() - t2
+
+                total_days += len(dates)
+                previous_idx = pos
+                if emit_month_events:
+                    _emit({"kind": "bench_month", "month": month})
+                else:
+                    _maybe_report(count, month, "已完成", force=count in (1, total))
+
+        if self.out is not None:
+            self._shards_written += 1
+
+        result = {
+            "kind": "bench_result",
+            "cache_hit": self.cache_hit,
+            "months": len(target_months),
+            "days": total_days,
+            "stocks": stocks,
+            "read_ms": round(read_s * 1000, 1),
+            "eval_ms": round(eval_s * 1000, 1),
+            "write_ms": round(write_s * 1000, 1),
+            "total_ms": round((perf_counter() - total_start) * 1000, 1),
+        }
+        _emit(result)
+        return result
+
+    def close(self) -> None:
+        self._stack.close()
+
+
+def run_worker_benchmark(root: Path, payload: dict[str, object]) -> dict[str, object]:
+    """Execute one isolated benchmark pass (full or 6-month shard) in a worker."""
+    session = BenchmarkSession(root, payload)
+    try:
+        month_limit = int(payload.get("months") or 0)
+        explicit_months = payload.get("months_list")
+        all_months = list(session.groups.keys())
+        if explicit_months is not None:
+            target_months = [
+                int(m) for m in explicit_months if int(m) in session.groups
+            ]
+        else:
+            target_months = (
+                all_months[-month_limit:]
+                if month_limit > 0 and len(all_months) > month_limit
+                else all_months
             )
-            values, why = values[-len(dates) :], why[-len(dates) :]
-            eval_s += perf_counter() - t1
-
-            t2 = perf_counter()
-            stats = tiles.summary(dates, values, why, mask[-len(dates) :])
-            if out is not None:
-                block = registry.uid()
-                tiles.save(
-                    out, block, stats, values, why, compressor=compressor, commit=False
-                )
-                tiles.verify(out, block, stats)
-            write_s += perf_counter() - t2
-
-            total_days += len(dates)
-            previous_idx = pos
-            if explicit_months is not None:
-                _emit({"kind": "bench_month", "month": month})
-            else:
-                _maybe_report(count, month, "已完成", force=count in (1, total))
-
-    result = {
-        "kind": "bench_result",
-        "cache_hit": cache_hit,
-        "months": len(target_months),
-        "days": total_days,
-        "stocks": stocks,
-        "read_ms": round(read_s * 1000, 1),
-        "eval_ms": round(eval_s * 1000, 1),
-        "write_ms": round(write_s * 1000, 1),
-        "total_ms": round((perf_counter() - total_start) * 1000, 1),
-    }
-    _emit(result)
-    return result
+            _emit(
+                {
+                    "kind": "bench_progress",
+                    "done": 0,
+                    "total": len(target_months),
+                    "month": target_months[0] if target_months else None,
+                    "phase": "准备数据",
+                }
+            )
+        return session.run_shard(
+            target_months, emit_month_events=explicit_months is not None
+        )
+    finally:
+        session.close()
 
 
 class ProcessSampler:
@@ -640,7 +686,46 @@ class FactorBenchmark:
                     proc = await self.worker._ensure_child(slot)
                     self._procs.append((slot, proc))
                     assert proc.stdin is not None and proc.stdout is not None
+                    session_open = False
                     try:
+                        open_payload = {
+                            "formula": tpl.formula,
+                            "months": months,
+                            "include_write": include_write,
+                            "temp_dir": tmp_dir,
+                            "shard_path": str(shard_path),
+                            "worker_index": slot,
+                        }
+                        proc.stdin.write(
+                            (
+                                "BENCH_OPEN "
+                                + json.dumps(open_payload, ensure_ascii=False)
+                                + "\n"
+                            ).encode()
+                        )
+                        await proc.stdin.drain()
+                        opened = False
+                        open_error = ""
+                        async for raw in proc.stdout:
+                            text = raw.decode(errors="replace").strip()
+                            if not text.startswith("SF_EVENT "):
+                                if text:
+                                    open_error = text
+                                continue
+                            event = json.loads(text.removeprefix("SF_EVENT "))
+                            kind = event.get("kind")
+                            if kind == "session_ready":
+                                opened = True
+                                break
+                            if kind in ("bench_error", "error"):
+                                open_error = str(
+                                    event.get("message") or "压测会话初始化失败"
+                                )
+                                break
+                        if not opened:
+                            raise RuntimeError(open_error or "压测会话初始化失败")
+                        session_open = True
+
                         while shards:
                             if (
                                 self._cancel_event is not None
@@ -669,19 +754,10 @@ class FactorBenchmark:
                                 else 0.0,
                                 "message": f"已完成 {done_factors}/{factor_count} 因子 · {done_months}/{total_months} 月",
                             }
-                            payload = {
-                                "formula": tpl.formula,
-                                "months": months,
-                                "months_list": chunk_months,
-                                "include_write": include_write,
-                                "temp_dir": tmp_dir,
-                                "shard_path": str(shard_path),
-                                "worker_index": slot,
-                            }
                             proc.stdin.write(
                                 (
-                                    "BENCH "
-                                    + json.dumps(payload, ensure_ascii=False)
+                                    "BENCH_SHARD "
+                                    + json.dumps({"months": chunk_months})
                                     + "\n"
                                 ).encode()
                             )
@@ -732,6 +808,38 @@ class FactorBenchmark:
                                 done_factors += 1
                             _update_overall()
                     finally:
+                        if (
+                            session_open
+                            and proc.returncode is None
+                            and not (
+                                self._cancel_event is not None
+                                and self._cancel_event.is_set()
+                            )
+                            and proc.stdin is not None
+                            and not proc.stdin.is_closing()
+                        ):
+                            try:
+                                proc.stdin.write(b"SESSION_END\n")
+                                await proc.stdin.drain()
+                                while True:
+                                    raw = await asyncio.wait_for(
+                                        proc.stdout.readline(), 3.0
+                                    )
+                                    if not raw:
+                                        break
+                                    line = raw.decode(errors="replace").strip()
+                                    if (
+                                        line.startswith("SF_EVENT ")
+                                        and json.loads(
+                                            line.removeprefix("SF_EVENT ")
+                                        ).get("kind")
+                                        == "session_closed"
+                                    ):
+                                        break
+                            except (OSError, TimeoutError, json.JSONDecodeError):
+                                await _kill_process(proc)
+                                if self.worker._pool[slot] is proc:
+                                    self.worker._pool[slot] = None
                         self.worker.slot_jobs.pop(slot, None)
                         if (
                             proc.returncode is not None
