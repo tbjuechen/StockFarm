@@ -4,9 +4,9 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
-from stockfarm.services.factors import builtin, operators, panel_cache, presets
+from stockfarm.services.factors import builtin, library, operators, panel_cache, presets
 from stockfarm.services.factors.backtest import HORIZONS
 from stockfarm.services.factors.diagnosis import diagnosis
 from stockfarm.services.factors.formula import (
@@ -59,6 +59,7 @@ class Definition(BaseModel):
     formula: str = Field(min_length=1, max_length=4096)
     bindings: dict[str, str] = Field(default_factory=dict)
     auto_update: bool = True
+    source_type: Literal["academic", "classic", "custom"] | None = None
     base: str | None = None
 
 
@@ -141,10 +142,14 @@ def catalog(request: Request):
                 references.setdefault(identifier, set()).add(row["key"])
         return {
             "examples": presets.EXAMPLES,
+            "derived_fields": [
+                item.model_dump() for item in library.defaults().derived_fields
+            ],
+            **library.sources(db),
             "fields": FIELDS,
             "system": builtin.catalog(),
             "numpy": {k: arity for k, (_, arity) in builtin.NUMPY.items()},
-            "custom": operators.read(request.app.state.factors.root),
+            "custom": operators.read(request.app.state.factors.root, db),
             "signatures": {k: operators.signature(k) for k in operators.SYSTEM},
             "operators": POINT + CROSS + WINDOW,
             "factors": reg.defaults(db),
@@ -153,6 +158,44 @@ def catalog(request: Request):
                 key: sorted(value) for key, value in operator_references.items()
             },
         }
+
+
+@router.get("/library")
+def export_library(request: Request):
+    return library.export(request.app.state.factors.root)
+
+
+@router.get("/library/defaults")
+def default_library():
+    return library.defaults().model_dump()
+
+
+@router.post("/library/import")
+async def import_library(request: Request):
+    chunks = bytearray()
+    async for chunk in request.stream():
+        chunks.extend(chunk)
+        if len(chunks) > library.MAX_BYTES:
+            raise HTTPException(413, "因子库 JSON 不能超过 2 MiB")
+    try:
+        document = library.Library.model_validate_json(bytes(chunks))
+    except ValidationError as exc:
+        first = exc.errors(include_context=False, include_input=False)[0]
+        raise HTTPException(422, "因子库 JSON 无效 " + first["msg"]) from exc
+    result = await asyncio.to_thread(
+        library.load, request.app.state.factors.root, document
+    )
+    request.app.state.factors.wake.set()
+    return result
+
+
+@router.post("/library/initialize")
+async def initialize_library(request: Request):
+    result = await asyncio.to_thread(
+        library.load, request.app.state.factors.root, library.defaults()
+    )
+    request.app.state.factors.wake.set()
+    return result
 
 
 @router.post("/validate")

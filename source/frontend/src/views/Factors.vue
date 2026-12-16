@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import { parseLibrary } from "../api/library";
 import { requestKey } from "../api/http";
 import OperatorPicker from "../components/OperatorPicker.vue";
+import FormulaEditor from "../components/FormulaEditor.vue";
+import { ApiError } from "../api/http";
 import { defineAsyncComponent } from "vue";
 const PythonEditor = defineAsyncComponent(
   () => import("../components/PythonEditor.vue"),
@@ -27,6 +30,9 @@ import {
   type FactorResult,
   type FactorCatalog,
   type FactorDetail,
+  type LibraryDocument,
+  type LibraryImportResult,
+  type LibraryEntry,
 } from "../api/factors";
 
 const examples = ref<string[][]>([]);
@@ -81,7 +87,8 @@ const editing = ref(true),
   notice = ref(""),
   benchmarkOpen = ref(false);
 const report = ref<Validation>(),
-  syntax = ref("");
+  syntax = ref(""),
+  formulaError = ref<{ message: string; start: number; end: number } | null>(null);
 const mode = ref<"market" | "series">("market"),
   ticker = ref("600000.SH"),
   day = ref(""),
@@ -90,7 +97,7 @@ const mode = ref<"market" | "series">("market"),
 const result = ref<FactorResult>(),
   graph = ref<Topology>(),
   offset = ref(0),
-  textarea = ref<HTMLTextAreaElement>();
+  formulaEditor = ref<InstanceType<typeof FormulaEditor>>();
 const pageSize = 50;
 const active = (v: Version) =>
   ["running", "queued", "blocked", "committing"].includes(v.state);
@@ -145,21 +152,70 @@ const groups: Record<string, Record<string, string>> = {
   },
 };
 const group = ref("行情");
-const templates = [
-  ["vwap", "成交均价", "amount / volume"],
-  ["amplitude", "振幅", "(high - low) / prev_close"],
-  ["gap", "开盘跳空幅度", "open / prev_close - 1"],
-  ["intraday_ret", "日内收益率", "close / open - 1"],
-  ["overnight_ret", "隔夜收益率", "adj_open / REF(adj_close, 1) - 1"],
-  ["ep", "盈利收益率", "1 / pe_ttm"],
-  ["bp", "账面市值比", "1 / pb"],
-  ["free_mv", "自由流通市值", "close * free_share"],
-  ["vwap_deviation", "均价偏离度", "close * volume / amount - 1"],
-  ["turnover_ratio", "相对换手率", "turnover_rate / MA(turnover_rate, 20)"],
-];
+const templates = ref<string[][]>([]);
+const factorSources = ref<Record<string, string>>({ academic: "学术因子", classic: "经典指标", custom: "自研因子" });
+const operatorSources = ref<Record<string, string>>({ system: "系统算子", custom: "自定义算子" });
+const sourceType = ref<"academic" | "classic" | "custom">("custom");
+const libraryDialog = ref<HTMLDialogElement>();
+const libraryFile = ref<LibraryDocument>();
+const libraryFilename = ref("");
+const libraryMessage = ref("");
+const libraryError = ref("");
+const libraryBusy = ref(false);
+function openLibrary() {
+  libraryMessage.value = "";
+  libraryError.value = "";
+  libraryDialog.value?.showModal();
+}
+async function readLibrary(event: Event) {
+  libraryFile.value = undefined;
+  libraryError.value = "";
+  libraryMessage.value = "";
+  const file = (event.target as HTMLInputElement).files?.[0];
+  libraryFilename.value = file?.name ?? "";
+  if (!file) return;
+  try {
+    if (file.size > 2 * 1024 * 1024) throw new Error("JSON 文件不能超过 2 MiB");
+    const parsed = parseLibrary(await file.text());
+    if ((event.target as HTMLInputElement).files?.[0] === file) libraryFile.value = parsed;
+  } catch (error) {
+    libraryError.value = error instanceof SyntaxError ? "JSON 格式错误，请检查文件" : (error as Error).message;
+  }
+}
+async function libraryAction(action: "import" | "initialize" | "export" | "defaults") {
+  if (libraryBusy.value) return;
+  libraryBusy.value = true;
+  libraryError.value = "";
+  libraryMessage.value = "";
+  try {
+    if (action === "export" || action === "defaults") {
+      const exported = await factors<LibraryDocument>(action === "export" ? "/library" : "/library/defaults");
+      const url = URL.createObjectURL(new Blob([JSON.stringify(exported, null, 2) + "\n"], { type: "application/json" }));
+      const link = window.document.createElement("a");
+      link.href = url;
+      link.download = action === "export" ? "stockfarm-library.json" : "stockfarm-default-library.json";
+      window.document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      libraryMessage.value = "JSON 已导出";
+    } else {
+      if (action === "import" && !libraryFile.value) throw new Error("请先选择 JSON 文件");
+      const result = await factors<LibraryImportResult>(`/library/${action}`, "POST", action === "import" ? libraryFile.value : undefined);
+      await Promise.all([refresh(), loadOps()]);
+      libraryMessage.value = `已导入 ${result.imported} 个因子或字段、${result.operators} 个自定义算子，跳过 ${result.skipped.length} 个已有定义。行情就绪后执行计算。`;
+      notice.value = libraryMessage.value;
+    }
+  } catch (error) {
+    libraryError.value = (error as Error).message;
+  } finally {
+    libraryBusy.value = false;
+  }
+}
+
 function applyTemplate(event: Event) {
   const select = event.target as HTMLSelectElement;
-  const rule = templates.find(([id]) => id === select.value);
+  const rule = templates.value.find(([id]) => id === select.value);
   select.value = "";
   if (!rule) return;
   if (
@@ -229,9 +285,20 @@ const allOps = computed(
     ]) as Record<string, string>,
 );
 const numpy = ref<Record<string, number>>({});
+const editorFields = computed(() => Object.assign({}, ...Object.values(groups)));
+const editorFactors = computed(() => Object.fromEntries(latest.value.filter((v) => !v.archived).map((v) => [v.key, v.name])));
+const editorOperators = computed(() => ({ ...allOps.value, ...Object.fromEntries(Object.keys(numpy.value).map((key) => [key, "NumPy 函数"])) }));
+const editorSignatures = computed(() => Object.fromEntries([
+  ...Object.entries(builtins.value).map(([key, rule]) => [key, rule.params]),
+  ...Object.entries(custom.value).map(([key, rule]) => [key, rule.params]),
+  ...Object.entries(numpy.value).map(([key, count]) => [key, Array.from({length: count}, (_, i) => i ? "y" : "x")]),
+]));
 async function loadOps() {
   const data = await factors<{
     examples: string[][];
+    derived_fields: LibraryEntry[];
+    factor_sources: Record<string, string>;
+    operator_sources: Record<string, string>;
     custom?: Record<string, Rule>;
     system: typeof builtins.value;
     numpy: Record<string, number>;
@@ -239,6 +306,9 @@ async function loadOps() {
     operator_references: Record<string, string[]>;
   }>("/catalog");
   examples.value = data.examples;
+  templates.value = data.derived_fields.map((item) => [item.key.replace(/^field_/, ""), item.name, item.formula]);
+  factorSources.value = data.factor_sources;
+  operatorSources.value = data.operator_sources;
   custom.value = data.custom ?? {};
   builtins.value = data.system;
   numpy.value = data.numpy ?? {};
@@ -398,12 +468,17 @@ async function validate() {
     if (g === generation) {
       report.value = data;
       syntax.value = "";
+      formulaError.value = null;
     }
     return data;
   } catch (e) {
     if (g === generation) {
       report.value = undefined;
       syntax.value = (e as Error).message;
+      const detail = e instanceof ApiError ? e.detail : null;
+      formulaError.value = detail && Number.isInteger(detail.start)
+        ? { message: detail.message || (e as Error).message, start: detail.start!, end: detail.end ?? detail.start! + 1 }
+        : null;
     }
     return null;
   }
@@ -413,6 +488,7 @@ watch([key, formula], () => {
   resultGeneration++;
   report.value = undefined;
   syntax.value = "";
+  formulaError.value = null;
   result.value = undefined;
   clearTimeout(debounce);
   if (editing.value && formula.value)
@@ -424,28 +500,7 @@ watch([mode, ticker, day, start, end], () => {
   offset.value = 0;
 });
 function insert(token: string) {
-  const node = textarea.value!;
-  const a = node.selectionStart,
-    b = node.selectionEnd;
-  let text = token;
-  if (Object.hasOwn(allOps.value, token)) {
-    const param = formula.value.slice(a, b) || "close";
-    const id = token.toLowerCase();
-    const params = custom.value[id]?.params ??
-      builtins.value[id]?.params ?? ["x"];
-    text =
-      token +
-      "(" +
-      params
-        .map((p, i) => (p === "n" ? "20" : i === 0 ? param : "volume"))
-        .join(", ") +
-      ")";
-  }
-  formula.value = formula.value.slice(0, a) + text + formula.value.slice(b);
-  node.focus();
-  requestAnimationFrame(() =>
-    node.setSelectionRange(a + text.length, a + text.length),
-  );
+  formulaEditor.value?.insertToken(token);
 }
 function edit(v?: Version, field = false) {
   libraryField.value = derived.value = v ? isField(v.key) : field;
@@ -458,6 +513,7 @@ function edit(v?: Version, field = false) {
   key.value = v?.key ?? (field ? "field_" : "");
   formula.value = v?.formula ?? "";
   auto.value = v ? !!v.auto_update : true;
+  sourceType.value = v?.source_type ?? "custom";
   result.value = undefined;
   notice.value = "";
   error.value = "";
@@ -603,6 +659,7 @@ async function save() {
     formula: formula.value,
     bindings: info.bindings,
     auto_update: auto.value,
+    source_type: sourceType.value,
     base: v?.id,
   };
   const serialized = JSON.stringify(payload);
@@ -709,6 +766,27 @@ onUnmounted(() => {
 </script>
 <template>
   <main class="wrap research">
+    <dialog ref="libraryDialog" class="library-dialog" @cancel="libraryBusy && $event.preventDefault()">
+      <div class="row between"><h2>因子库 JSON</h2><button :disabled="libraryBusy" @click="libraryDialog?.close()">关闭</button></div>
+      <p class="muted">导入因子、衍生字段和自定义算子。同名因子或字段保留已有定义，自定义算子同名且内容不同时会提示冲突。</p>
+      <p class="muted">系统算子随应用发布。JSON 只记录参数和类型以检查兼容性，不会替换系统实现。计算结果和行情数据不包含在 JSON 中。</p>
+      <div class="row library-actions">
+        <button :disabled="libraryBusy" @click="libraryAction('export')">导出当前库</button>
+        <button :disabled="libraryBusy" @click="libraryAction('defaults')">下载默认 JSON</button>
+        <button :disabled="libraryBusy" @click="libraryAction('initialize')">初始化默认库</button>
+      </div>
+      <p class="muted">默认库包含 10 个因子和 10 个衍生字段，可重复初始化。缺少行情时先登记，行情就绪后计算。</p>
+      <label class="library-upload">选择 JSON 文件<input type="file" accept=".json,application/json" :disabled="libraryBusy" @change="readLibrary" /></label>
+      <section v-if="libraryFile" class="library-preview">
+        <strong>{{ libraryFilename }}</strong>
+        <p>{{ libraryFile.factors.length }} 个因子 · {{ libraryFile.derived_fields.length }} 个衍生字段 · {{ libraryFile.operators.length }} 个算子</p>
+        <div class="library-preview-list"><span v-for="item in [...libraryFile.factors, ...libraryFile.derived_fields]" :key="item.key">{{ item.name }} <code>{{ item.key }}</code></span></div>
+        <button class="primary" :disabled="libraryBusy" @click="libraryAction('import')">导入所选 JSON</button>
+      </section>
+      <p v-if="libraryBusy" role="status">正在处理…</p>
+      <p v-if="libraryError" role="alert">{{ libraryError }}</p>
+      <p v-else-if="libraryMessage" role="status">{{ libraryMessage }}</p>
+    </dialog>
     <dialog
       ref="symbolDialog"
       class="symbol-dialog"
@@ -743,6 +821,7 @@ onUnmounted(() => {
         <OperatorPicker
           :items="allOps"
           :system="ops"
+          :sources="operatorSources"
           :value="selectedOp"
           @select="selectOp"
         />
@@ -787,6 +866,7 @@ onUnmounted(() => {
         "
         @select="openReference"
       />
+      <p class="muted">来源 · {{ readonlyOp ? operatorSources.system : operatorSources.custom }}</p>
       <p role="status">{{ message }}</p>
       <button v-if="!readonlyOp" class="primary" @click="saveOp">
         保存算子
@@ -836,6 +916,7 @@ onUnmounted(() => {
           @click="run(openOps)"
         >
           算子管理</button
+        ><button class="outline" :disabled="busy" @click="openLibrary">JSON 导入导出</button
         ><button class="outline" :disabled="busy" @click="run(cleanup)">
           清理存储</button
         ><button
@@ -917,6 +998,7 @@ onUnmounted(() => {
                 : labels[v.state]
             }}</span>
           </div>
+          <span class="badge source-badge">{{ factorSources[v.source_type ?? "custom"] }}</span>
           <code>{{ v.key }}</code><FactorMeter
             v-if="meter(v)"
             :stage="meter(v)!.stage"
@@ -988,15 +1070,18 @@ onUnmounted(() => {
                   maxlength="64"
               /></label>
             </div>
+            <label>来源<select v-model="sourceType"><option v-for="(label, id) in factorSources" :key="id" :value="id">{{ label }}</option></select></label>
             <label
               >{{ derived ? "生产规则（发布后可在其他公式中引用）" : "计算公式"
-              }}<textarea
-                ref="textarea"
+              }}<FormulaEditor
+                ref="formulaEditor"
                 v-model="formula"
-                rows="3"
-                spellcheck="false"
-                placeholder="输入公式，或从下方目录插入字段与算子"
-              ></textarea>
+                :fields="editorFields"
+                :factors="Object.fromEntries(latest.filter((v) => v.key !== key && !v.archived).map((v) => [v.key, v.name]))"
+                :operators="editorOperators"
+                :signatures="editorSignatures"
+                :error="formulaError"
+              />
             </label>
             <div class="muted feedback" :class="{ off: syntax }">
               {{
@@ -1093,7 +1178,8 @@ onUnmounted(() => {
               @inspect="inspectSymbol"
               @close="graph = undefined"
             />
-            <pre>{{ current.formula }}</pre>
+            <p class="muted">来源 · {{ factorSources[current.source_type ?? "custom"] }}</p>
+            <FormulaEditor :model-value="current.formula" :fields="editorFields" :factors="editorFactors" :operators="editorOperators" :signatures="editorSignatures" readonly />
             <ReferenceList
               :items="referenceItems(referenceFactors.map((v) => v.key))"
               @select="openReference"
@@ -1694,4 +1780,16 @@ svg {
     gap: 10px;
   }
 }
+</style>
+
+<style scoped>
+.library-dialog { width: min(700px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; box-sizing: border-box; padding: 24px; border: 1px solid #d8e3e4; border-radius: 16px; color: #203a40; }
+.library-dialog::backdrop { background: #15312c66; }
+.library-actions { flex-wrap: wrap; gap: 8px; }
+.library-upload { display: grid; gap: 10px; margin: 18px 0; }
+.library-upload input { width: 100%; box-sizing: border-box; }
+.library-preview { padding: 16px; background: #f6faf9; border-radius: 10px; }
+.library-preview-list { display: grid; gap: 6px; max-height: 170px; overflow: auto; margin-bottom: 16px; overflow-wrap: anywhere; }
+.source-badge { margin: 6px 8px 6px 0; background: #edf3f8; color: #496782; }
+@media (max-width: 600px) { .library-dialog { padding: 16px; } .library-actions button { flex: 1 1 140px; } }
 </style>

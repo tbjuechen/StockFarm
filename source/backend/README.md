@@ -235,3 +235,7 @@ uv run --locked ruff format --check stockfarm tests
 ## 开发验证
 
 后端最低支持 Python 3.11，根目录 `.python-version` 默认使用 3.12。锁文件为 3.11 保留兼容的 NumPy 分支。常规回归使用临时数据库与离线样本，命令见[贡献指南](../../CONTRIBUTING.md)。CI 仅在推送 `v*` 标签时运行，使用 Python 3.12 执行后端测试和 Ruff 检查，并完成前端测试、构建及前后端打包。
+
+### 因子库配置
+
+[因子库 JSON](../../docs/factor-library.md)说明默认 10 个因子和 10 个衍生字段、导入导出接口、来源配置及事务语义。系统算子实现保留在代码中，自定义算子可随 JSON 迁移。

@@ -59,6 +59,13 @@ test("requests expose non-JSON errors, validation detail, timeout and empty succ
     await assert.rejects(jsonRequest("/api/test"), /HTTP 502/);
     globalThis.fetch = async () => new Response(JSON.stringify({ detail: [{ msg: "invalid workers" }] }), { status: 422 });
     await assert.rejects(jsonRequest("/api/test"), /invalid workers/);
+    const detail = { message: "公式需要引用数据", start: 2, end: 2, code: "syntax" };
+    globalThis.fetch = async () => new Response(JSON.stringify({ detail }), { status: 422 });
+    await assert.rejects(jsonRequest("/api/test"), error => {
+      assert.equal(error.name, "ApiError");
+      assert.deepEqual(error.detail, detail);
+      return true;
+    });
     globalThis.fetch = async () => new Response(null, { status: 204 });
     assert.equal(await jsonRequest("/api/test"), undefined);
     globalThis.fetch = async (_url, { signal }) => {
@@ -160,4 +167,16 @@ test("FactorBenchmark renders telemetry and benchmark controls cleanly", async (
   assert.match(html, /Worker 槽位实时负载/);
   assert.match(html, /三种复杂度模板/);
   assert.match(html, /开始临时压测/);
+});
+
+test("library previews reject malformed entries and preserve valid bundles", async () => {
+  const { parseLibrary } = await server.ssrLoadModule("/src/api/library.ts");
+  const valid = { schema_version: 1, factors: [{ key: "sample", name: "Sample", formula: "close" }],
+    derived_fields: [], operators: [], factor_sources: { custom: "自研" }, operator_sources: { system: "系统" } };
+  assert.deepEqual(parseLibrary(JSON.stringify(valid)), valid);
+  for (const value of [null, [], {}, { ...valid, factors: [null] }, { ...valid, factors: [{ key: 1 }] },
+    { ...valid, operators: [null] }, { ...valid, factor_sources: [] }, { ...valid, schema_version: 2 }]) {
+    assert.throws(() => parseLibrary(JSON.stringify(value)), /JSON 结构/);
+  }
+  assert.throws(() => parseLibrary("{"), SyntaxError);
 });

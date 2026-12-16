@@ -5,6 +5,8 @@ import json
 import re
 from threading import Lock
 
+from stockfarm.storage.repositories import factors as reg
+
 from .builtin import NUMPY, REGISTRY
 from .formula import KEY, RESERVED, FormulaError, parse
 
@@ -12,9 +14,25 @@ SYSTEM = tuple(REGISTRY)
 LOCK = Lock()
 
 
-def read(root):
+def read(root, db=None):
+    if db is None:
+        with reg.catalog(root) as catalog:
+            return read(root, catalog)
+    row = db.execute(
+        "SELECT value FROM factor_library_settings WHERE key='operators'"
+    ).fetchone()
+    if row is not None:
+        return json.loads(row[0])
+    # Legacy files remain readable until the first successful catalog mutation.
     path = root / "operators.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def write(db, rules):
+    db.execute(
+        "INSERT OR REPLACE INTO factor_library_settings VALUES('operators',?)",
+        (json.dumps(rules, ensure_ascii=False),),
+    )
 
 
 def signature(name):
@@ -145,27 +163,23 @@ def define(source):
 
 def save(root, source, label, base):
     key, rule = define(source)
-    with LOCK:
-        rules = read(root)
+    with LOCK, reg.catalog(root, True) as db:
+        rules = read(root, db)
         if rules.get(key, {}).get("source") != base:
             raise ValueError("算子已存在或已修改，请重新加载")
         rules[key] = rule | {"label": label}
-        tmp = root / "operators.json.tmp"
-        tmp.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(root / "operators.json")
+        write(db, rules)
     return key
 
 
 def remove(root, name):
     key = name.lower()
-    with LOCK:
-        rules = read(root)
+    with LOCK, reg.catalog(root, True) as db:
+        rules = read(root, db)
         if key not in rules:
             raise KeyError("自定义算子不存在")
         del rules[key]
-        tmp = root / "operators.json.tmp"
-        tmp.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(root / "operators.json")
+        write(db, rules)
     return key
 
 

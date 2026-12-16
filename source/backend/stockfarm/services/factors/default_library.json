@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "factor_sources": {
+    "academic": "学术因子",
+    "classic": "经典指标",
+    "custom": "自研因子"
+  },
+  "operator_sources": {
+    "system": "系统算子",
+    "custom": "自定义算子"
+  },
+  "factors": [
+    {
+      "key": "high_52w",
+      "name": "52 周高点接近度",
+      "formula": "adj_close/MAX(adj_high,252)",
+      "auto_update": true,
+      "source_type": "academic"
+    },
+    {
+      "key": "momentum_12_1",
+      "name": "中期动量",
+      "formula": "REF(adj_close,21)/REF(adj_close,252)-1",
+      "auto_update": true,
+      "source_type": "academic"
+    },
+    {
+      "key": "bias_20",
+      "name": "MA20 乖离率",
+      "formula": "adj_close/MA(adj_close,20)-1",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "ma_spread",
+      "name": "均线偏离率",
+      "formula": "MA(adj_close,5)/MA(adj_close,20)-1",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "relative_volume_5",
+      "name": "相对成交量",
+      "formula": "volume/MA(REF(volume,1),5)",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "return_5",
+      "name": "五日收益率",
+      "formula": "RET(adj_close,5)",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "volatility_20",
+      "name": "20 日波动率",
+      "formula": "STD(RET(adj_close,1),20)",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "risk_momentum",
+      "name": "波动调整动量",
+      "formula": "RET(adj_close,20)/(STD(RET(adj_close,1),20)*4.472135955)",
+      "auto_update": true,
+      "source_type": "custom"
+    },
+    {
+      "key": "ma_5",
+      "name": "MA5",
+      "formula": "MA(adj_close,5)",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "ma_20",
+      "name": "MA20",
+      "formula": "MA(adj_close,20)",
+      "auto_update": true,
+      "source_type": "classic"
+    }
+  ],
+  "derived_fields": [
+    {
+      "key": "field_vwap",
+      "name": "成交均价",
+      "formula": "amount / volume",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "field_amplitude",
+      "name": "振幅",
+      "formula": "(high - low) / prev_close",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "field_gap",
+      "name": "开盘跳空幅度",
+      "formula": "open / prev_close - 1",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "field_intraday_ret",
+      "name": "日内收益率",
+      "formula": "close / open - 1",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "field_overnight_ret",
+      "name": "隔夜收益率",
+      "formula": "adj_open / REF(adj_close, 1) - 1",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "field_ep",
+      "name": "盈利收益率",
+      "formula": "1 / pe_ttm",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "field_bp",
+      "name": "账面市值比",
+      "formula": "1 / pb",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "field_free_mv",
+      "name": "自由流通市值",
+      "formula": "close * free_share",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "field_vwap_deviation",
+      "name": "均价偏离度",
+      "formula": "close * volume / amount - 1",
+      "auto_update": true,
+      "source_type": "classic"
+    },
+    {
+      "key": "field_turnover_ratio",
+      "name": "相对换手率",
+      "formula": "turnover_rate / MA(turnover_rate, 20)",
+      "auto_update": true,
+      "source_type": "classic"
+    }
+  ],
+  "operators": []
+}

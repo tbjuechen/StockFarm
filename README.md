@@ -156,3 +156,7 @@ uv run --locked --directory source/backend python -m stockfarm.offline export "$
 - `stockfarm-v<版本>-backend.tar.gz` 包含 Python 源码、数据库迁移和依赖锁文件。安装 Python 3.12 和 uv 后在解压根目录执行 `uv run --locked --no-dev --directory source/backend uvicorn stockfarm.main:app`。首次运行需下载依赖。升级时可用 `STOCKFARM_DATA_DIR` 指定独立的持久化数据目录。
 
 工作流只发布构建产物，不自动部署到服务器。
+
+## 因子库配置
+
+因子研究页面支持 JSON 导入导出和默认库初始化。默认配置包含 10 个因子与 10 个衍生字段，支持来源标签和自定义算子。格式、接口和系统算子边界见[因子库 JSON](docs/factor-library.md)。

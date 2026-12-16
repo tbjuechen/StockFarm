@@ -49,7 +49,16 @@ RESERVED = set(
     + POINT
     + CROSS
     + WINDOW
-    + ("np", "catalog", "validate", "preview", "jobs", "readiness", "maintenance")
+    + (
+        "np",
+        "catalog",
+        "validate",
+        "preview",
+        "jobs",
+        "readiness",
+        "maintenance",
+        "library",
+    )
 )
 TOKEN = re.compile(
     r"[a-zA-Z][a-zA-Z0-9_]{0,63}|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[-+*/(),]|\S"

@@ -3,6 +3,7 @@ export interface Version {
   id: string;
   key: string;
   name: string;
+  source_type?: "academic" | "classic" | "custom";
   revision: number;
   formula: string;
   default_version_id: string | null;
@@ -220,4 +221,32 @@ export interface BenchmarkSnapshot {
   templates: BenchmarkTemplate[];
   active: ActiveBenchmark | null;
   history: BenchmarkRecord[];
+}
+
+export interface LibraryEntry {
+  key: string;
+  name: string;
+  formula: string;
+  source_type: "academic" | "classic" | "custom";
+  auto_update: boolean;
+}
+export interface LibraryDocument {
+  schema_version: 1;
+  factor_sources: Record<string, string>;
+  operator_sources: Record<string, string>;
+  factors: LibraryEntry[];
+  derived_fields: LibraryEntry[];
+  operators: Array<{
+    key: string;
+    source_type: "system" | "custom";
+    label?: string;
+    source?: string;
+    params?: string[];
+    kind?: string;
+  }>;
+}
+export interface LibraryImportResult {
+  imported: number;
+  operators: number;
+  skipped: string[];
 }
