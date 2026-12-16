@@ -2,7 +2,7 @@ import pytest
 from test_daily import ROWS, seed
 
 from stockfarm.services.backfill.daily import normalize
-from stockfarm.services.factors.calculate import SUSPENDED, UNVERIFIED
+from stockfarm.services.factors.calculate import MISSING, SUSPENDED, UNVERIFIED
 from stockfarm.services.factors.market import Market, calendar
 from stockfarm.storage.repositories.bars.daily import save_day, store, universe
 
@@ -158,3 +158,21 @@ def test_opt_in_qlib_source(tmp_path, monkeypatch):
             "UPDATE qlib_imports SET baseline='2026-11-30' WHERE instrument_id=2"
         )
         assert not calendar(db)[1]["ready"]
+
+
+@pytest.mark.parametrize("source", ["baostock", "qlib"])
+@pytest.mark.parametrize("allow_missing", [False, True])
+def test_missing_bar_policy(tmp_path, monkeypatch, source, allow_missing):
+    populate(tmp_path)
+    monkeypatch.setenv("STOCKFARM_FACTOR_SOURCE", source)
+    with store(tmp_path) as db:
+        days = [20261210, 20261211]
+        db.execute("DELETE FROM bars_1d WHERE trade_date=?", (days[0],))
+        reader = Market(db, days, {"close"}, "600000.SH")
+        if source == "baostock" and not allow_missing:
+            with pytest.raises(ValueError, match="缺少正式日 K"):
+                reader.read_raw(days, allow_missing=allow_missing)
+        else:
+            fields, mask, _ = reader.read_raw(days, allow_missing=allow_missing)
+            assert mask[0, 0] == MISSING
+            assert fields["close"][0, 0] != fields["close"][0, 0]

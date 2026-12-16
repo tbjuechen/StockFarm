@@ -7,9 +7,11 @@ from math import isfinite
 from typing import NamedTuple
 
 from stockfarm.providers.baostock import daily as wire
+from stockfarm.services.market.benchmarks import BENCHMARK_INDICES, DEFAULT_INDEX_SYMBOL
 from stockfarm.services.metadata.snapshot import A_SHARE, day_number, flag
 
-INDEX_SYMBOL = "000001.SH"
+INDEX_SYMBOL = DEFAULT_INDEX_SYMBOL
+INDEX_CODES = frozenset(value[0] for value in BENCHMARK_INDICES.values())
 INDEX_CODE = "sh.000001"
 
 
@@ -220,17 +222,22 @@ def normalize_stock(
 
 
 def normalize_index(
-    pk: int, rows: Iterable[wire.RawRow], dates: set[int]
+    pk: int,
+    rows: Iterable[wire.RawRow],
+    dates: set[int],
+    *,
+    code: str = INDEX_CODE,
+    full: bool = False,
 ) -> tuple[list[DailyBar], list[str]]:
     """Reject incomplete responses, but isolate inconsistent historical OHLC rows."""
     seen = set()
     skipped = []
     bars = []
     for row in rows:
-        dt, code = row[wire.DATE], row[wire.CODE]
+        dt, key = row[wire.DATE], row[wire.CODE]
         day = day_number(dt)
         if (
-            code != INDEX_CODE
+            key != code
             or row[wire.ADJUST] != wire.UNADJUSTED
             or day not in dates
             or day in seen
@@ -244,7 +251,13 @@ def normalize_index(
             skipped.append(dt)
             continue
         bars.append(bar)
-    if seen != dates or not bars:
+    if (
+        not dates
+        or not seen
+        or not bars
+        or max(seen) != max(dates)
+        or (not full and seen != dates)
+    ):
         raise ValueError(
             f"指数应有 {len(dates)} 天，收到 {len(seen)} 天，有效 {len(bars)} 天"
         )

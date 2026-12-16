@@ -186,13 +186,13 @@ def publish(
             db.executemany(
                 """
                 INSERT INTO instruments
-                    (symbol, code, exchange, name, industry, list_date, delist_date, status, asset_type, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'STOCK', ?)
+                    (symbol, code, exchange, name, industry, list_date, delist_date, status, board, asset_type, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'STOCK', ?)
                 ON CONFLICT (symbol) DO UPDATE SET
                     name = excluded.name,
                     industry = COALESCE(excluded.industry, instruments.industry),
                     list_date = excluded.list_date, delist_date = excluded.delist_date,
-                    status = excluded.status, updated_at = excluded.updated_at
+                    board = excluded.board, status = excluded.status, updated_at = excluded.updated_at
                 """,
                 ((*values, now) for values in snapshot.instruments.values()),
             )

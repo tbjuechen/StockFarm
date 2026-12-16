@@ -20,7 +20,7 @@ from stockfarm.providers.baostock.daily import (
     query_rows,
 )
 from stockfarm.providers.baostock.metadata import check
-from stockfarm.services.backfill.daily import INDEX_CODE
+from stockfarm.services.backfill.daily import INDEX_CODES
 from stockfarm.services.processes.progress import DOWNLOAD, TransferMetrics
 from stockfarm.workers.metadata.download import progress
 
@@ -75,7 +75,7 @@ def fetch(
     import baostock as bs
 
     rows = _retry(bs, job, False, attempts, retry_base)
-    if job.key == INDEX_CODE:
+    if job.key in INDEX_CODES:
         return DownloadResult(rows, [])
     # A transient failure of the second request must not re-download thousands of candles.
     factors = _retry(bs, job, True, attempts, retry_base)

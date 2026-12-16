@@ -8,8 +8,6 @@ from time import time_ns
 from typing import NamedTuple, TypedDict
 
 from stockfarm.services.backfill.daily import (
-    INDEX_CODE,
-    INDEX_SYMBOL,
     DailyBar,
     Quotes,
     Status,
@@ -17,6 +15,7 @@ from stockfarm.services.backfill.daily import (
 )
 from stockfarm.services.backfill.factors import AdjustmentFactor, FactorSet
 from stockfarm.services.backfill.qlib import factor_events
+from stockfarm.services.market.benchmarks import BENCHMARK_INDICES
 from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories.changes import changed
 
@@ -28,18 +27,29 @@ def store(root: Path) -> Iterator[sqlite3.Connection]:
         yield db
 
 
-def ensure_index(root: Path) -> None:
-    """Keep a stable instrument ID outside the stock-only metadata snapshot."""
+def ensure_indices(root: Path) -> None:
+    """Register the curated indices without changing existing instrument IDs."""
     with connection(root / "metadata.db") as db, db:
         db.execute(
-            """
-            INSERT INTO instruments
-                (symbol, code, exchange, name, asset_type, list_date, status, updated_at)
-            SELECT ?, '000001', 'SH', '上证指数', 'INDEX', 19901219, 'LISTED', ?
-            WHERE NOT EXISTS (SELECT 1 FROM instruments WHERE symbol = ?)
-            """,
-            (INDEX_SYMBOL, time_ns() // 1_000_000, INDEX_SYMBOL),
+            "INSERT OR IGNORE INTO data_sources(code,name) VALUES ('baostock','BaoStock')"
         )
+        for symbol, (source, name, first) in BENCHMARK_INDICES.items():
+            code, exchange = symbol.split(".")
+            db.execute(
+                """INSERT INTO instruments
+                (symbol,code,exchange,name,asset_type,list_date,status,updated_at)
+                SELECT ?,?,?,?,'INDEX',?,'LISTED',? WHERE NOT EXISTS (SELECT 1 FROM instruments WHERE symbol=?)""",
+                (symbol, code, exchange, name, first, time_ns() // 1_000_000, symbol),
+            )
+            db.execute(
+                """INSERT OR IGNORE INTO instrument_mappings
+                (instrument_id,source,source_symbol)
+                SELECT id,'baostock',? FROM instruments WHERE symbol=? AND asset_type='INDEX'""",
+                (source, symbol),
+            )
+
+
+ensure_index = ensure_indices
 
 
 class PlanSummary(TypedDict):
@@ -147,15 +157,13 @@ def universe(db: sqlite3.Connection) -> list[StockSpec]:
 
 
 def target_stock(db: sqlite3.Connection, symbol: str) -> StockSpec | None:
-    if symbol == INDEX_SYMBOL:
-        row = db.execute(
-            """
-            SELECT ? AS source_symbol, id AS instrument_id, list_date, delist_date
-            FROM meta.instruments WHERE asset_type = 'INDEX' AND symbol = ?
-            """,
-            (INDEX_CODE, symbol),
-        ).fetchone()
-    else:
+    row = db.execute(
+        """SELECT m.source_symbol,i.id,i.list_date,i.delist_date
+        FROM meta.instruments i JOIN meta.instrument_mappings m ON m.instrument_id=i.id
+        WHERE i.asset_type='INDEX' AND i.symbol=? AND m.source='baostock'""",
+        (symbol,),
+    ).fetchone()
+    if row is None:
         row = db.execute(_STOCKS + " AND i.symbol = ?", (symbol,)).fetchone()
     return StockSpec(*row) if row else None
 
