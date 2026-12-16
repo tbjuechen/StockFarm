@@ -23,11 +23,11 @@ import {
   type FactorDetail,
 } from "../api/factors";
 
-import { examples } from "../api/diagnosis";
+const examples = ref<string[][]>([]);
 
 function fillExample(event: Event) {
   const select = event.target as HTMLSelectElement;
-  const example = examples.find(([id]) => id === select.value);
+  const example = examples.value.find(([id]) => id === select.value);
   if (example) [key.value, name.value, formula.value] = example;
   select.value = "";
 }
@@ -224,12 +224,14 @@ const allOps = computed(
 const numpy = ref<Record<string, number>>({});
 async function loadOps() {
   const data = await factors<{
+    examples: string[][];
     custom?: Record<string, Rule>;
     system: typeof builtins.value;
     numpy: Record<string, number>;
     references: Record<string, string[]>;
     operator_references: Record<string, string[]>;
   }>("/catalog");
+  examples.value = data.examples;
   custom.value = data.custom ?? {};
   builtins.value = data.system;
   numpy.value = data.numpy ?? {};

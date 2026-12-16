@@ -555,3 +555,42 @@ def test_small_index_gap():
     assert len(parse("000300", rows)[1]) == 299
     with np.testing.assert_raises(ValueError):
         parse("000300", rows[:296])
+
+
+def test_prepare_from_dashboard(tmp_path, monkeypatch):
+    from test_factor_worker import wait_for
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    sample(tmp_path, 32, 600)
+    with store(tmp_path) as db, db:
+        db.execute("UPDATE bars_1d SET open=close")
+    url = "/api/factors/diagnosis/stock/600000.SH?pool=auto"
+    prepare = "/api/factors/diagnosis/prepare"
+    with TestClient(app) as c:
+        assert c.get(url).json()["presets"] == 9
+        assert not c.get("/api/factors").json()["items"]
+        jobs = c.post(prepare).json()
+        assert len(jobs) == 9, jobs
+        assert {j["job_id"] for j in c.post(prepare).json()} <= {
+            j["job_id"] for j in jobs
+        }
+        for job in jobs:
+            wait_for(tmp_path, job["key"])
+        r = c.post(url).json()
+        assert r["price_release"] and r["filled"] == 8 and r["presets"] == 0
+        assert all(row["test"] for row in r["items"])
+        assert c.post(prepare).json() == []
+        assert c.post(url).json()["filled"] == 0
+
+
+def test_prepare_preserves_custom(tmp_path):
+    from stockfarm.services.factors import presets
+
+    sample(tmp_path, 32, 60)
+    with reg.catalog(tmp_path, True) as db:
+        job = reg.register(db, "return_open", "custom", "RET(adj_close,20)", {})
+    run(tmp_path, job["job_id"])
+    jobs = presets.prepare(tmp_path)
+    assert "diagnosis_open" in {j["key"] for j in jobs}
+    with reg.catalog(tmp_path) as db:
+        assert reg.defaults(db)["return_open"] == job["version_id"]

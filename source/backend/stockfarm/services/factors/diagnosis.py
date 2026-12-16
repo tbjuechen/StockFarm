@@ -9,6 +9,7 @@ from stockfarm.storage.repositories import factors as registry
 from stockfarm.storage.repositories import watchlists
 from stockfarm.storage.repositories.bars.daily import store
 
+from . import presets
 from .backtest import for_bucket, supplement
 from .identity import code_at, identity
 from .market import calendar
@@ -136,6 +137,10 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
                 )
         price_id = price and price["current_release"]
         response = {
+            "presets": sum(1 for _ in presets.missing(versions))
+            if status["ready"]
+            else 0,
+            "examples": presets.EXAMPLES,
             "pool": pool,
             "pools": choices,
             "snapshot": stamp,
@@ -165,7 +170,7 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
         }
         if not status["ready"] or not factors or not members:
             response["message"] = status["message"] or (
-                "暂无有效发布，请在因子研究中注册或更新因子。"
+                "暂无可用因子，请点击「补充因子数据」完成初始化。"
                 if not factors
                 else "所选股票池缺少当日市值或可用成分快照。"
             )
@@ -209,7 +214,7 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
     if pair_gap and not missing:
         notes.append("请补充因子相关性，补齐后显示综合评价。")
     if not price:
-        notes.append("请在因子研究中注册并发布公式 adj_open，以计算历史超额。")
+        notes.append("点击「补充因子数据」准备回测基准 adj_open 并计算历史超额。")
     if symbol not in members:
         notes.append("本股不在所选股票池内，仅展示全池评价。")
     response["message"] = " ".join(notes)

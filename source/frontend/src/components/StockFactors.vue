@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { factors, type FactorResult } from "../api/factors";
-import { examples, type Diagnosis, type FactorRow } from "../api/diagnosis";
+import type { Diagnosis, FactorRow } from "../api/diagnosis";
 
 const props = defineProps<{ symbol: string }>();
 const pool = ref("auto"),
@@ -19,7 +19,7 @@ const exposure = ["低", "偏低", "中等", "偏高", "高"];
 const normalize = (s: string) => s.toLowerCase().replace(/\s/g, "");
 function kind(row: FactorRow) {
   return (
-    examples.find((e) => normalize(e[2]) === normalize(row.formula))?.[3] ??
+    report.value?.examples.find((e) => normalize(e[2]) === normalize(row.formula))?.[3] ??
     "自研因子"
   );
 }
@@ -134,9 +134,10 @@ onUnmounted(() => {
 });
 async function fillSources() {
   const pending = [...(report.value?.pending ?? [])].reverse();
-  if (!pending.length) return;
-  progress.value = "正在提交 " + pending.length + " 项增量更新任务…";
-  const jobs: { key: string; job_id: string }[] = [];
+  progress.value = "正在准备常用因子和回测基准…";
+  const jobs = await factors<{ key: string; job_id: string }[]>(
+    "/diagnosis/prepare", "POST",
+  );
   for (const item of pending) {
     if (disposed) return;
     const job = await factors<{ job_id: string }>(
@@ -264,7 +265,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
           <button
             class="primary"
             :disabled="
-              busy || !report || (!report.missing && !report.missing_pairs && !report.pending.length)
+              busy || !report || (!report.presets && !report.missing && !report.missing_pairs && !report.pending.length)
             "
             @click="load(true)"
           >
@@ -294,6 +295,9 @@ watch([pool, horizon, page], () => load(), { immediate: true });
       <p v-if="busy" role="status">{{ progress }}</p>
       <p v-else-if="error" role="alert">{{ error }}</p>
       <template v-else-if="report">
+        <p v-if="report.presets">
+          补充将自动准备 {{ report.presets }} 项缺失的常用因子或回测基准，计算入库后继续回测。首次计算请保持页面打开。
+        </p>
         <p v-if="report.missing">
           补充将保存所选池内全部股票的 1、5、10 日结果，跳过已有项。
         </p>

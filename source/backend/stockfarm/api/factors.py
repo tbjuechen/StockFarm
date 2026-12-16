@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from stockfarm.services.factors import builtin, operators, panel_cache
+from stockfarm.services.factors import builtin, operators, panel_cache, presets
 from stockfarm.services.factors.backtest import HORIZONS
 from stockfarm.services.factors.diagnosis import diagnosis
 from stockfarm.services.factors.formula import (
@@ -124,6 +124,7 @@ def catalog(request: Request):
             for identifier in tree.names:
                 references.setdefault(identifier, set()).add(row["key"])
         return {
+            "examples": presets.EXAMPLES,
             "fields": FIELDS,
             "system": builtin.catalog(),
             "numpy": {k: arity for k, (_, arity) in builtin.NUMPY.items()},
@@ -401,6 +402,16 @@ async def reconcile(request: Request):
                 jobs.append(job)
     worker.wake.set()
     return {"jobs": jobs}
+
+
+@router.post("/diagnosis/prepare", status_code=202)
+async def prepare_diagnosis(request: Request):
+    worker = request.app.state.factors
+    await asyncio.to_thread(check_ready, worker)
+    jobs = await asyncio.to_thread(presets.prepare, worker.root)
+    if jobs:
+        worker.wake.set()
+    return jobs
 
 
 @router.get("/diagnosis/stock/{symbol}")
