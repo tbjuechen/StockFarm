@@ -111,7 +111,7 @@ class ProcessManager:
     def __init__(self, history):
         self.history = history
         self.runs = {}
-        self.performance = Performance()
+        self.performance = Performance(history.path.parent)
         self.writes = WriteQueue()
 
     def register(self, name, trigger, stages, datasets=()):

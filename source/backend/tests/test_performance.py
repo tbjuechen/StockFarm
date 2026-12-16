@@ -118,3 +118,15 @@ def test_metrics_opt_in_and_cache(tmp_path, monkeypatch):
         assert first["database_bytes"]["system"] > 0
         assert first["processes"] >= 1 and first["rss"] > 0
         assert first == client.get(url + "?performance=true").json()["performance"]
+
+
+def test_metrics_follow_manager_history_directory(tmp_path, monkeypatch):
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path / "other"))
+    root = tmp_path / "isolated"
+    root.mkdir()
+    (root / "daily.db").write_bytes(b"isolated")
+    manager = ProcessManager(History(root / "system.db"))
+    assert manager.performance.snapshot()["database_bytes"]["daily"] == 8
