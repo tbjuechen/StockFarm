@@ -6,6 +6,7 @@ from collections import defaultdict
 from contextlib import ExitStack
 
 import numpy as np
+import zstandard as zstd
 
 from stockfarm.storage.repositories import factors as registry
 from stockfarm.storage.repositories import tiles
@@ -404,7 +405,8 @@ def compute(root, job_id, progress=lambda *_: None, batch=None, *, on_event=None
                 },
                 force=True,
             )
-        with tiles.blocks(root, version, True) as out:
+        with tiles.blocks(root, version, True) as out, out:
+            compressor = zstd.ZstdCompressor(level=1, threads=0)
             for month, dates in groups.items():
                 if month not in dirty:
                     previous = None
@@ -472,7 +474,9 @@ def compute(root, job_id, progress=lambda *_: None, batch=None, *, on_event=None
                 )
                 stats = tiles.summary(dates, values, why, mask[-len(dates) :])
                 block = registry.uid()
-                tiles.save(out, block, stats, values, why)
+                tiles.save(
+                    out, block, stats, values, why, compressor=compressor, commit=False
+                )
                 tiles.verify(out, block, stats)
                 manifest[month] = (block, stats)
                 previous = month

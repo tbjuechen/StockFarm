@@ -74,38 +74,44 @@ def checksum(block, bucket, cols, stats, blob):
     return sha256(json.dumps(layout).encode() + blob).digest()
 
 
-def save(db, block, stats, values, why):
-    compressor = zstd.ZstdCompressor(level=1, threads=0)
-    with db:
-        for i in range(0, values.shape[1], WIDTH):
-            a = values[:, i : i + WIDTH]
-            b = why[:, i : i + WIDTH]
-            blob = compressor.compress(
-                a.astype("<f8", copy=False).tobytes() + b.tobytes()
-            )
-            bucket = i // WIDTH
-            cols = a.shape[1]
-            db.execute(
-                "INSERT INTO tiles VALUES(?,?,?,?,?)",
-                (block, bucket, cols, checksum(block, bucket, cols, stats, blob), blob),
-            )
+def save(db, block, stats, values, why, *, compressor=None, commit: bool = True):
+    compressor = compressor or zstd.ZstdCompressor(level=1, threads=0)
+    rows = []
+    for i in range(0, values.shape[1], WIDTH):
+        a = values[:, i : i + WIDTH]
+        b = why[:, i : i + WIDTH]
+        blob = compressor.compress(a.astype("<f8", copy=False).tobytes() + b.tobytes())
+        bucket = i // WIDTH
+        cols = a.shape[1]
+        rows.append(
+            (block, bucket, cols, checksum(block, bucket, cols, stats, blob), blob)
+        )
+    if commit:
+        with db:
+            db.executemany("INSERT INTO tiles VALUES(?,?,?,?,?)", rows)
+    else:
+        db.executemany("INSERT INTO tiles VALUES(?,?,?,?,?)", rows)
 
 
 def verify(db, block, stats):
     """Verify persisted bucket layout and digests without decompressing payloads."""
     width = stats["width"]
     size = stats["columns"]
-    for bucket in range((size + width - 1) // width):
-        row = db.execute(
-            "SELECT cols,digest,data FROM tiles WHERE block=? AND bucket=?",
-            (block, bucket),
-        ).fetchone()
+    expected = (size + width - 1) // width
+    count = 0
+    for bucket, cols, digest, data in db.execute(
+        "SELECT bucket,cols,digest,data FROM tiles WHERE block=? ORDER BY bucket",
+        (block,),
+    ):
         if (
-            not row
-            or row[0] != min(width, size - bucket * width)
-            or row[1] != checksum(block, bucket, row[0], stats, row[2])
+            bucket != count
+            or cols != min(width, size - bucket * width)
+            or digest != checksum(block, bucket, cols, stats, data)
         ):
             raise ValueError("结果分块缺失或校验失败，请全量重建")
+        count += 1
+    if count != expected:
+        raise ValueError("结果分块缺失或校验失败，请全量重建")
 
 
 def read(db, block, stats, slot=None):
@@ -114,12 +120,11 @@ def read(db, block, stats, slot=None):
     size = stats["columns"]
     result = np.full((n, 1 if slot is not None else size), np.nan)
     why = np.full(result.shape, OUTSIDE, dtype=np.uint8)
-    wanted = (
-        range((size + width - 1) // width)
-        if slot is None
-        else ([slot // width] if slot < size else [])
-    )
-    for bucket in wanted:
+    decompressor = zstd.ZstdDecompressor()
+    if slot is not None:
+        if slot >= size:
+            return result, why
+        bucket = slot // width
         row = db.execute(
             "SELECT cols,digest,data FROM tiles WHERE block=? AND bucket=?",
             (block, bucket),
@@ -131,16 +136,33 @@ def read(db, block, stats, slot=None):
         ):
             raise ValueError("结果分块缺失或校验失败，请全量重建")
         cols = row[0]
-        buf = zstd.ZstdDecompressor().decompress(row[2])
+        buf = decompressor.decompress(row[2])
         x = np.frombuffer(buf, dtype="<f8", count=n * cols).reshape(n, cols)
         w = np.frombuffer(buf, dtype=np.uint8, offset=n * cols * 8).reshape(n, cols)
-        if slot is not None:
-            result[:, 0] = x[:, slot % width]
-            why[:, 0] = w[:, slot % width]
-        else:
-            pos = slice(bucket * width, bucket * width + cols)
-            result[:, pos] = x
-            why[:, pos] = w
+        result[:, 0] = x[:, slot % width]
+        why[:, 0] = w[:, slot % width]
+        return result, why
+    expected = (size + width - 1) // width
+    count = 0
+    for bucket, cols, digest, data in db.execute(
+        "SELECT bucket,cols,digest,data FROM tiles WHERE block=? ORDER BY bucket",
+        (block,),
+    ):
+        if (
+            bucket != count
+            or cols != min(width, size - bucket * width)
+            or digest != checksum(block, bucket, cols, stats, data)
+        ):
+            raise ValueError("结果分块缺失或校验失败，请全量重建")
+        buf = decompressor.decompress(data)
+        x = np.frombuffer(buf, dtype="<f8", count=n * cols).reshape(n, cols)
+        w = np.frombuffer(buf, dtype=np.uint8, offset=n * cols * 8).reshape(n, cols)
+        pos = slice(bucket * width, bucket * width + cols)
+        result[:, pos] = x
+        why[:, pos] = w
+        count += 1
+    if count != expected:
+        raise ValueError("结果分块缺失或校验失败，请全量重建")
     return result, why
 
 
