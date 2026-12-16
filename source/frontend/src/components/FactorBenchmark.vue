@@ -702,6 +702,7 @@ onUnmounted(() => {
   border-radius: 12px;
   padding: 15px 16px;
   margin-bottom: 14px;
+  overflow: visible;
 }
 .block:last-child {
   margin-bottom: 0;

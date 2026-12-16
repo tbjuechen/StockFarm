@@ -26,18 +26,49 @@ const emit = defineEmits<{ "update:modelValue": [value: string | number] }>();
 const open = ref(false);
 const container = ref<HTMLElement>();
 const trigger = ref<HTMLButtonElement>();
+const menuStyle = ref<Record<string, string>>({});
 
 const selected = computed(() =>
   props.options.find((item) => item.value === props.modelValue),
 );
 
+function positionMenu() {
+  const rect = trigger.value?.getBoundingClientRect();
+  if (!rect) return;
+  const gap = 6;
+  const maxMenuHeight = 260;
+  const spaceBelow = window.innerHeight - rect.bottom - gap;
+  const openUp = spaceBelow < 180 && rect.top > spaceBelow;
+  const style: Record<string, string> = {
+    minWidth: `${Math.max(176, Math.round(rect.width))}px`,
+  };
+  if (openUp) {
+    style.bottom = `${Math.round(window.innerHeight - rect.top + gap)}px`;
+    style.maxHeight = `${Math.min(maxMenuHeight, Math.max(120, Math.round(rect.top - gap - 12)))}px`;
+  } else {
+    style.top = `${Math.round(rect.bottom + gap)}px`;
+    style.maxHeight = `${Math.min(maxMenuHeight, Math.max(120, Math.round(spaceBelow - 12)))}px`;
+  }
+  if (props.align === "right") {
+    style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
+  } else {
+    style.left = `${Math.max(12, Math.round(rect.left))}px`;
+  }
+  menuStyle.value = style;
+}
+
 function dismiss(event: PointerEvent) {
   if (!container.value?.contains(event.target as Node)) open.value = false;
+}
+
+function reposition() {
+  if (open.value) positionMenu();
 }
 
 function toggle() {
   if (props.disabled) return;
   open.value = !open.value;
+  if (open.value) positionMenu();
 }
 
 function choose(value: string | number) {
@@ -55,7 +86,10 @@ function move(event: KeyboardEvent) {
   if (props.disabled) return;
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
   event.preventDefault();
-  open.value = true;
+  if (!open.value) {
+    open.value = true;
+    positionMenu();
+  }
   requestAnimationFrame(() => {
     const items = [
       ...(container.value?.querySelectorAll<HTMLButtonElement>(
@@ -74,8 +108,16 @@ function move(event: KeyboardEvent) {
   });
 }
 
-onMounted(() => document.addEventListener("pointerdown", dismiss));
-onUnmounted(() => document.removeEventListener("pointerdown", dismiss));
+onMounted(() => {
+  document.addEventListener("pointerdown", dismiss);
+  window.addEventListener("resize", reposition);
+  window.addEventListener("scroll", reposition, true);
+});
+onUnmounted(() => {
+  document.removeEventListener("pointerdown", dismiss);
+  window.removeEventListener("resize", reposition);
+  window.removeEventListener("scroll", reposition, true);
+});
 </script>
 <template>
   <div
@@ -122,7 +164,7 @@ onUnmounted(() => document.removeEventListener("pointerdown", dismiss));
     <div
       v-if="open"
       class="picker-menu"
-      :class="align"
+      :style="menuStyle"
       role="listbox"
       :aria-label="caption || prefix || '选项'"
     >
@@ -206,24 +248,15 @@ svg {
   transform: rotate(180deg);
 }
 .picker-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  min-width: 176px;
-  max-width: calc(100vw - 40px);
-  z-index: 40;
+  position: fixed;
+  max-width: calc(100vw - 24px);
+  z-index: 100;
   padding: 5px;
   border: 1px solid #e0e8e2;
   border-radius: 10px;
   background: #fff;
-  box-shadow: 0 6px 24px #213e301a;
-  max-height: 260px;
+  box-shadow: 0 8px 28px #213e3026;
   overflow-y: auto;
-}
-.picker-menu.left {
-  left: 0;
-}
-.picker-menu.right {
-  right: 0;
 }
 .menu-caption {
   display: flex;
