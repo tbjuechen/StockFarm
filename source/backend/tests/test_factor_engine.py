@@ -429,3 +429,48 @@ def test_evaluate_start_pruning_matches_full_and_skips_history_rows(monkeypatch)
     )
     calculate.evaluate(parse("RANK(MA(close, 20))"), inputs, mask, start=start_row)
     assert rank_calls == rows - start_row
+
+
+def test_batch_panel_reuses_warm_cache_and_merges_new_fields(tmp_path, monkeypatch):
+    from benchmarks.pipeline import add, sample
+    from stockfarm.services.factors.engine import BatchPanel, warm_cache
+    from stockfarm.services.factors.market import Market
+
+    days = sample(tmp_path, 6, 90)
+    with reg.catalog(tmp_path, True) as db:
+        f1 = reg.register(db, "ret5", "收益", "RET(close,5)", {})
+        f2 = reg.register(db, "rv5", "量价", "RET(close,5) * volume", {})
+    for item in (f1, f2):
+        publish(tmp_path, start(tmp_path, item["job_id"]))
+
+    add(tmp_path, days[-1:], 6)
+    warm_cache(tmp_path, {"close", "volume"})
+
+    market_reads = []
+    monkeypatch.setattr(
+        Market,
+        "read",
+        lambda self, chunk: (market_reads.append(chunk), None)[1],
+    )
+    batch = BatchPanel()
+
+    def run(version):
+        with reg.catalog(tmp_path, True) as db:
+            j = reg.enqueue(db, version)
+            db.execute(
+                "UPDATE factor_jobs SET state='running',run_id=? WHERE id=?",
+                (reg.uid(), j),
+            )
+        publish(tmp_path, compute(tmp_path, j, batch=batch))
+
+    run(f1["version_id"])
+    assert not market_reads
+    assert set(batch.inputs) == {"close"}
+    memo_before = dict(batch.memo)
+    assert memo_before
+
+    run(f2["version_id"])
+    # Warm panel cache served `volume` without touching Market.read() or clearing memo.
+    assert not market_reads
+    assert set(batch.inputs) == {"close", "volume"}
+    assert all(k in batch.memo for k in memo_before)

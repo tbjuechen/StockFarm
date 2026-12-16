@@ -193,15 +193,33 @@ class BatchPanel:
 
     def __init__(self):
         self.key = None
+        self.inputs = {}
+        self.mask = None
         self.memo = {}
 
-    def read(self, market, days, chunk, state, mapping, fields):
+    def read(self, root, market, days, chunk, state, mapping, fields):
         key = (state, days[0], chunk, mapping)
-        if key != self.key or not fields.issubset(self.inputs):
-            reader = Market(market, days, fields, slots=mapping)
-            self.inputs, self.mask = reader.read(chunk)
+        if key != self.key:
+            self.inputs = {}
+            self.mask = None
             self.key = key
             self.memo.clear()
+        missing = set(fields) - self.inputs.keys()
+        if missing or self.mask is None:
+            width = max(mapping.values()) + 1
+            loaded = None
+            with panel_cache.preview_reader(
+                root, state, days, width, missing
+            ) as cached:
+                if cached is not None:
+                    loaded = cached.read(chunk)
+            if loaded is None:
+                reader = Market(market, days, missing, slots=mapping)
+                loaded = reader.read(chunk)
+            new_inputs, mask = loaded
+            self.inputs.update(new_inputs)
+            if self.mask is None:
+                self.mask = mask
         # Each job adds its own version-pinned upstream fields.
         return self.inputs.copy(), self.mask
 
@@ -432,7 +450,7 @@ def compute(root, job_id, progress=lambda *_: None, batch=None, *, on_event=None
                     tail = None
                 if share:
                     inputs, mask = batch.read(
-                        market, days, chunk, state, mapping, fields
+                        root, market, days, chunk, state, mapping, fields
                     )
                 else:
                     inputs, mask = cached_reader.read(chunk)
