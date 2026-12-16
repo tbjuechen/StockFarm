@@ -63,3 +63,40 @@ jobs:
           name: stockfarm-backend
           path: package/
           if-no-files-found: error
+
+  release:
+    needs: [frontend, backend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with:
+          name: stockfarm-frontend
+          path: artifacts/stockfarm-frontend
+      - uses: actions/download-artifact@v6
+        with:
+          name: stockfarm-backend
+          path: artifacts/stockfarm-backend
+      - name: Archive packages and calculate checksums
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir release
+          tar -czf "release/stockfarm-${TAG}-frontend.tar.gz" -C artifacts/stockfarm-frontend .
+          tar -czf "release/stockfarm-${TAG}-backend.tar.gz" -C artifacts/stockfarm-backend .
+          cd release
+          sha256sum ./*.tar.gz > SHA256SUMS
+      - name: Upload packages to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" release/* --verify-tag --generate-notes --title "$TAG"
+          fi

@@ -140,9 +140,9 @@ uv run --locked --directory source/backend python -m stockfarm.offline export "$
 
 ## 自动打包
 
-[Package StockFarm](.github/workflows/package.yml) 仅在发布 GitHub Release（含预发布版）时分别打包前后端。在 GitHub Actions 对应运行的 Artifacts 区域下载。
+[Check and Package StockFarm](.github/workflows/package.yml) 仅在推送 `v*` 标签时检查并分别打包前后端。两端检查和打包都成功后，自动创建对应 GitHub Release，已有 Release 则补充附件。在 Release 的 Assets 区域下载版本压缩包和 `SHA256SUMS` 校验文件。GitHub Actions 的 Artifacts 区域也保留构建产物。
 
-- `stockfarm-frontend` 包含构建后的静态文件。解压至站点根目录，将同域的 `/api/` 请求原样反向代理到后端。
-- `stockfarm-backend` 包含 Python 源码、数据库迁移和依赖锁文件。安装 uv 后在解压根目录执行 `uv run --locked --no-dev --directory source/backend uvicorn stockfarm.main:app`。首次运行需下载依赖。升级时可用 `STOCKFARM_DATA_DIR` 指定独立的持久化数据目录。
+- `stockfarm-v<版本>-frontend.tar.gz` 包含构建后的静态文件。解压至站点根目录，将同域的 `/api/` 请求原样反向代理到后端。
+- `stockfarm-v<版本>-backend.tar.gz` 包含 Python 源码、数据库迁移和依赖锁文件。安装 Python 3.12 和 uv 后在解压根目录执行 `uv run --locked --no-dev --directory source/backend uvicorn stockfarm.main:app`。首次运行需下载依赖。升级时可用 `STOCKFARM_DATA_DIR` 指定独立的持久化数据目录。
 
 工作流只发布构建产物，不自动部署到服务器。
