@@ -1,6 +1,6 @@
 # StockFarm 研究基建设计（M1 · M2）
 
-**定稿草案 · 2026-12-16 · 基于 `ba97fe2`（v0.2.3）**。本文仅定义两项底层研究基建，尚未实现：
+**实现说明 · 2026-12-16**。M1 与 M2 已交付，本文保留设计依据并记录共享接口。
 
 - **M1**：多宽基基准指数日 K 同步与查询 + 系统数据能力探针（`Capabilities`）；
 - **M2**：A 股板块推断、历史涨跌停价计算与统一可交易性掩码（`TradeabilityMask`）。
@@ -72,7 +72,7 @@
 1. **单指数同步（复用现有接口）**：
    - `target_stock(db, symbol)` 对所有 `asset_type = 'INDEX'` 按映射表（或注册表）返回 `StockSpec`；
    - `workers/backfill/pool.py` 的 `fetch()` 将 `job.key == INDEX_CODE` 改为检查是否属于指数代码集合（不请求复权因子）；
-   - `workers/backfill/daily.py` 的 `sync_index(db, symbol, start, end)` 支持任意已注册指数，且单次支持批量同步多只指数（`sync_benchmarks(db, symbols, start, end, mode)`）。
+   - `workers/backfill/daily.py` 的 `sync_index(db, start, end, symbol=DEFAULT_INDEX_SYMBOL, *, full=False)` 支持任意已注册指数，且单次支持批量同步多只指数（`sync_benchmarks(db, symbols, start, end, mode)`）。
 2. **指数校验规则（兼顾上游历史缺口与增量完整性）**：
    - 拒绝空响应、未知代码、非不复权行、非开放日或重复日期；
    - 保留单行 OHLC 异常隔离（跳过并记录日志），允许 `prev_close` 为 `NULL`；
@@ -187,24 +187,24 @@ def infer_board(exchange: str, code: str) -> Board:
 
 ### 3.2 历史涨跌幅制度规则
 
-对任意沪深 A 股（`board`、当日 `is_st`、交易日 `d`、上市以来第 `k` 个开放日 `listed_days`，上市首日 `k = 1`，即 `open_day_index(d) - open_day_index(first_open_on_or_after(list_date)) + 1`），确定整数百分比 `(up_pct, down_pct)`；`None` 表示无涨跌幅限制：
+对任意沪深 A 股（`board`、当日 `is_st`、交易日 `d`、上市以来第 `k` 个开放日 `listed_days`，上市首日 `k = 1`，即 `open_day_index(d) - open_day_index(first_open_on_or_after(list_date)) + 1`），确定整数百分比 `(up_pct, down_pct)`；向量化返回值以 `0` 表示无涨跌幅限制，最终价格面板使用 `NaN`。
 
 | 条件（按优先级从上到下匹配） | `up_pct` | `down_pct` | 依据 |
 | --- | ---: | ---: | --- |
-| `d < 19961216` | `None` | `None` | 1996-12-16 前全市场无涨跌停 |
-| `board == "STAR"` 且 `k <= 5` | `None` | `None` | 科创板上市前 5 个交易日无涨跌幅 |
+| `d < 19961216` | `0` | `0` | 1996-12-16 前全市场无涨跌停 |
+| `board == "STAR"` 且 `k <= 5` | `0` | `0` | 科创板上市前 5 个交易日无涨跌幅 |
 | `board == "STAR"` 且 `k >= 6` | `20` | `20` | 科创板 20%（含 ST） |
-| `board == "CHINEXT"` 且 `d >= 20200824` 且 `k <= 5` | `None` | `None` | 创业板注册制上市前 5 日无涨跌幅 |
+| `board == "CHINEXT"` 且 `d >= 20200824` 且 `k <= 5` | `0` | `0` | 创业板注册制上市前 5 日无涨跌幅 |
 | `board == "CHINEXT"` 且 `d >= 20200824` 且 `k >= 6` | `20` | `20` | 创业板注册制 20%（含 ST） |
-| `board == "MAIN"` 且 `d >= 20230410` 且 `k <= 5` | `None` | `None` | 主板全面注册制上市前 5 日无涨跌幅 |
+| `board == "MAIN"` 且 `d >= 20230410` 且 `k <= 5` | `0` | `0` | 主板全面注册制上市前 5 日无涨跌幅 |
 | `k == 1` 且 `20140101 <= d < 20230410`（主板或 2020-08-24 前创业板） | `44` | `36` | 核准制新股首日 +44% / -36% |
-| `k == 1` 且 `d < 20140101` | `None` | `None` | 2014 年前新股首日不设涨跌幅 |
+| `k == 1` 且 `d < 20140101` | `0` | `0` | 2014 年前新股首日不设涨跌幅 |
 | `is_st == 1` 且 `d >= 19980422`（主板或 2020-08-24 前创业板） | `5` | `5` | ST / \*ST 5% 涨跌幅 |
 | 其余情形 | `10` | `10` | 常规 10% 涨跌幅 |
 
 > **关于 `listed_days` 的精确口径**：
-> - 按全市场上海开放日历（`trading_calendar`）计算该股自 `list_date` 起经历的开放日序号 `k`（上市首日为 `1`）。若 `list_date` 晚于本地日历范围或早于日历起点（如 1990 年老八股），`list_date <= calendar[0]` 时视为已满上市初期（`k` 极大），不触发新股规则。
-> - 若某股在前 5 日存在停牌，精确制度是“上市后前 5 个**有成交**交易日”；考虑到新股上市前 5 日停牌极罕见，采用按实际上市后开放日计数（或统计累计交易日数），文档与单测保持一致即可。推荐直接按**该股有效行情累计天数**统计前 5 个交易日（对新股更准确），而次新过滤 `NEW_LISTING` 按**上市以来的开放日数**计算。
+> - 按全市场上海开放日历（`trading_calendar`）计算该股自 `list_date` 起经历的开放日序号 `k`（上市首日为 `1`）。若 `list_date` 早于日历起点（如 1990 年老八股），`list_date < calendar[0]` 时视为已满上市初期（`k` 极大），不触发新股规则。
+> - 若某股在前 5 日存在停牌，精确制度是“上市后前 5 个**有成交**交易日”；考虑到新股上市前 5 日停牌极罕见，采用按实际上市后开放日计数（或统计累计交易日数），文档与单测保持一致即可。当前实现统一按上市以来的上海开放日数计算制度前 5 日和 `NEW_LISTING`，不累计有效行情天数。上市日晚于请求日期时标记 `OUTSIDE`，上市日等于日历起点时从 `1` 计数。
 
 ### 3.3 零误差整数向量化涨跌停价公式
 
@@ -246,7 +246,7 @@ class TradeFlag(IntFlag):
 ```python
 class TradeabilityPanel(NamedTuple):
     days: np.ndarray            # int32, shape (T,)
-    slots: dict[int, int]       # security_id -> slot_id（与 factors.db 一致）
+    slots: dict[str, int]       # 永久证券代码 -> slot_id（与 factors.db 一致）
     flags: np.ndarray           # uint16, shape (T, N), TradeFlag 位掩码
     limit_up: np.ndarray        # float64, shape (T, N), 元; 无限制或无行情为 NaN
     limit_down: np.ndarray      # float64, shape (T, N), 元; 无限制或无行情为 NaN
@@ -263,7 +263,7 @@ class TradeabilityPanel(NamedTuple):
        *,
        new_listing_days: int = 60,
        min_amount: float = 0.0,
-       slots: dict[int, int] | None = None,
+       slots: dict[str, int] | None = None,
    ) -> TradeabilityPanel
    ```
    - 优先从 `factors/_market.db`（复用 `panel_cache` 锁定只读快照）批量读取所需字段，缓存不可用时自动回退至 `Market` 直接读 `daily.db` + `metadata.db`；
@@ -278,7 +278,7 @@ class TradeabilityPanel(NamedTuple):
 **不回写，坚持纯派生计算。** 原因有三：
 1. `daily.db/bars_1d` 已有 1,821 万条现成精确的 `prev_close` 与 `is_st`，无需对 619 MB 的 `metadata.db` 做 1,880 万行重写（避免膨胀 WAL、延长离线 `.sfk` 导入时间和复杂化 `change_log`）；
 2. `new_listing_days`、`min_amount` 等参数因策略而异，本身不能写死进数据库；
-3. 全整数向量化计算 10 年全市场仅需 ~100–200 ms，满足评价与回测的内存及延迟要求。
+3. 全整数向量化计算 10 年全市场采用 8 日分块计算，离线合成面板测试低于 500 ms，满足评价与回测的内存及延迟要求。
 
 ---
 

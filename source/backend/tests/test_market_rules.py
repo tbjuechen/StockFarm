@@ -61,3 +61,41 @@ def test_execution_filters():
         False,
     ]
     assert can_sell(flags).tolist() == [True, False, False, True, True]
+
+
+@pytest.mark.parametrize(
+    "board,day,st,age,expected",
+    [
+        ("MAIN", 19961216, False, 100, (10, 10)),
+        ("MAIN", 19980421, True, 100, (10, 10)),
+        ("MAIN", 19980422, True, 100, (5, 5)),
+        ("MAIN", 20131231, False, 1, (0, 0)),
+        ("MAIN", 20140101, False, 1, (44, 36)),
+        ("MAIN", 20230407, False, 1, (44, 36)),
+        ("MAIN", 20230410, False, 5, (0, 0)),
+        ("MAIN", 20230410, False, 6, (10, 10)),
+        ("STAR", 20190722, True, 5, (0, 0)),
+        ("STAR", 20190729, True, 6, (20, 20)),
+        ("CHINEXT", 20200821, True, 100, (5, 5)),
+        ("CHINEXT", 20200824, True, 100, (20, 20)),
+        ("CHINEXT", 20200824, False, 5, (0, 0)),
+        ("CHINEXT", 20200831, True, 6, (20, 20)),
+    ],
+)
+def test_rule_boundaries(board, day, st, age, expected):
+    up, down = price_limit_percent(board, day, st, age)
+    assert (int(up), int(down)) == expected
+
+
+@pytest.mark.parametrize("up_pct,down_pct", [(5, 5), (20, 20), (44, 36)])
+def test_rounding_all_rates(up_pct, down_pct):
+    prices = np.array([0.01, 0.05, 1.005, 1.2345, 10.10, 99.99])
+    up, down = price_limits(prices, up_pct, down_pct)
+    for previous, upper, lower in zip(prices, up, down, strict=True):
+        for actual, pct in ((upper, up_pct), (lower, -down_pct)):
+            expected = (Decimal(str(previous)) * Decimal(100 + pct) / 100).quantize(
+                Decimal(".01"), rounding=ROUND_HALF_UP
+            )
+            assert actual == float(expected)
+    upper, lower = price_limits([0, np.nan, 10], [10, 10, 0], [10, 10, 0])
+    assert np.isnan(upper).all() and np.isnan(lower).all()

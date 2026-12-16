@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import NamedTuple
 
+from stockfarm.services.market.rules import infer_board
+
 from .selection import ALL, Dataset
 
 A_SHARE = re.compile(r"(?:sh\.6|sz\.[03])\d{5}")
@@ -39,6 +41,7 @@ class Instrument(NamedTuple):
     list_date: int
     delist_date: int | None
     status: str
+    board: str | None = None
 
 
 def calendar_rows(calendar: Sequence[tuple[str, str]]) -> Iterator[CalendarDay]:
@@ -107,6 +110,7 @@ def normalize(
             day_number(ipo),
             day_number(out) if out else None,
             "LISTED" if flag(status) else "DELISTED",
+            infer_board(exchange, code),
         )
     trading = {}
     for key, value in stocks:

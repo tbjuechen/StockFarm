@@ -1,11 +1,15 @@
 """Historical mainland equity daily price limits."""
 
+from typing import Literal
+
 import numpy as np
+
+Board = Literal["MAIN", "CHINEXT", "STAR"]
 
 RULES_VERSION = 1
 
 
-def infer_board(exchange: str, code: str) -> str:
+def infer_board(exchange: str, code: str) -> Board:
     if exchange == "SH" and code.startswith(("688", "689")):
         return "STAR"
     if exchange == "SZ" and code.startswith("30"):
@@ -19,7 +23,8 @@ def infer_board(exchange: str, code: str) -> str:
 
 def price_limit_percent(board, day, is_st, listed_days):
     """Return broadcast integer percentages, using zero for unlimited days."""
-    board, day, st, k = np.broadcast_arrays(board, day, is_st, listed_days)
+    board, day, k = np.asarray(board), np.asarray(day), np.asarray(listed_days)
+    st = np.asarray(is_st, dtype=bool)
     modern = (board == "STAR") | ((board == "CHINEXT") & (day >= 20200824))
     unlimited = (
         (day < 19961216)
