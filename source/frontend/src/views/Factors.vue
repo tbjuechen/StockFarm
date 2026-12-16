@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { requestKey } from "../api/http";
 import OperatorPicker from "../components/OperatorPicker.vue";
 import { defineAsyncComponent } from "vue";
 const PythonEditor = defineAsyncComponent(
@@ -262,7 +263,10 @@ async function openOps() {
   selectOp("MA");
   manager.value?.showModal();
 }
+const savingOp = ref(false);
 async function saveOp() {
+  if (savingOp.value) return;
+  savingOp.value = true;
   try {
     const id = await factors<string>("/catalog/operators", "POST", {
       source: code.value,
@@ -274,6 +278,8 @@ async function saveOp() {
     message.value = "已保存，可在算子目录插入";
   } catch (e) {
     message.value = (e as Error).message;
+  } finally {
+    savingOp.value = false;
   }
 }
 const directory = ref<"字段" | "衍生字段" | "算子" | "因子">("字段");
@@ -476,7 +482,8 @@ async function query(next = 0, paging = false) {
   result.value = response;
   offset.value = next;
 }
-async function show(v: Version) {
+async function show(v: Version | undefined) {
+  if (!v) return;
   graph.value = undefined;
   factorReferences.value = [];
   void loadFactorReferences(v.key).catch((e) => {
@@ -579,7 +586,7 @@ async function save() {
   const serialized = JSON.stringify(payload);
   if (serialized !== submitted) {
     submitted = serialized;
-    token = crypto.randomUUID();
+    token = requestKey();
   }
   const job = await factors<{ version_id: string }>(
     v ? "/" + v.key + "/versions" : "",
@@ -643,8 +650,10 @@ function schedulePoll() {
       const before = current.value?.current_release;
       try {
         await refresh();
+        if (!alive) return;
         if (
           !editing.value &&
+          (mode.value !== "series" || ticker.value.trim()) &&
           current.value?.current_release &&
           before !== current.value.current_release
         )
@@ -992,7 +1001,7 @@ onUnmounted(() => {
                 :model-value="current.id"
                 :items="versions.filter((v) => v.key === current?.key)"
                 @update:model-value="
-                  (id) => run(() => show(versions.find((v) => v.id === id)!))
+                  (id) => run(() => show(versions.find((v) => v.id === id)))
                 "
               />
             </div>
@@ -1036,7 +1045,7 @@ onUnmounted(() => {
               <button
                 v-for="(id, k) in current.bindings"
                 :key="id"
-                @click="run(() => show(versions.find((v) => v.id === id)!))"
+                @click="run(() => show(versions.find((v) => v.id === id)))"
               >
                 {{ k }} · v{{ versions.find((v) => v.id === id)?.revision }}
               </button>

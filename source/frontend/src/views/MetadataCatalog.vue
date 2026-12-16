@@ -59,6 +59,7 @@ function stamp(n: number | null) {
     : "—";
 }
 async function load(start = 0) {
+  if (pending.value) return;
   pending.value = true;
   error.value = "";
   try {
@@ -148,7 +149,7 @@ onMounted(() => load());
             placeholder="证券代码或名称"
             maxlength="80"
             :disabled="pending"
-            @search="load()"
+            @search="!query && load()"
           />
           <button class="primary" :disabled="pending">查询</button>
         </form>

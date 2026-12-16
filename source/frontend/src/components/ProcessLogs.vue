@@ -7,15 +7,20 @@ defineEmits<{ close: [] }>();
 const dialog = ref<HTMLDialogElement>();
 const detail = ref<Detail>();
 const error = ref("");
-let timer: number;
+let timer: number, stopped = false, pending = false;
 async function update() {
+  clearTimeout(timer);
+  if (stopped || pending || document.hidden) return;
+  pending = true;
   try {
     detail.value = await request<Detail>("processes/" + props.run.id);
     error.value = "";
   } catch (e) {
     error.value = e instanceof Error ? e.message : "日志加载失败";
+  } finally {
+    pending = false;
   }
-  if (dialog.value?.open && !detail.value?.finished_at) {
+  if (!stopped && !document.hidden && dialog.value?.open && !detail.value?.finished_at) {
     timer = window.setTimeout(update, 1000);
   }
 }
@@ -24,11 +29,20 @@ const time = new Intl.DateTimeFormat("zh-CN", {
   hour12: false,
   timeZone: "Asia/Shanghai",
 });
+function visibilityChanged() {
+  clearTimeout(timer);
+  if (!document.hidden && dialog.value?.open) void update();
+}
 onMounted(() => {
+  document.addEventListener("visibilitychange", visibilityChanged);
   dialog.value?.showModal();
   update();
 });
-onUnmounted(() => clearTimeout(timer));
+onUnmounted(() => {
+  stopped = true;
+  clearTimeout(timer);
+  document.removeEventListener("visibilitychange", visibilityChanged);
+});
 </script>
 <template>
   <dialog

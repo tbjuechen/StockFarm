@@ -123,7 +123,7 @@ onMounted(() => load());
           {{ entry[0] }}
         </button>
       </nav>
-      <form @submit.prevent="load()">
+      <form @submit.prevent="!symbol && load()">
         <template v-if="!symbol">
           <select
             v-model="period"
@@ -192,7 +192,7 @@ onMounted(() => load());
                 >
               </td>
               <td v-for="[, kind, key] in columns" :key="key">
-                {{ display(row.records[kind], key, kind) }}
+                {{ display(row.records[kind], key === "TOTAL_OPERATE_INCOME" ? summary(row.records.income)[0][2] : key, kind) }}
               </td>
               <td>
                 {{

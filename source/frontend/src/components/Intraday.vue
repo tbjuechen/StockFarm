@@ -39,7 +39,7 @@ const chart = computed(() => {
   };
 });
 const active = computed(
-  () => chart.value.rows[hover.value ?? -1] ?? chart.value.rows.at(-1)!,
+  () => chart.value.rows[hover.value ?? -1] ?? chart.value.rows.at(-1),
 );
 function pointer(e: PointerEvent) {
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -53,95 +53,98 @@ function pointer(e: PointerEvent) {
 </script>
 <template>
   <div class="intraday">
-    <div class="readout">
-      <b
-        >{{ dateLabel(snapshot.bar.trade_date) }}　{{
-          active.time.slice(0, 2)
-        }}:{{ active.time.slice(2) }}</b
-      >
-      <span
-        >价格
-        <b :class="tone(active.price - base)"
-          >{{ price(active.price) }}　{{
-            signed(100 * (active.price / base - 1))
-          }}%</b
-        ></span
-      >
-      <span v-if="active.average != null" class="avg"
-        >均价 {{ price(active.average) }}</span
-      >
-      <span>成交量 {{ amount(active.volume) }}股</span>
-    </div>
-    <div
-      class="frame"
-      @pointermove="pointer"
-      @pointerdown="pointer"
-      @pointerleave="hover = undefined"
-    >
-      <div
-        v-for="n in [2, 1, 0, -1, -2]"
-        :key="n"
-        class="axis"
-        :class="tone(n)"
-        :style="{ top: 140 - 68 * n + 'px' }"
-      >
-        <span>{{ price(base + (n * chart.span) / 2) }}</span><span
-          >{{ signed((n * chart.span * 50) / base) }}%</span
+    <template v-if="active">
+      <div class="readout">
+        <b
+          >{{ dateLabel(snapshot.bar.trade_date) }}　{{
+            active.time.slice(0, 2)
+          }}:{{ active.time.slice(2) }}</b
         >
+        <span
+          >价格
+          <b :class="tone(active.price - base)"
+            >{{ price(active.price) }}　{{
+              signed(base > 0 ? 100 * (active.price / base - 1) : null)
+            }}%</b
+          ></span
+        >
+        <span v-if="active.average != null" class="avg"
+          >均价 {{ price(active.average) }}</span
+        >
+        <span>成交量 {{ amount(active.volume) }}股</span>
       </div>
-      <svg
-        viewBox="0 0 1000 384"
-        preserveAspectRatio="none"
-        aria-label="分时价格与成交量"
-        role="img"
+      <div
+        class="frame"
+        @pointermove="pointer"
+        @pointerdown="pointer"
+        @pointerleave="hover = undefined"
       >
-        <path
-          d="M0 4H1000M0 72H1000M0 208H1000M0 276H1000M0 300H1000M0 384H1000 M1 4V384M250 4V384M500 4V384M750 4V384M999 4V384"
-          fill="none"
-          stroke="#e8eef2"
-        />
-        <path d="M0 140H1000" stroke="#98a8b1" stroke-dasharray="5 4" />
-        <polygon
-          :points="'0,276 ' + chart.line + ' ' + chart.rows.at(-1)!.x + ',276'"
-          fill="#347ce610"
-        />
-        <polyline
-          :points="chart.line"
-          stroke="#327bd9"
-          fill="none"
-          stroke-width="1.7"
-          vector-effect="non-scaling-stroke"
-        />
-        <polyline
-          v-if="chart.avg.trim()"
-          :points="chart.avg"
-          stroke="#dc981b"
-          fill="none"
-          stroke-width="1.4"
-          vector-effect="non-scaling-stroke"
-        />
-        <rect
-          v-for="p in chart.rows"
-          :key="p.time"
-          :x="p.x - 1.5"
-          :y="384 - p.height"
-          width="3"
-          :height="p.height"
-          :fill="p.up ? '#ed6863' : '#26ac87'"
-        />
-        <path
-          v-if="hover != null"
-          :d="'M' + active.x + ' 4V384 M0 ' + active.y + 'H1000'"
-          stroke="#859aa6"
-          stroke-dasharray="4 4"
-        />
-      </svg>
-      <i :style="{ left: active.x / 10 + '%', top: active.y + 'px' }"></i>
-      <div class="times">
-        <span>09:30</span><span>10:30</span><span>11:30 / 13:00</span
-        ><span>14:00</span><span>15:00</span>
+        <div
+          v-for="n in [2, 1, 0, -1, -2]"
+          :key="n"
+          class="axis"
+          :class="tone(n)"
+          :style="{ top: 140 - 68 * n + 'px' }"
+        >
+          <span>{{ price(base + (n * chart.span) / 2) }}</span><span
+            >{{ signed(base > 0 ? (n * chart.span * 50) / base : null) }}%</span
+          >
+        </div>
+        <svg
+          viewBox="0 0 1000 384"
+          preserveAspectRatio="none"
+          aria-label="分时价格与成交量"
+          role="img"
+        >
+          <path
+            d="M0 4H1000M0 72H1000M0 208H1000M0 276H1000M0 300H1000M0 384H1000 M1 4V384M250 4V384M500 4V384M750 4V384M999 4V384"
+            fill="none"
+            stroke="#e8eef2"
+          />
+          <path d="M0 140H1000" stroke="#98a8b1" stroke-dasharray="5 4" />
+          <polygon
+            :points="'0,276 ' + chart.line + ' ' + chart.rows.at(-1)?.x + ',276'"
+            fill="#347ce610"
+          />
+          <polyline
+            :points="chart.line"
+            stroke="#327bd9"
+            fill="none"
+            stroke-width="1.7"
+            vector-effect="non-scaling-stroke"
+          />
+          <polyline
+            v-if="chart.avg.trim()"
+            :points="chart.avg"
+            stroke="#dc981b"
+            fill="none"
+            stroke-width="1.4"
+            vector-effect="non-scaling-stroke"
+          />
+          <rect
+            v-for="p in chart.rows"
+            :key="p.time"
+            :x="p.x - 1.5"
+            :y="384 - p.height"
+            width="3"
+            :height="p.height"
+            :fill="p.up ? '#ed6863' : '#26ac87'"
+          />
+          <path
+            v-if="hover != null"
+            :d="'M' + active.x + ' 4V384 M0 ' + active.y + 'H1000'"
+            stroke="#859aa6"
+            stroke-dasharray="4 4"
+          />
+        </svg>
+        <i :style="{ left: active.x / 10 + '%', top: active.y + 'px' }"></i>
+        <div class="times">
+          <span>09:30</span><span>10:30</span><span>11:30 / 13:00</span
+          ><span>14:00</span><span>15:00</span>
+        </div>
       </div>
-    </div>
+    </template>
+    <p v-else role="status">{{ dateLabel(snapshot.bar.trade_date) }} · 暂无分时数据，等待开盘成交</p>
     <footer>腾讯财经 · 分钟走势　虚线为昨收 {{ price(base) }}</footer>
   </div>
 </template>

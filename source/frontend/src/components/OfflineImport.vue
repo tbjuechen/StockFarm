@@ -15,7 +15,9 @@ onMounted(() => dialog.value?.showModal());
 onUnmounted(() => controller?.abort());
 
 function select(event: Event) {
-  const selected = (event.target as HTMLInputElement).files?.[0];
+  const input = event.target as HTMLInputElement;
+  const selected = input.files?.[0];
+  input.value = "";
   replace.value = false;
   file.value = undefined;
   error.value = "";

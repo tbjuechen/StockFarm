@@ -1,3 +1,4 @@
+import { jsonRequest } from "./http";
 export const states = {
   starting: "启动中",
   running: "运行中",
@@ -47,17 +48,14 @@ export async function request<T>(
   url: string,
   method = "GET",
   body?: unknown,
+  options: { signal?: AbortSignal; timeout?: number } = {},
 ): Promise<T> {
-  const response = await fetch("/api/" + url, {
+  return jsonRequest<T>("/api/" + url, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(5000),
-  });
-  const data = await response.json();
-  if (!response.ok)
-    throw Error(typeof data.detail === "string" ? data.detail : "请求参数无效");
-  return data;
+    signal: options.signal,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }, options.timeout ?? 30000);
 }
 
 export interface Transfer {

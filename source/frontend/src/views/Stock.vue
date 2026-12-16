@@ -68,6 +68,10 @@ onUnmounted(() => {
 });
 async function checkSync(id: string) {
   if (disposed) return;
+  if (document.hidden) {
+    poll = window.setTimeout(() => checkSync(id), 3000);
+    return;
+  }
   try {
     const run = await request<Run>("processes/" + id);
     if (disposed) return;
@@ -86,7 +90,9 @@ async function checkSync(id: string) {
         run.state === "cancelled" ? "同步已取消" : "同步未完成，请查看进程日志";
     }
   } catch {
-    syncNote.value = "暂时无法获取同步状态，请查看进程管理";
+    syncNote.value = "暂时无法获取同步状态，正在重试…";
+    if (!disposed) poll = window.setTimeout(() => checkSync(id), 3000);
+    return;
   }
   syncing.value = false;
 }
@@ -269,7 +275,7 @@ const metrics = computed<
           aria-label="搜索股票或指数"
           placeholder="股票或指数代码、名称"
           @focus="open = true"
-          @keydown.enter="choose(hits[0])"
+          @keydown.enter="!$event.isComposing && choose(hits[0])"
         />
         <section
           v-if="open && term.trim() && (hits.length || message)"

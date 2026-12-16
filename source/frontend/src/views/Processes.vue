@@ -106,6 +106,7 @@ let timer: number,
   stopped = false;
 async function refresh() {
   clearTimeout(timer);
+  if (stopped || document.hidden) return;
   const seq = ++sequence;
   try {
     const scope =
@@ -129,7 +130,7 @@ async function refresh() {
       `processes/history?performance=true&scope=${scope}&limit=${limit}&offset=${offset.value}`,
     );
     const data = result.items;
-    if (seq !== sequence) return;
+    if (stopped || seq !== sequence) return;
     sample.value = result.performance;
     for (const item of collectors.value) {
       if (!item.busy) item.status = result.resident?.[item.key];
@@ -170,7 +171,7 @@ async function refresh() {
   } catch {
     if (seq === sequence) online.value = false;
   } finally {
-    if (!stopped && seq === sequence) timer = window.setTimeout(refresh, 1000);
+    if (!stopped && !document.hidden && seq === sequence) timer = window.setTimeout(refresh, 1000);
   }
 }
 async function toggleIntraday(item: (typeof collectors.value)[number]) {
@@ -226,11 +227,17 @@ const shortcutHint = computed(() => {
     return "财务回补暂不可用，请等待冲突任务结束。";
   return "";
 });
+function visibilityChanged() {
+  clearTimeout(timer);
+  if (!document.hidden) void refresh();
+}
 onMounted(() => {
+  document.addEventListener("visibilitychange", visibilityChanged);
   refresh();
 });
 onUnmounted(() => {
   stopped = true;
+  document.removeEventListener("visibilitychange", visibilityChanged);
   clearTimeout(timer);
 });
 </script>
@@ -594,7 +601,8 @@ onUnmounted(() => {
               class="detail-row"
             >
               <td colspan="6">
-                <p v-if="r.options?.source === 'offline'">{{ r.last }}</p>
+                <p v-if="r.options?.source === 'factor'">{{ r.last }}</p>
+                <p v-else-if="r.options?.source === 'offline'">{{ r.last }}</p>
                 <FinancialProgress
                   v-else-if="r.options?.source === 'f10'"
                   :run="r"

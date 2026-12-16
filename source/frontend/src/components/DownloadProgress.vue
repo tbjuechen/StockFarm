@@ -31,6 +31,7 @@ const eta = computed(() => {
   const t = current.value;
   if (
     !t?.total ||
+    t.rows <= 0 ||
     t.pages < 2 ||
     t.rows >= t.total ||
     wait.value === null ||

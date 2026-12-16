@@ -35,18 +35,19 @@ export function dateLabel(day: number) {
 export function amount(n: number | string | null | undefined) {
   if (n == null) return "—";
   const v = Number(n);
-  if (v >= 1e8) return (v / 1e8).toFixed(2) + "亿";
-  if (v >= 1e4) return (v / 1e4).toFixed(2) + "万";
+  if (!Number.isFinite(v)) return "—";
+  if (Math.abs(v) >= 1e8) return (v / 1e8).toFixed(2) + "亿";
+  if (Math.abs(v) >= 1e4) return (v / 1e4).toFixed(2) + "万";
   return String(v);
 }
 export function price(n?: number | null) {
-  return n == null ? "—" : n.toFixed(2);
+  return n == null || !Number.isFinite(n) ? "—" : n.toFixed(2);
 }
 export function tone(n?: number | null) {
-  return !n ? "" : n > 0 ? "up" : "down";
+  return !n || !Number.isFinite(n) ? "" : n > 0 ? "up" : "down";
 }
 export function signed(n?: number | null) {
-  return n == null ? "—" : (n > 0 ? "+" : "") + price(n);
+  return n == null || !Number.isFinite(n) ? "—" : (n > 0 ? "+" : "") + price(n);
 }
 export type Period = "日K" | "周K" | "月K" | "年K";
 export function candles(bars: Bar[], period: Period) {
@@ -75,6 +76,10 @@ export function candles(bars: Bar[], period: Period) {
       prev.turnover == null || bar.turnover == null
         ? null
         : prev.turnover + bar.turnover;
+    prev.turnover_rate = prev.turnover_rate == null || bar.turnover_rate == null
+      ? null : prev.turnover_rate + bar.turnover_rate;
+    for (const field of ["pe_ttm", "pb_mrq", "ps_ttm", "pcf_ncf_ttm", "total_mv", "circ_mv"] as const)
+      prev[field] = bar[field];
     prev.trade_date = day;
     prev.timestamp = timestamp;
   }

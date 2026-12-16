@@ -66,17 +66,19 @@ const pages = [
 ];
 const groupOpen = ref(true);
 const sidebarKey = "stockfarm.sidebar.collapsed";
-const collapsed = ref(localStorage.getItem(sidebarKey) === "true");
+const collapsed = ref(false);
+try { collapsed.value = localStorage.getItem(sidebarKey) === "true"; } catch { /* Session-only preference. */ }
 const toggleLabel = computed(() => (collapsed.value ? "展开侧栏" : "收起侧栏"));
 function toggleSidebar() {
   collapsed.value = !collapsed.value;
-  localStorage.setItem(sidebarKey, String(collapsed.value));
+  try { localStorage.setItem(sidebarKey, String(collapsed.value)); } catch { /* Session-only preference. */ }
 }
 
 function readPath() {
   if (location.hash === "#/coverage")
     history.replaceState(null, "", "#/calendar");
-  return location.hash;
+  const path = location.hash.split("?")[0];
+  try { return decodeURIComponent(path); } catch { return path; }
 }
 const hash = ref(readPath());
 const current = computed(() =>
