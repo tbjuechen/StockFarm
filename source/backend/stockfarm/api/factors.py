@@ -157,7 +157,7 @@ async def preview(request: Request, body: Preview):
         raise HTTPException(429, "试算繁忙")
     body.formula = operators.expand(body.formula, operators.read(worker.root))
     validate(request, body)
-    async with worker.readers:
+    async with worker.readers.read():
         return await worker.preview(body.model_dump())
 
 
@@ -374,7 +374,7 @@ async def gc(request: Request, execute: bool = False):
     worker = request.app.state.factors
     if worker.has_active():
         raise ValueError("计算中，暂不能回收")
-    async with worker.lock, worker.readers:
+    async with worker.lock, worker.readers.exclusive():
         return await asyncio.to_thread(collect, worker.root, execute)
 
 
@@ -382,7 +382,7 @@ async def gc(request: Request, execute: bool = False):
 async def reconcile(request: Request):
     worker = request.app.state.factors
     await asyncio.to_thread(check_ready, worker)
-    async with worker.lock, worker.readers:
+    async with worker.lock, worker.readers.exclusive():
         await asyncio.to_thread(panel_cache.remove_files, worker.root)
         with reg.catalog(worker.root, True) as db:
             jobs = []
@@ -416,8 +416,8 @@ async def stock_diagnosis(
         raise ValueError("持有期无效")
     worker = request.app.state.factors
     if request.method == "POST":
-        async with worker.readers:
-            return await asyncio.to_thread(
+        async with worker.diagnosis_lock:
+            return await worker.readers.run_read(
                 diagnosis, worker.root, symbol, pool, horizon, page, fill=True
             )
     return await asyncio.to_thread(diagnosis, worker.root, symbol, pool, horizon, page)
@@ -437,20 +437,19 @@ async def query(
     limit: int = Query(500, ge=1, le=500),
 ):
     worker = request.app.state.factors
-    async with worker.readers:
-        return await asyncio.to_thread(
-            values,
-            worker.root,
-            key,
-            symbol.upper() if symbol else None,
-            start,
-            end,
-            day,
-            release_id,
-            version_id,
-            offset,
-            limit,
-        )
+    return await worker.readers.run_read(
+        values,
+        worker.root,
+        key,
+        symbol.upper() if symbol else None,
+        start,
+        end,
+        day,
+        release_id,
+        version_id,
+        offset,
+        limit,
+    )
 
 
 @router.get("/{key}")
@@ -523,7 +522,7 @@ async def remove(request: Request, key: str, version_id: str | None = None):
     worker = request.app.state.factors
     if worker.has_active():
         raise ValueError("计算中，暂不能删除")
-    async with worker.lock, worker.readers:
+    async with worker.lock, worker.readers.exclusive():
         with reg.catalog(worker.root, True) as db:
             reg.remove(db, key, version_id)
         return await asyncio.to_thread(collect, worker.root, True)

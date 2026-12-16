@@ -301,3 +301,107 @@ def test_recommend_smallest_complete_pool(tmp_path):
         with connection(tmp_path / "user.db") as user, user:
             watchlists.save(user, -2, day, {ordered[301]: "partial"})
         assert pick(301) == "top500"
+
+
+def test_reader_gate_concurrent_and_cancel_safe():
+    import asyncio
+    import threading
+
+    from stockfarm.workers.factors.scheduler import ReaderGate
+
+    async def scenario():
+        gate = ReaderGate()
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_read():
+            entered.set()
+            release.wait(timeout=5)
+            return "done"
+
+        first = asyncio.create_task(gate.run_read(slow_read))
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+
+        # Second reader proceeds immediately without waiting for the first.
+        second = await asyncio.wait_for(gate.run_read(lambda: "fast"), timeout=1)
+        assert second == "fast"
+
+        # Cancelling the awaiting coroutine must not release the read permit early.
+        first.cancel()
+        try:
+            await first
+        except asyncio.CancelledError:
+            pass
+
+        writer_entered = asyncio.Event()
+        second_writer_entered = asyncio.Event()
+        queued_reader_entered = asyncio.Event()
+
+        async def writer(flag):
+            async with gate.exclusive():
+                flag.set()
+                await asyncio.sleep(0.02)
+
+        w1 = asyncio.create_task(writer(writer_entered))
+        await asyncio.sleep(0.02)
+        assert not writer_entered.is_set()
+
+        # Writer-preferring: new reader waits behind waiting writer.
+        async def queued_reader():
+            async with gate.read():
+                queued_reader_entered.set()
+
+        r3 = asyncio.create_task(queued_reader())
+        w2 = asyncio.create_task(writer(second_writer_entered))
+        await asyncio.sleep(0.02)
+        assert not queued_reader_entered.is_set()
+
+        # Once the cancelled thread truly finishes, writers run serially, then reader runs.
+        release.set()
+        await asyncio.wait_for(asyncio.gather(w1, w2, r3), timeout=2)
+        assert (
+            writer_entered.is_set()
+            and second_writer_entered.is_set()
+            and queued_reader_entered.is_set()
+        )
+
+    asyncio.run(scenario())
+
+
+def test_diagnosis_fill_does_not_block_values_query(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    sample(tmp_path, 32, 80)
+    with reg.catalog(tmp_path, True) as db:
+        info = reg.register(db, "move", "move", "RET(adj_close,5)", {})
+    run(tmp_path, info["job_id"])
+
+    started = threading.Event()
+    finish = threading.Event()
+    real_supplement = diagnosis.supplement
+
+    def slow_supplement(*args, **kwargs):
+        started.set()
+        finish.wait(timeout=5)
+        return real_supplement(*args, **kwargs)
+
+    monkeypatch.setattr(diagnosis, "supplement", slow_supplement)
+    with TestClient(app) as c:
+        response_box = {}
+
+        def run_post():
+            response_box["post"] = c.post("/api/factors/diagnosis/stock/600000.SH")
+
+        thread = threading.Thread(target=run_post)
+        thread.start()
+        try:
+            assert started.wait(timeout=5)
+            query = c.get("/api/factors/move/values?symbol=600000.SH&limit=5")
+            assert query.status_code == 200, query.text
+            assert query.json()["items"]
+        finally:
+            finish.set()
+            thread.join(timeout=5)
+        assert response_box["post"].status_code == 200

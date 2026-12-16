@@ -1,13 +1,14 @@
 """Persistent DAG job queue with a resident multi-worker calculation pool."""
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
 import signal
 import sys
 from collections import deque
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from time import monotonic
 
 from stockfarm.services.factors.engine import warm_cache
@@ -180,6 +181,79 @@ async def _shutdown_process(process):
     await process.wait()
 
 
+class ReaderGate:
+    """Writer-preferring read-write gate; thread reads release only after the thread exits."""
+
+    def __init__(self) -> None:
+        self._readers = 0
+        self._writers = 0
+        self._writer_lock = asyncio.Lock()
+        self._allow_readers = asyncio.Event()
+        self._allow_readers.set()
+        self._no_readers = asyncio.Event()
+        self._no_readers.set()
+
+    async def _acquire_read(self) -> None:
+        while self._writers:
+            await self._allow_readers.wait()
+        self._readers += 1
+        self._no_readers.clear()
+
+    def _release_read(self) -> None:
+        self._readers -= 1
+        if self._readers == 0:
+            self._no_readers.set()
+
+    @asynccontextmanager
+    async def read(self):
+        await self._acquire_read()
+        try:
+            yield
+        finally:
+            self._release_read()
+
+    async def run_read(self, fn, /, *args, **kwargs):
+        await self._acquire_read()
+        loop = asyncio.get_running_loop()
+        ctx = contextvars.copy_context()
+        cancelled = False
+
+        def worker():
+            try:
+                if cancelled:
+                    return None
+                return ctx.run(fn, *args, **kwargs)
+            finally:
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(self._release_read)
+
+        try:
+            fut = loop.run_in_executor(None, worker)
+        except BaseException:
+            self._release_read()
+            raise
+        fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+        try:
+            return await asyncio.shield(fut)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    @asynccontextmanager
+    async def exclusive(self):
+        self._writers += 1
+        self._allow_readers.clear()
+        try:
+            async with self._writer_lock:
+                while self._readers:
+                    await self._no_readers.wait()
+                yield
+        finally:
+            self._writers -= 1
+            if self._writers == 0:
+                self._allow_readers.set()
+
+
 class FactorWorker:
     def __init__(
         self, scheduler, *, workers: int | None = None, idle_timeout: float = 120.0
@@ -196,7 +270,8 @@ class FactorWorker:
         self.wake = asyncio.Event()
         self.wake.set()
         self.lock = asyncio.Lock()
-        self.readers = asyncio.Lock()
+        self.readers = ReaderGate()
+        self.diagnosis_lock = asyncio.Lock()
         self.publish_lock = asyncio.Lock()
         self.active_runs: dict[str, object] = {}
         self._current_override = None
@@ -312,7 +387,7 @@ class FactorWorker:
             await self.close_pool()
 
     async def run(self):
-        async with self.lock, self.readers:
+        async with self.lock, self.readers.exclusive():
             await asyncio.to_thread(recover, self.root)
             try:
                 await asyncio.to_thread(collect, self.root, True)
