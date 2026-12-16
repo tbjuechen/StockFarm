@@ -305,6 +305,7 @@ function nodeClick({ node }: { node: Node }) {
 }
 .topology-node {
   width: 168px;
+  min-height: 74px;
   padding: 11px 13px;
   border: 1px solid #d5e2da;
   border-radius: 9px;
@@ -314,7 +315,11 @@ function nodeClick({ node }: { node: Node }) {
   box-shadow: 0 2px 6px #234a3510;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 8px;
+}
+.kind-factor {
+  min-height: 96px;
 }
 .node-heading {
   display: flex;

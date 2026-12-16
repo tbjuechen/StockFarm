@@ -214,13 +214,17 @@ test("topology layout routes skip-column and parallel edges around intermediate 
   );
   assert.ok(skipEdge);
   assert.equal(skipEdge.waypoints.length, 2);
-  // Skip-column rail must be flat and strictly outside every intermediate column node's vertical span.
+  // Skip-column rail must route ABOVE RET(1) and STD(20) so it does not cross STD(20)->*!
   assert.equal(skipEdge.waypoints[0].y, skipEdge.waypoints[1].y);
   const railY = skipEdge.waypoints[0].y;
   for (const midId of ["op:ret1", "op:std20", "const:1"]) {
     const pos = plan.positions.get(midId);
-    assert.ok(railY < pos.y || railY > pos.y + NODE_HEIGHT, `rail ${railY} collided with ${midId} [${pos.y}, ${pos.y + NODE_HEIGHT}]`);
+    assert.ok(railY < pos.y, `expected top rail ${railY} strictly above ${midId} (y=${pos.y})`);
   }
+  // '/' and root factor centers should align horizontally (no vertical jog).
+  const divPos = plan.positions.get("op:div");
+  const rootPos = plan.positions.get("factor:risk_momentum");
+  assert.ok(Math.abs((divPos.y + NODE_HEIGHT / 2) - (rootPos.y + 96 / 2)) <= 1);
   // Adjacent edges sharing the same column gap get distinct corridor offsets.
   const stdToMul = plan.edges.find((e) => e.source === "op:std20" && e.target === "op:mul");
   const constToMul = plan.edges.find((e) => e.source === "const:1" && e.target === "op:mul");

@@ -1,12 +1,17 @@
 import type { Topology } from "./factors";
 
 export const NODE_WIDTH = 168;
-export const NODE_HEIGHT = 86;
+export const NODE_HEIGHT = 74;
+export const FACTOR_HEIGHT = 96;
 export const COL_GAP = 108;
 export const COL_STEP = NODE_WIDTH + COL_GAP;
-const REAL_SLOT = 114;
+const REAL_SLOT = 110;
 const DUMMY_SLOT = 34;
-const ROW_GAP = 16;
+const ROW_GAP = 18;
+
+function nodeHeightOf(type: string): number {
+  return type === "factor" ? FACTOR_HEIGHT : NODE_HEIGHT;
+}
 
 export interface Point {
   x: number;
@@ -155,6 +160,8 @@ export function buildTopologyLayout(graph: Topology): TopologyLayoutPlan {
     items.sort((a, b) => {
       const diff = (scores.get(a.id) ?? 0) - (scores.get(b.id) ?? 0);
       if (Math.abs(diff) > 1e-6) return diff;
+      const curDiff = (rowIndex.get(a.id) ?? a.order) - (rowIndex.get(b.id) ?? b.order);
+      if (curDiff !== 0) return curDiff;
       return a.order - b.order;
     });
     items.forEach((item, idx) => rowIndex.set(item.id, idx));
@@ -165,31 +172,68 @@ export function buildTopologyLayout(graph: Topology): TopologyLayoutPlan {
     for (let c = maxRank - 1; c >= 0; c--) sortCol(c, nextAdj);
     for (let c = 1; c <= maxRank; c++) sortCol(c, prevAdj);
   }
+  // Finish with a right-to-left sweep toward the converging root so upper/lower branches never invert.
+  for (let c = maxRank - 1; c >= 0; c--) sortCol(c, nextAdj);
+
+  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  const itemHeight = (item: LayerItem) =>
+    item.dummy ? DUMMY_SLOT : Math.max(REAL_SLOT, nodeHeightOf(nodeById.get(item.id)?.type ?? "operator") + 18);
 
   // Stack items vertically per column, centered around y = 0.
   const centerY = new Map<string, number>();
-  const colHeights = new Map<number, number>();
-  columns.forEach((items, c) => {
+  columns.forEach((items) => {
     let total = 0;
     items.forEach((item, i) => {
       if (i > 0) total += ROW_GAP;
-      total += item.dummy ? DUMMY_SLOT : REAL_SLOT;
+      total += itemHeight(item);
     });
-    colHeights.set(c, total);
     let cursor = -total / 2;
     items.forEach((item) => {
-      const h = item.dummy ? DUMMY_SLOT : REAL_SLOT;
+      const h = itemHeight(item);
       centerY.set(item.id, cursor + h / 2);
       cursor += h + ROW_GAP;
     });
   });
+
+  // Gentle vertical alignment pass: pull items toward connected neighbors' average Y without overlapping siblings.
+  const relaxColumn = (c: number, neighborMap: Map<string, string[]>) => {
+    const items = columns.get(c);
+    if (!items || !items.length) return;
+    const desired = items.map((item) => {
+      const neighbors = neighborMap.get(item.id);
+      if (!neighbors || !neighbors.length) return centerY.get(item.id) ?? 0;
+      return (
+        neighbors.reduce((sum, nId) => sum + (centerY.get(nId) ?? 0), 0) /
+        neighbors.length
+      );
+    });
+    // Forward pass: enforce minimum spacing from top to bottom.
+    const ys = [...desired];
+    for (let i = 1; i < items.length; i++) {
+      const minGap = (itemHeight(items[i - 1]) + itemHeight(items[i])) / 2 + ROW_GAP;
+      if (ys[i] < ys[i - 1] + minGap) ys[i] = ys[i - 1] + minGap;
+    }
+    // Backward pass: recenter shift while keeping strict spacing.
+    const shift =
+      desired.reduce((acc, d, i) => acc + (d - ys[i]), 0) / items.length;
+    for (let i = 0; i < items.length; i++) ys[i] += shift;
+    for (let i = items.length - 2; i >= 0; i--) {
+      const minGap = (itemHeight(items[i]) + itemHeight(items[i + 1])) / 2 + ROW_GAP;
+      if (ys[i] > ys[i + 1] - minGap) ys[i] = ys[i + 1] - minGap;
+    }
+    items.forEach((item, i) => centerY.set(item.id, ys[i]));
+  };
+  for (let pass = 0; pass < 3; pass++) {
+    for (let c = maxRank - 1; c >= 0; c--) relaxColumn(c, nextAdj);
+    for (let c = 1; c <= maxRank; c++) relaxColumn(c, prevAdj);
+  }
 
   // Shift all Y coordinates so top-most element starts cleanly near y = 20.
   let minY = Infinity;
   columns.forEach((items) => {
     items.forEach((item) => {
       const cy = centerY.get(item.id) ?? 0;
-      const half = (item.dummy ? DUMMY_SLOT : NODE_HEIGHT) / 2;
+      const half = (item.dummy ? DUMMY_SLOT : nodeHeightOf(nodeById.get(item.id)?.type ?? "operator")) / 2;
       if (cy - half < minY) minY = cy - half;
     });
   });
@@ -203,7 +247,8 @@ export function buildTopologyLayout(graph: Topology): TopologyLayoutPlan {
     items.forEach((item) => {
       if (!item.dummy) {
         const cy = centerY.get(item.id) ?? 0;
-        boxes.push([cy - NODE_HEIGHT / 2 - 14, cy + NODE_HEIGHT / 2 + 14]);
+        const h = nodeHeightOf(nodeById.get(item.id)?.type ?? "operator");
+        boxes.push([cy - h / 2 - 14, cy + h / 2 + 14]);
       }
     });
     realBoxesByCol.set(c, boxes);
@@ -229,9 +274,10 @@ export function buildTopologyLayout(graph: Topology): TopologyLayoutPlan {
   graph.nodes.forEach((node) => {
     const c = colOf.get(node.id) ?? 0;
     const cy = centerY.get(node.id) ?? 0;
+    const h = nodeHeightOf(node.type);
     positions.set(node.id, {
       x: c * COL_STEP,
-      y: Math.round(cy - NODE_HEIGHT / 2),
+      y: Math.round(cy - h / 2),
     });
   });
 
