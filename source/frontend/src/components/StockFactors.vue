@@ -220,9 +220,10 @@ watch([pool, horizon, page], () => load(), { immediate: true });
           加权历史超额
           <b :data-tone="verdict">{{ percent(summary.weighted_excess) }}</b>
         </div>
-        <small
-          >仅组合 |秩相关| 低于 {{ summary.threshold }} 的信号，本次排除 {{ summary.excluded }} 项。按星级 × 本组同向比例加权。</small
-        >
+        <details class="summary-method">
+          <summary>组合口径 · 已排除 {{ summary.excluded }} 项</summary>
+          <small>仅组合 |秩相关| 低于 {{ summary.threshold }} 的信号，按星级 × 本组同向比例加权。</small>
+        </details>
       </div>
     </section>
     <template v-if="summary && !busy && !error">
@@ -244,16 +245,6 @@ watch([pool, horizon, page], () => load(), { immediate: true });
         <h2>
           因子诊断 <small v-if="report">{{ report.total }} 项</small>
         </h2>
-        <div class="tabs">
-          <button
-            v-for="c in categories"
-            :key="c"
-            :aria-pressed="category === c"
-            @click="category = c"
-          >
-            {{ c }}
-          </button>
-        </div>
         <select
           v-if="report"
           v-model="pool"
@@ -268,28 +259,20 @@ watch([pool, horizon, page], () => load(), { immediate: true });
             {{ p.name }}
           </option>
         </select>
-        <button :disabled="busy" @click="load()">刷新</button>
-        <button
-          class="primary"
-          :disabled="
-            busy || !report || (!report.missing && !report.missing_pairs && !report.pending.length)
-          "
-          @click="load(true)"
-        >
-          补充因子数据
-        </button>
-      </div>
-      <div class="line">
-        <div class="tabs">
+        <div class="actions">
+          <button :disabled="busy" @click="load()">刷新</button>
           <button
-            v-for="m in ['智能解读', '研究模式', '原始分位']"
-            :key="m"
-            :aria-pressed="mode === m"
-            @click="mode = m"
+            class="primary"
+            :disabled="
+              busy || !report || (!report.missing && !report.missing_pairs && !report.pending.length)
+            "
+            @click="load(true)"
           >
-            {{ m }}
+            补充因子数据
           </button>
         </div>
+      </div>
+      <div class="line">
         <small v-if="report?.date && !busy && !error"
           >{{ report.source === "qlib" ? "Qlib" : "BaoStock" }} · {{ date(report.date) }} · {{ report.pool === "all" ? "历史证券列" : "池内匹配" }} {{ report.count }} 只{{
             report.snapshot ? " · 固定成分 " + date(report.snapshot) : ""
@@ -325,17 +308,80 @@ watch([pool, horizon, page], () => load(), { immediate: true });
           {{ report.skipped }}
           个因子待更新。补充会先提交引擎增量任务，再保存本池评价。
         </p>
-        <p v-if="rows.length">
-          蓝格表示{{
-            mode === "研究模式"
-              ? "分段 Rank IC 与训练方向一致"
-              : "分段超额与本组平均超额同向"
-          }}。历史超额相对当期有效样本等权均值，未扣成本。{{
-            report.snapshot ? "固定成分回看有存活偏差。" : ""
-          }}
+        <details v-if="report.items.length" class="display-options">
+          <summary>筛选与显示 · {{ category }} · {{ mode }}</summary>
+          <div class="option-tabs">
+            <div class="tabs">
+              <button
+                v-for="c in categories"
+                :key="c"
+                :aria-pressed="category === c"
+                @click="category = c"
+              >
+                {{ c }}
+              </button>
+            </div>
+            <div class="tabs">
+              <button
+                v-for="m in ['智能解读', '研究模式', '原始分位']"
+                :key="m"
+                :aria-pressed="mode === m"
+                @click="mode = m"
+              >
+                {{ m }}
+              </button>
+            </div>
+          </div>
+          <p>
+            蓝格表示{{
+              mode === "研究模式"
+                ? "分段 Rank IC 与训练方向一致"
+                : "分段超额与本组平均超额同向"
+            }}。历史超额相对当期有效样本等权均值，未扣成本。{{
+              report.snapshot ? "固定成分回看有存活偏差。" : ""
+            }}
+          </p>
+        </details>
+        <p v-if="!rows.length && report.items.length">本页没有匹配因子。</p>
+        <div v-if="rows.length && mode === '智能解读'" class="mobile-factors">
+          <button
+            v-for="r in rows"
+            :key="r.key"
+            class="factor-card"
+            :class="{ chosen: r.key === selected?.key }"
+            @click="show(r)"
+          >
+            <span class="card-heading">
+              <b>{{ r.name }}</b>
+              <span class="pill" :data-tone="r.test?.signal">{{ label(r) }}</span>
+            </span>
+            <span class="card-metrics">
+              <span>
+                <small>{{ horizon }} 日历史超额</small>
+                <b :data-tone="r.test?.signal">{{ percent(r.test?.excess) }}</b>
+              </span>
+              <span><small>因子质量</small><b>{{ quality(r) }}</b></span>
+              <span>
+                <small>本组稳定性</small>
+                <b>{{ r.test?.matches ? r.test.matches.filter(Boolean).length + "/8" : "—" }}</b>
+              </span>
+            </span>
+            <span class="card-footer">
+              <small>{{ kind(r) }} · 暴露 {{ r.bucket ? exposure[r.bucket - 1] : "—" }} · {{ percent(r.percentile, 0) }}</small>
+              <small>{{ r.excluded ? "未纳入组合" : r.included ? "已纳入组合" : "查看详情" }} ›</small>
+            </span>
+          </button>
+        </div>
+        <p v-if="rows.length && mode !== '智能解读'" class="scroll-hint">
+          左右滑动查看完整数据，点击因子查看详情
         </p>
-        <p v-else-if="report.items.length">本页没有匹配因子。</p>
-        <div v-if="rows.length" class="scroll-table">
+        <div
+          v-if="rows.length"
+          class="scroll-table diagnosis-table"
+          :class="{ intelligent: mode === '智能解读' }"
+          tabindex="0"
+          aria-label="因子诊断数据表"
+        >
           <table>
             <thead>
               <tr>
@@ -430,7 +476,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
     </section>
     <dialog ref="dialog" aria-label="因子详细分析">
       <template v-if="selected">
-        <div class="line">
+        <div class="line dialog-header">
           <h2>{{ selected.name }} · {{ horizon }} 日</h2>
           <button @click="dialog?.close()">关闭 ×</button>
         </div>
@@ -489,7 +535,9 @@ watch([pool, horizon, page], () => load(), { immediate: true });
               </thead>
               <tbody>
                 <tr v-for="s in test.segments" :key="s.start">
-                  <td>{{ date(s.start) }} — {{ date(s.end) }}</td>
+                  <td class="segment-dates">
+                    <span>{{ date(s.start) }}</span><span> — </span><span>{{ date(s.end) }}</span>
+                  </td>
                   <td>{{ s.ic.toFixed(4) }}</td>
                   <td>{{ percent(s.excess) }}</td>
                 </tr>
@@ -503,7 +551,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
             {{ horizon }} 日取样，剔除缺失成交价，未模拟涨跌停、手续费和滑点。
           </p>
           <p>
-            试评规则：方向调整后 IC 超过 0.02、至少 5 段 IC 同向、方向调整后 Q5
+            试评根据以下条件加星。方向调整后 IC 超过 0.02、至少 5 段 IC 同向、方向调整后 Q5
             减 Q1 为正，各加一星，基础一星。留出期不足 40
             次或方向未定不评级。已评级且本组至少 5
             段同向才按历史超额标记偏多或偏空。历史表现不代表未来收益。
@@ -791,8 +839,89 @@ dialog code {
   overflow-wrap: anywhere;
   color: #08775f;
 }
+dialog table {
+  min-width: 0;
+}
 dialog .line span {
   padding: 6px;
+}
+.actions,
+.option-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.summary-method summary,
+.display-options summary {
+  cursor: pointer;
+  color: #59717f;
+  font-size: 12px;
+}
+.summary-method small {
+  display: block;
+  margin-top: 4px;
+}
+.display-options {
+  margin: 10px 20px 14px;
+}
+.option-tabs {
+  margin-top: 10px;
+}
+.display-options p {
+  margin: 10px 0 0;
+}
+.mobile-factors,
+.scroll-hint {
+  display: none;
+}
+.factor-card {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  border: 1px solid #dfe9e6;
+  border-radius: 10px;
+  padding: 12px;
+  background: white;
+  color: inherit;
+  text-align: left;
+}
+.factor-card:hover {
+  border-color: #9fc9bc;
+}
+.card-heading,
+.card-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.card-heading > b {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.card-heading .pill {
+  flex-shrink: 0;
+  min-width: auto;
+}
+.card-metrics {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr;
+  gap: 8px;
+}
+.card-metrics small,
+.card-metrics b {
+  display: block;
+}
+.card-metrics b {
+  margin-top: 4px;
+  font-size: 14px;
+}
+.card-footer small {
+  margin: 0;
+  font-size: 11px;
+}
+.card-footer > small:last-child {
+  flex-shrink: 0;
 }
 @container (max-width:980px) {
   .lead {
@@ -810,8 +939,30 @@ dialog .line span {
 }
 @container (max-width:560px) {
   .lead {
-    grid-template-columns: 1fr;
-    gap: 10px;
+    grid-template-columns: 1fr 1fr;
+    padding: 14px 12px;
+    gap: 12px;
+  }
+  h3 {
+    margin-top: 6px;
+    font-size: 15px;
+  }
+  .verdict {
+    font-size: 20px;
+  }
+  .numbers {
+    padding: 10px;
+    gap: 8px;
+  }
+  .numbers b {
+    font-size: 18px;
+  }
+  .basis {
+    border-top: 1px solid #dcece6;
+    padding-top: 8px;
+  }
+  .summary-method {
+    margin-top: 3px;
   }
 
   .line,
@@ -827,8 +978,62 @@ dialog .line span {
   .strip {
     gap: 7px;
   }
-  .line h2 {
+  .diagnostics > .line h2 {
+    flex: 1;
+    min-width: 120px;
+  }
+  .actions {
     width: 100%;
+  }
+  .actions .primary {
+    flex: 1;
+  }
+  .display-options {
+    margin-inline: 12px;
+  }
+  .mobile-factors {
+    display: grid;
+    gap: 10px;
+    padding: 0 12px 12px;
+  }
+  .diagnosis-table.intelligent {
+    display: none;
+  }
+  .scroll-hint {
+    display: block;
+  }
+  .diagnosis-table :is(td, th):first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: #f6f9f9;
+    box-shadow: 2px 0 5px #17394210;
+    padding-left: 12px;
+  }
+  .diagnosis-table td:first-child button {
+    width: 110px;
+  }
+  .diagnosis-table td:first-child small {
+    display: block;
+    width: fit-content;
+    margin: 4px 0 0;
+  }
+  .dialog-header h2 {
+    flex: 1;
+    font-size: 16px;
+  }
+  dialog :is(td, th) {
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+  dialog :is(td, th):first-child {
+    padding-left: 12px;
+  }
+  .segment-dates span {
+    display: block;
+  }
+  .segment-dates span:nth-child(2) {
+    display: none;
   }
 }
 </style>
