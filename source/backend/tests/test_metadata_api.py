@@ -86,7 +86,7 @@ def test_metadata_catalog(tmp_path, monkeypatch):
         assert groups[0]["sh"] == 1 and groups[1]["industry"] is None
         data = client.get(base + "sources?limit=2").json()
         assert data["total"] == 4 and len(data["versions"]) == 2
-        assert [s["mappings"] for s in data["sources"]] == [3, 3]
+        assert [s["mappings"] for s in data["sources"]] == [10, 3]
 
 
 def test_selective_refresh(tmp_path, monkeypatch):

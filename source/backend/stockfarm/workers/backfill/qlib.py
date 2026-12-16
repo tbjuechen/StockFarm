@@ -39,6 +39,9 @@ def prices(root: Path, source: str, cutoff: int) -> tuple[int, int]:
         pending = plan(db, start, last).days
     if not pending:
         progress(2, "所选交易日已经核对，跳过量价")
+        if source == "update":
+            with store(root) as db:
+                daily.refresh_benchmarks(db, iso(last))
     elif source == "bootstrap":
         archive.main(iso(first), iso(last), "incremental", offset=1)
     else:

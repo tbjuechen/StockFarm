@@ -162,3 +162,10 @@ app.include_router(process_router)
 async def health():
     """Confirm the API completed startup."""
     return {"status": "ok"}
+
+
+@app.get("/api/capabilities", dependencies=[Depends(market_available)])
+def data_capabilities(request: Request):
+    from .services.capabilities import capabilities
+
+    return capabilities(request.app.state.metadata.path.parent)
