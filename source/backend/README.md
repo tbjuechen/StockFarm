@@ -199,7 +199,7 @@ Qlib 模式的复权价为原价乘当日因子，除以该证券同基线首个
 - `STOCKFARM_FACTOR_START=YYYYMMDD` 设置开放日历的起算下界。更改后重新核对范围。在此之前上市且无法核实历史复权的证券，后复权值保留为空。
 - `POST /api/factors/maintenance/gc` 预览回收量，加 `?execute=true` 执行。外部手工修订行情后，调用 `POST /api/factors/maintenance/reconcile` 排队全量核对所有版本。
 
-[验证记录](../../docs/factor-implementation.md)包含压测命令和当前限制。统计、回测、模拟盘和 AI 策略留到后续阶段。进程边界与数据口径见[架构设计](../../docs/architecture.md)。
+[因子引擎说明](../../docs/factor-engine.md)记录当前实现、压测入口和限制。统计、回测、模拟盘和 AI 策略留到后续阶段。进程边界与数据口径见[架构设计](../../docs/architecture.md)。
 
 ## 开发检查
 

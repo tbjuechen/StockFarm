@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 # Reviewed changes of code, not a heuristic based on names or prices.
-# Evidence and effective dates: docs/factor-implementation.md.
+# Evidence and effective dates: docs/factor-engine.md.
 CHANGES = {
     "000022.SZ": ("001872.SZ", 20181226),
     "000043.SZ": ("001914.SZ", 20191216),

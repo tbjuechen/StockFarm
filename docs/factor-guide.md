@@ -57,4 +57,4 @@ def signed_log(x):
 - 双参数 `np.add`、`np.arctan2`、`np.divide`、`np.hypot`、`np.logaddexp`、`np.maximum`、`np.minimum`、`np.multiply`、`np.power`、`np.subtract`。
 - 三个参数 `np.clip`。
 
-完整目录见[本地算子接口](http://localhost:5173/api/factors/catalog)。窗口口径和增量计算规则见[日频因子实现](factor-implementation.md)。
+完整目录见[本地算子接口](http://localhost:5173/api/factors/catalog)。窗口口径和增量计算规则见[日频因子实现](factor-engine.md)。

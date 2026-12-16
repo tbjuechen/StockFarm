@@ -132,7 +132,7 @@ BaoStock 回补进程按交易日或按股票分配任务，每个下载进程�
 | --- | --- | --- |
 | metadata.db | input_state、change_log、status_imports、instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
 | daily.db | input_state、change_log、bars_1d、daily_suspensions、adjustment_factors、daily_imports、qlib_daily、qlib_imports | 不复权日线按证券和交易日唯一 |
-| factors.db | security_slots、factors、factor_versions、factor_dependencies、factor_jobs、factor_releases、coverage_months、release_months、pending_delete | 永久证券列、依赖、发布和月块引用 |
+| factors.db | security_slots、factors、factor_versions、factor_dependencies、factor_jobs、factor_releases、coverage_months、release_months、pending_delete、diagnosis_results、diagnosis_exposures、factor_correlations | 永久证券列、依赖、发布、月块引用及诊断缓存 |
 | financial.db | financial_reports、financial_imports | 证券代码、报告期、来源表仅有一条当前版本 |
 | system.db | process_runs、process_logs、sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
 | user.db | watchlist_groups、watchlist_items | 同一组内证券唯一 |
@@ -150,7 +150,7 @@ FastAPI 在 lifespan 启动阶段通过工作线程调用 `stockfarm.storage.bac
 
 ## 日频因子计算与恢复
 
-迁移 012 添加因子库和行情变更记录，013 增加未核对复权和停牌历史的部分索引。因子版本的结果库按需创建于 `factors/<version_id>.db`，采用独立的内部版本。普通行情写入在两库各自的业务事务中登记变更。离线覆盖在独占事务中切换两库实例标识，保留本机因子定义。
+迁移 012 添加因子库和行情变更记录，013 增加未核对复权和停牌历史的部分索引，015 至 017 依次增加中证 800 自选组、个股诊断结果与暴露、因子相关性缓存。因子版本的结果库按需创建于 `factors/<version_id>.db`，采用独立的内部版本。普通行情写入在两库各自的业务事务中登记变更。离线覆盖在独占事务中切换两库实例标识，保留本机因子定义。
 
 [因子调度器](../source/backend/stockfarm/workers/factors/scheduler.py)随应用启动，由注册、手动操作和行情调度唤醒。正式任务按依赖就绪状态分配给常驻子进程池，无依赖冲突的任务并行计算，发布许可串行授权。每个任务单独请求提交许可。主进程授权后，子进程在短暂持有行情库写锁时复核输入游标，在因子库的同一事务内校验任务及上游发布、写入清单并切换指针。已经落盘但未被清单引用的月块对读者不可见。重启根据发布记录恢复任务，清理未引用的分块和待删文件。
 
@@ -186,7 +186,7 @@ BaoStock 适配器按字段名选择并校验返回列，下载进程通过 `Dow
 | `metadata.db` | SQLite 3 快照，包含证券 ID、映射、交易日历、状态、元数据版本和来源记录 |
 | `daily.db` | SQLite 3 快照，包含日 K、停牌、复权因子、Qlib 指标和导入记录，引用同包证券 ID |
 
-字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前 schema 为 14。日期、价格、成交量、成交额和比例沿用数据库单位。支持 schema 8 至 14。离线包不含因子公式和结果分库。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check、预期表以及与对应版本迁移一致的触发器和视图，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
+字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前各 SQLite 数据库 schema 版本为 17。日期、价格、成交量、成交额和比例沿用数据库单位。SFK1 离线包支持 schema 8 至 17。离线包不含因子公式和结果分库。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check、预期表以及与对应版本迁移一致的触发器和视图，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
 
 ### 从文件初始化项目数据库
 
