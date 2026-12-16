@@ -291,7 +291,7 @@ class FactorWorker:
         self.diagnosis_lock = asyncio.Lock()
         self.publish_lock = asyncio.Lock()
         self.active_runs: dict[str, object] = {}
-        self.slot_jobs: dict[int, dict[str, str]] = {}
+        self.slot_jobs: dict[int, dict[str, object]] = {}
         self._current_override = None
         self._pool: list[asyncio.subprocess.Process | None] = [None] * self.pool_size
         self.previewing = False
@@ -342,14 +342,15 @@ class FactorWorker:
         for idx, proc in enumerate(self._pool):
             alive = proc is not None and proc.returncode is None and bool(proc.pid)
             assigned = self.slot_jobs.get(idx)
+            is_bench = assigned is not None and assigned.get("kind") == "benchmark"
             run = (
-                self.active_runs.get(assigned["job_id"])
-                if assigned is not None
+                self.active_runs.get(str(assigned["job_id"]))
+                if assigned is not None and not is_bench
                 else None
             )
-            stage = None
-            percent = None
-            message = None
+            stage = str(assigned.get("stage")) if is_bench and assigned else None
+            percent = assigned.get("percent") if is_bench and assigned else None
+            message = str(assigned.get("message")) if is_bench and assigned else None
             if run is not None:
                 stage = (
                     run.stages[run.step]
@@ -372,7 +373,9 @@ class FactorWorker:
                     "slot": idx + 1,
                     "pid": proc.pid if alive else None,
                     "alive": alive,
-                    "state": "busy"
+                    "state": "benchmark"
+                    if is_bench
+                    else "busy"
                     if assigned is not None
                     else "idle"
                     if alive
@@ -470,7 +473,7 @@ class FactorWorker:
                     self.wake.clear()
                 except TimeoutError:
                     async with self.lock:
-                        if not self.active_runs:
+                        if not self.active_runs and not self.benchmark.is_running():
                             await self.close_pool()
                     continue
                 try:

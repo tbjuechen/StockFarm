@@ -28,7 +28,9 @@ let seq = 0;
 const active = computed(() => data.value?.active ?? null);
 const slots = computed(() => data.value?.pool.slots ?? []);
 const busySlots = computed(
-  () => slots.value.filter((s) => s.state === "busy").length,
+  () =>
+    slots.value.filter((s) => s.state === "busy" || s.state === "benchmark")
+      .length,
 );
 const aliveSlots = computed(() => slots.value.filter((s) => s.alive).length);
 const cachedFieldSet = computed(() => new Set(data.value?.cache.fields ?? []));
@@ -255,7 +257,9 @@ onUnmounted(() => {
     <section class="block">
       <div class="block-head">
         <h3>Worker 槽位实时负载</h3>
-        <span class="muted">每秒自动刷新 · 单核 CPU%</span>
+        <span class="muted">
+          按需拉起常驻复用（空闲 {{ Math.round(data?.pool.idle_timeout ?? 120) }}s 自动回收）· 单核 CPU%
+        </span>
       </div>
       <div class="slot-grid">
         <article
@@ -266,13 +270,24 @@ onUnmounted(() => {
         >
           <div class="slot-top">
             <strong>Worker #{{ s.slot }}</strong>
-            <span class="pill" :class="s.state === 'busy' ? 'running' : s.state === 'idle' ? 'ok' : 'neutral'">
+            <span
+              class="pill"
+              :class="
+                s.state === 'busy' || s.state === 'benchmark'
+                  ? 'running'
+                  : s.state === 'idle'
+                    ? 'ok'
+                    : 'neutral'
+              "
+            >
               {{
-                s.state === "busy"
-                  ? "计算中"
-                  : s.state === "idle"
-                    ? "常驻空闲"
-                    : "未启动"
+                s.state === "benchmark"
+                  ? "压测中"
+                  : s.state === "busy"
+                    ? "计算中"
+                    : s.state === "idle"
+                      ? "常驻空闲"
+                      : "按需待启"
               }}
             </span>
           </div>
@@ -282,9 +297,13 @@ onUnmounted(() => {
             <span>内存 {{ bytes(s.rss) }}</span>
             <span v-if="s.threads != null">{{ s.threads }} 线程</span>
           </div>
-          <div v-if="s.state === 'busy' && s.factor_key" class="slot-job">
+          <div
+            v-if="(s.state === 'busy' || s.state === 'benchmark') && s.factor_key"
+            class="slot-job"
+          >
             <div class="slot-job-name">
-              当前任务：<code>{{ s.factor_key }}</code>
+              {{ s.state === "benchmark" ? "临时压测：" : "当前任务："
+              }}<code>{{ s.factor_key }}</code>
             </div>
             <FactorMeter
               :stage="s.stage || '计算与校验'"
@@ -295,8 +314,8 @@ onUnmounted(() => {
           <div v-else class="muted slot-idle">
             {{
               s.alive
-                ? "常驻子进程就绪，待命接收因子队列任务"
-                : "空闲超时已回收，有任务时自动拉起"
+                ? "常驻子进程就绪，待命复用（无需冷启动）"
+                : "尚未拉起或空闲超时已回收，触发计算/压测时自动启动"
             }}
           </div>
         </article>
@@ -358,8 +377,12 @@ onUnmounted(() => {
             :disabled="!!active"
             @change="concurrencyTouched = true"
           >
-            <option v-for="n in 8" :key="n" :value="n">
-              {{ n }} 并发{{ n === data?.pool.pool_size ? "（默认池大小）" : "" }}
+            <option
+              v-for="n in Math.max(1, data?.pool.pool_size ?? 4)"
+              :key="n"
+              :value="n"
+            >
+              {{ n }} 并发{{ n === data?.pool.pool_size ? "（占满常驻池）" : "" }}
             </option>
           </select>
         </label>
@@ -638,7 +661,8 @@ onUnmounted(() => {
   padding: 11px 12px;
   background: #fbfdfd;
 }
-.slot-card.busy {
+.slot-card.busy,
+.slot-card.benchmark {
   border-color: #b4d8d0;
   background: #f3fbf8;
 }

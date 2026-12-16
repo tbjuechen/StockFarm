@@ -67,7 +67,31 @@ def main():
         return
     batch = BatchPanel()
     for line in sys.stdin:
-        run = line.strip()
+        text = line.strip()
+        if not text:
+            continue
+        if text.startswith("BENCH "):
+            try:
+                run_worker_benchmark(root, json.loads(text.removeprefix("BENCH ")))
+            except (
+                RetryableFactorError,
+                ValueError,
+                RuntimeError,
+                KeyError,
+                OSError,
+                sqlite3.Error,
+                json.JSONDecodeError,
+            ) as exc:
+                print(
+                    "SF_EVENT",
+                    json.dumps(
+                        {"kind": "bench_error", "message": str(exc)},
+                        ensure_ascii=False,
+                    ),
+                    flush=True,
+                )
+            continue
+        run = text
         with reg.catalog(root) as db:
             job = reg.one(
                 db,

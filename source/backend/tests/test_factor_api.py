@@ -382,12 +382,17 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         assert first["actual_months"] >= 3
         assert first["stocks"] == 4
         assert first["duration_ms"] > 0
+        # Resident worker slots remain alive and idle after benchmark for reuse.
+        first_pids = [s["pid"] for s in cur["pool"]["slots"][:2]]
+        assert all(pid is not None for pid in first_pids)
+        assert all(s["state"] == "idle" for s in cur["pool"]["slots"][:2])
 
         # Ensure benchmark never polluted real factors.db.
         with reg.catalog(tmp_path) as db:
             assert db.execute("SELECT count(*) FROM factors").fetchone()[0] == 0
 
-        # Warm the shared cache and run heavy benchmark; cache_hit should become True.
+        # Warm the shared cache and run heavy benchmark; cache_hit should become True
+        # and slot 1 should reuse the same resident worker PID.
         warm_cache(tmp_path, {"adj_close", "volume"})
         res2 = client.post(
             URL + "/benchmark/run",
@@ -409,6 +414,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         assert second["state"] == "succeeded"
         assert second["template_id"] == "heavy"
         assert second["cache_hit"] is True
+        assert cur["pool"]["slots"][0]["pid"] == first_pids[0]
         assert cur["cache"]["exists"] is True and cur["cache"]["fresh"] is True
 
         # Cancel when idle is safe and returns snapshot.

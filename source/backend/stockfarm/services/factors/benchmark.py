@@ -130,7 +130,7 @@ def run_worker_benchmark(root: Path, payload: dict[str, object]) -> dict[str, ob
                 "done": 0,
                 "total": total,
                 "month": target_months[0] if target_months else None,
-                "phase": "prepare",
+                "phase": "准备数据",
             }
         )
 
@@ -239,7 +239,7 @@ def run_worker_benchmark(root: Path, payload: dict[str, object]) -> dict[str, ob
 
             total_days += len(dates)
             previous = month
-            _maybe_report(count, month, "done", force=count in (1, total))
+            _maybe_report(count, month, "已完成", force=count in (1, total))
 
     result = {
         "kind": "bench_result",
@@ -260,13 +260,13 @@ class ProcessSampler:
     """Non-blocking per-PID CPU% and RSS sampler backed by monotonic deltas."""
 
     def __init__(self) -> None:
-        self._prev: dict[tuple[int, float], tuple[float, float]] = {}
+        self._prev: dict[tuple[int, float], tuple[float, float, float | None]] = {}
 
     def sample(self, pids: list[int]) -> dict[int, dict[str, object]]:
         now = monotonic()
         result: dict[int, dict[str, object]] = {}
         seen: set[tuple[int, float]] = set()
-        for pid in pids:
+        for pid in dict.fromkeys(pids):
             try:
                 proc = psutil.Process(pid)
                 with proc.oneshot():
@@ -278,13 +278,15 @@ class ProcessSampler:
             except (psutil.Error, OSError):
                 continue
             seen.add(key)
-            cpu_pct: float | None = None
             prev = self._prev.get(key)
+            cpu_pct: float | None = prev[2] if prev is not None else None
             if prev is not None:
                 dt = now - prev[0]
-                if dt > 0.05:
+                if dt >= 0.15:
                     cpu_pct = round(max(0.0, (cpu_total - prev[1]) / dt * 100.0), 1)
-            self._prev[key] = (now, cpu_total)
+                    self._prev[key] = (now, cpu_total, cpu_pct)
+            else:
+                self._prev[key] = (now, cpu_total, None)
             result[pid] = {
                 "cpu_percent": cpu_pct,
                 "rss": rss,
@@ -387,7 +389,7 @@ class FactorBenchmark:
         self.active: dict[str, object] | None = None
         self.history: deque[dict[str, object]] = deque(maxlen=10)
         self._task: asyncio.Task | None = None
-        self._procs: list[asyncio.subprocess.Process] = []
+        self._procs: list[tuple[int, asyncio.subprocess.Process]] = []
         self._cancel_event: asyncio.Event | None = None
 
     def is_running(self) -> bool:
@@ -465,6 +467,8 @@ class FactorBenchmark:
             raise ValueError("历史范围仅支持 12、36、60 个月或全历史")
         if self.is_running():
             raise ValueError("已有压测正在运行，请等待完成或先停止")
+        if self.worker.has_active():
+            raise ValueError("常驻 Worker 正在执行因子队列，请等待当前任务完成后再压测")
         if self.worker.busy():
             raise ValueError("行情正在更新，请稍后再试")
         with store(self.worker.root) as db:
@@ -477,7 +481,7 @@ class FactorBenchmark:
         workers_n = (
             self.worker.pool_size
             if concurrency is None
-            else max(1, min(8, int(concurrency)))
+            else max(1, min(self.worker.pool_size, int(concurrency)))
         )
         run_id = uuid4().hex[:12]
         started_at = _now_ms()
@@ -518,8 +522,10 @@ class FactorBenchmark:
     async def cancel(self) -> dict[str, object]:
         if self._cancel_event is not None:
             self._cancel_event.set()
-        for proc in list(self._procs):
+        for slot, proc in list(self._procs):
             await _kill_process(proc)
+            if self.worker._pool[slot] is proc:
+                self.worker._pool[slot] = None
         if self._task is not None and not self._task.done():
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
@@ -534,8 +540,6 @@ class FactorBenchmark:
         run_id: str,
         started_at: int,
     ) -> None:
-        from stockfarm.workers.factors.scheduler import COMMAND
-
         started_perf = perf_counter()
         peak_rss = 0
         peak_cpu = 0.0
@@ -546,7 +550,7 @@ class FactorBenchmark:
         async def _monitor():
             nonlocal peak_rss, peak_cpu
             while True:
-                pids = [p.pid for p in self._procs if p.returncode is None and p.pid]
+                pids = [p.pid for _, p in self._procs if p.returncode is None and p.pid]
                 if pids:
                     stats = self.sampler.sample(pids)
                     rss_sum = sum(int(s["rss"]) for s in stats.values())
@@ -573,72 +577,96 @@ class FactorBenchmark:
                     100.0, round(dones * 100.0 / totals, 1)
                 )
 
-        async def _run_one(index: int, temp_dir: str) -> dict[str, object]:
-            proc = await asyncio.create_subprocess_exec(
-                *COMMAND,
-                "benchmark",
-                env=self.worker.env,
-                start_new_session=os.name == "posix",
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-            )
-            self._procs.append(proc)
+        async def _run_one(slot: int, temp_dir: str) -> dict[str, object]:
+            proc = await self.worker._ensure_child(slot)
+            self._procs.append((slot, proc))
             if self.active is not None:
-                slot_info = self.active["workers"][index]
+                slot_info = self.active["workers"][slot]
                 slot_info["pid"] = proc.pid
                 slot_info["state"] = "running"
                 slot_info["phase"] = "准备数据"
+            self.worker.slot_jobs[slot] = {
+                "kind": "benchmark",
+                "job_id": run_id,
+                "key": tpl.name,
+                "run_id": run_id,
+                "stage": "临时压测",
+                "percent": 0.0,
+                "message": "准备数据",
+            }
             payload = {
                 "formula": tpl.formula,
                 "months": months,
                 "include_write": include_write,
                 "temp_dir": temp_dir,
-                "worker_index": index,
+                "worker_index": slot,
             }
             assert proc.stdin is not None and proc.stdout is not None
-            proc.stdin.write(json.dumps(payload).encode())
-            await proc.stdin.drain()
-            proc.stdin.close()
-
-            outcome: dict[str, object] | None = None
-            last_error = ""
-            async for raw in proc.stdout:
-                text = raw.decode(errors="replace").strip()
-                if not text.startswith("SF_EVENT "):
-                    if text:
-                        last_error = text
-                    continue
-                event = json.loads(text.removeprefix("SF_EVENT "))
-                kind = event.get("kind")
-                if kind == "bench_progress" and self.active is not None:
-                    slot_info = self.active["workers"][index]
-                    done = int(event.get("done") or 0)
-                    total = int(event.get("total") or 0)
-                    slot_info["done"] = done
-                    slot_info["total"] = total
-                    slot_info["month"] = event.get("month")
-                    slot_info["phase"] = event.get("phase") or ""
-                    slot_info["percent"] = (
-                        min(100.0, round(done * 100.0 / total, 1)) if total else 0.0
-                    )
-                    _update_overall()
-                elif kind == "bench_result":
-                    outcome = event
-                elif kind == "error":
-                    last_error = str(event.get("message") or "压测执行失败")
-            code = await proc.wait()
-            if self.active is not None:
-                self.active["workers"][index]["state"] = (
-                    "succeeded" if code == 0 and outcome is not None else "failed"
+            try:
+                proc.stdin.write(
+                    ("BENCH " + json.dumps(payload, ensure_ascii=False) + "\n").encode()
                 )
-            if code != 0 or outcome is None:
-                raise RuntimeError(last_error or f"压测子进程退出码 {code}")
-            return outcome
+                await proc.stdin.drain()
+
+                outcome: dict[str, object] | None = None
+                last_error = ""
+                async for raw in proc.stdout:
+                    text = raw.decode(errors="replace").strip()
+                    if not text.startswith("SF_EVENT "):
+                        if text:
+                            last_error = text
+                        continue
+                    event = json.loads(text.removeprefix("SF_EVENT "))
+                    kind = event.get("kind")
+                    if kind == "bench_progress" and self.active is not None:
+                        slot_info = self.active["workers"][slot]
+                        done = int(event.get("done") or 0)
+                        total = int(event.get("total") or 0)
+                        pct = (
+                            min(100.0, round(done * 100.0 / total, 1)) if total else 0.0
+                        )
+                        phase = str(event.get("phase") or "")
+                        month = event.get("month")
+                        slot_info["done"] = done
+                        slot_info["total"] = total
+                        slot_info["month"] = month
+                        slot_info["phase"] = phase
+                        slot_info["percent"] = pct
+                        job_slot = self.worker.slot_jobs.get(slot)
+                        if job_slot is not None:
+                            job_slot["percent"] = pct
+                            job_slot["message"] = (
+                                f"{month} · {phase} ({done}/{total} 月)"
+                                if month and total
+                                else phase
+                            )
+                        _update_overall()
+                    elif kind == "bench_result":
+                        outcome = event
+                        break
+                    elif kind in ("bench_error", "error"):
+                        last_error = str(event.get("message") or "压测执行失败")
+                        break
+                if self.active is not None:
+                    self.active["workers"][slot]["state"] = (
+                        "succeeded" if outcome is not None else "failed"
+                    )
+                if outcome is None:
+                    if proc.returncode is None and last_error:
+                        raise RuntimeError(last_error)
+                    code = await proc.wait()
+                    if self.worker._pool[slot] is proc:
+                        self.worker._pool[slot] = None
+                    raise RuntimeError(last_error or f"压测子进程退出码 {code}")
+                return outcome
+            finally:
+                self.worker.slot_jobs.pop(slot, None)
+                if proc.returncode is not None and self.worker._pool[slot] is proc:
+                    self.worker._pool[slot] = None
 
         monitor_task: asyncio.Task | None = None
         try:
-            async with self.worker.readers.read():
+            async with self.worker.lock, self.worker.readers.read():
                 with tempfile.TemporaryDirectory(prefix="stockfarm-bench-") as tmp_dir:
                     monitor_task = asyncio.create_task(_monitor())
                     worker_tasks = [
@@ -648,8 +676,10 @@ class FactorBenchmark:
                     results = await asyncio.gather(*worker_tasks)
         except asyncio.CancelledError:
             cancelled = True
-            for proc in list(self._procs):
+            for slot, proc in list(self._procs):
                 await _kill_process(proc)
+                if self.worker._pool[slot] is proc:
+                    self.worker._pool[slot] = None
         except (
             RuntimeError,
             ValueError,
@@ -658,12 +688,20 @@ class FactorBenchmark:
             json.JSONDecodeError,
         ) as exc:
             error_msg = str(exc) or "压测执行失败"
-            for proc in list(self._procs):
+            for slot, proc in list(self._procs):
                 await _kill_process(proc)
+                if self.worker._pool[slot] is proc:
+                    self.worker._pool[slot] = None
         finally:
             if monitor_task is not None:
                 monitor_task.cancel()
                 await asyncio.gather(monitor_task, return_exceptions=True)
+            for slot in range(concurrency):
+                if (
+                    self.worker.slot_jobs.get(slot, {}).get("kind") == "benchmark"
+                    and self.worker.slot_jobs.get(slot, {}).get("job_id") == run_id
+                ):
+                    self.worker.slot_jobs.pop(slot, None)
             self._procs.clear()
             duration_s = max(0.001, perf_counter() - started_perf)
             duration_ms = round(duration_s * 1000, 1)

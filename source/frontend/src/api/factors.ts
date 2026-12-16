@@ -107,7 +107,7 @@ export interface WorkerSlotStatus {
   slot: number;
   pid: number | null;
   alive: boolean;
-  state: "busy" | "idle" | "stopped";
+  state: "busy" | "benchmark" | "idle" | "stopped";
   job_id: string | null;
   factor_key: string | null;
   run_id: string | null;
