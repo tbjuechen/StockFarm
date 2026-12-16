@@ -1623,14 +1623,33 @@ h2 {
   text-align: left;
   width: 100%;
   margin-top: 10px;
-  padding: 10px;
-  border: 1px solid #e8edef;
-  border-radius: 9px;
+  padding: 11px 12px;
+  border: 1px solid #e4ecea;
+  border-radius: 10px;
+  background: #fff;
   color: inherit;
   overflow-wrap: anywhere;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.16s ease;
+}
+.entry:not(:disabled):hover {
+  filter: none;
+  border-color: #a8d4c5;
+  background: #f6fbf9;
+  box-shadow: 0 3px 10px #0d3b3012;
+  transform: translateY(-1px);
 }
 .entry.selected {
-  border-color: #87c8b8;
+  border-color: #6abaa4;
+  background: #eef8f4;
+  box-shadow: 0 2px 8px #08775f14;
+}
+.entry.selected:not(:disabled):hover {
+  border-color: #4aa88e;
+  background: #e8f6f0;
 }
 .entry code {
   font-size: 12px;
@@ -2043,6 +2062,10 @@ svg {
   font-size: 16px;
   line-height: 1;
   cursor: pointer;
+}
+.dropzone-trigger:not(:disabled):hover,
+.dropzone-clear:not(:disabled):hover {
+  filter: none;
 }
 .dropzone-clear:hover:not(:disabled) {
   background: #e5efec;

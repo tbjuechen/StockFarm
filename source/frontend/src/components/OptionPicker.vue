@@ -221,6 +221,7 @@ onUnmounted(() => {
 }
 .picker-trigger:hover:not(:disabled),
 .picker-trigger[aria-expanded="true"] {
+  filter: none;
   border-color: #9ebfac;
   background: #f8fbf9;
 }
@@ -301,6 +302,7 @@ svg {
 }
 .picker-option:hover,
 .picker-option:focus-visible {
+  filter: none;
   background: #f3f7f4;
 }
 .picker-option[aria-selected="true"] {

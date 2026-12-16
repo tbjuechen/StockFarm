@@ -840,6 +840,18 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 6px;
   color: inherit;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.16s ease;
+}
+.tpl-card:not(:disabled):hover {
+  filter: none;
+  border-color: #9ec8ba;
+  background: #f5fbf9;
+  box-shadow: 0 3px 10px #0d3b3010;
+  transform: translateY(-1px);
 }
 .tpl-card.chosen {
   border-color: #08775f;
@@ -949,6 +961,7 @@ onUnmounted(() => {
   cursor: pointer;
 }
 .preset-btn:hover:not(:disabled) {
+  filter: none;
   background: #f3f7f4;
 }
 .preset-btn:last-child {
