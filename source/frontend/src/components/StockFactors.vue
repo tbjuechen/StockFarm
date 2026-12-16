@@ -43,6 +43,9 @@ const picks = computed(() => {
   ];
 });
 const summary = computed(() => report.value?.summary);
+const cachedCount = computed(
+  () => report.value?.cached ?? report.value?.total ?? 0,
+);
 const verdict = computed(() => {
   const score = summary.value?.weighted_excess;
   return score == null
@@ -55,22 +58,40 @@ const verdict = computed(() => {
 });
 const series = ref<(number | null)[]>([]);
 const trendError = ref("");
-const spark = computed(() => {
+const sparkPoints = computed(() => {
   const values = series.value;
-  const valid = values.filter((v) => v != null);
+  const valid = values.filter((v): v is number => v != null);
+  if (!valid.length) return [];
   const min = Math.min(...valid),
     range = Math.max(...valid) - min;
-  return values
-    .map((v, i) =>
-      v == null
-        ? ""
-        : (values[i - 1] == null ? "M" : "L") +
-          i * 3 +
-          "," +
-          (range ? 52 - ((v - min) / range) * 48 : 28),
-    )
-    .join(" ");
+  const step = values.length > 1 ? 172 / (values.length - 1) : 0;
+  return values.map((v, i) =>
+    v == null
+      ? null
+      : {
+          x: values.length > 1 ? 4 + i * step : 90,
+          y: range ? 52 - ((v - min) / range) * 48 : 28,
+        },
+  );
 });
+const spark = computed(() =>
+  sparkPoints.value
+    .map((p, i) =>
+      p == null
+        ? ""
+        : (sparkPoints.value[i - 1] == null ? "M" : "L") +
+          p.x.toFixed(1) +
+          "," +
+          p.y.toFixed(1),
+    )
+    .join(" "),
+);
+const sparkDots = computed(() =>
+  sparkPoints.value.filter(
+    (p, i, list): p is { x: number; y: number } =>
+      p != null && list[i - 1] == null && list[i + 1] == null,
+  ),
+);
 function percent(v?: number | null, digits = 3) {
   return v == null
     ? "—"
@@ -119,20 +140,31 @@ onUnmounted(() => {
   disposed = true;
 });
 async function fillSources() {
-  for (const item of [...(report.value?.pending ?? [])].reverse()) {
+  const pending = [...(report.value?.pending ?? [])].reverse();
+  if (!pending.length) return;
+  progress.value = "正在提交 " + pending.length + " 项增量更新任务…";
+  const jobs: { key: string; job_id: string }[] = [];
+  for (const item of pending) {
     if (disposed) return;
-    progress.value = "正在增量更新 " + item.key + "…";
     const job = await factors<{ job_id: string }>(
       "/" + item.key + "/jobs",
       "POST",
       { version_id: item.version_id, mode: "incremental" },
     );
+    jobs.push({ key: item.key, job_id: job.job_id });
+  }
+  for (const job of jobs) {
+    progress.value = "正在等待 " + job.key + " 更新完成…";
     while (!disposed) {
       const state = await factors<{ state: string; error?: string }>(
         "/jobs/" + job.job_id,
       );
       if (state.state === "succeeded") break;
-      if (["failed", "cancelled", "blocked"].includes(state.state))
+      if (
+        state.state === "failed" ||
+        state.state === "cancelled" ||
+        (state.state === "blocked" && /失败|取消/.test(state.error || ""))
+      )
         throw new Error(state.error || "请到因子研究检查任务状态");
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
@@ -157,10 +189,15 @@ async function load(fill = false) {
     const path =
       "/diagnosis/stock/" + encodeURIComponent(props.symbol) + "?" + query;
     report.value = await factors<Diagnosis>(path, fill ? "POST" : "GET");
+    if (page.value > 0 && page.value * 12 >= cachedCount.value) {
+      page.value = 0;
+    }
     if (fill)
       notice.value = report.value.filled
         ? "已补充 " + report.value.filled + " 个因子，可直接切换股票和持有期。"
-        : "本次未重算因子。";
+        : report.value.filled_pairs
+          ? "已补齐 " + report.value.filled_pairs + " 对因子相关性，已更新综合评价。"
+          : "本次未重算因子。";
   } catch (e) {
     error.value = String(e);
   } finally {
@@ -195,7 +232,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
         >
       </div>
     </section>
-    <template v-if="selected && !busy && !error">
+    <template v-if="summary && selected && !busy && !error">
       <section class="strip">
         <b>{{ horizon }} 日观察</b>
         <template v-for="(pick, i) in picks" :key="i">
@@ -340,7 +377,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
                 <td v-else>
                   <span v-if="r.test?.score != null" class="stars"
                     >{{ "★".repeat(r.test.score + 1)
-                    }}<i>{{ "★".repeat(4 - r.test.score) }}</i></span
+                    }}<i>{{ "★".repeat(3 - r.test.score) }}</i></span
                   >
                   {{ quality(r) }}
                 </td>
@@ -391,10 +428,10 @@ watch([pool, horizon, page], () => load(), { immediate: true });
             </tbody>
           </table>
         </div>
-        <div class="line" v-if="report.total > 12">
-          <button :disabled="!page" @click="page--">上一页</button>第
+        <div class="line" v-if="cachedCount > 12">
+          <button :disabled="busy || !page" @click="page--">上一页</button>第
           {{ page + 1 }} 页 · 按页筛选<button
-            :disabled="(page + 1) * 12 >= report.total"
+            :disabled="busy || (page + 1) * 12 >= cachedCount"
             @click="page++"
           >
             下一页
@@ -421,6 +458,14 @@ watch([pool, horizon, page], () => load(), { immediate: true });
         <div class="trend" v-if="series.length">
           <svg viewBox="0 0 180 56" role="img" aria-label="近期因子走势">
             <path :d="spark" fill="none" stroke="#07816d" stroke-width="2" />
+            <circle
+              v-for="(dot, i) in sparkDots"
+              :key="i"
+              :cx="dot.x"
+              :cy="dot.y"
+              r="2.5"
+              fill="#07816d"
+            />
           </svg>
           近 {{ series.length }} 日 · 当前值 {{ selected.value?.toFixed(4) }}
         </div>

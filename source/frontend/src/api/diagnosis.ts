@@ -59,12 +59,14 @@ export interface Diagnosis {
   snapshot: number | null;
   source: string;
   total: number;
+  cached: number;
   count: number;
   skipped: number;
   pending: { key: string; version_id: string }[];
   missing: number;
   missing_pairs: number;
   filled: number;
+  filled_pairs: number;
   series_start: number | null;
   summary: {
     weighted_excess: number | null;

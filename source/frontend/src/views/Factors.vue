@@ -913,7 +913,7 @@ onUnmounted(() => {
             <label v-if="!derived && !current">常用公式
               <select aria-label="常用公式" @change="fillExample">
                 <option value="">选择后填入编辑器，确认后再注册</option>
-                <option v-for="[id, title] in examples" :key="id" :value="id">{{ title }}</option>
+                <option v-for="[id, title] in examples" :key="id" :value="id">{{ title }}{{ id === "ma_5" || id === "ma_20" ? "（仅研究，不参与诊断）" : "" }}</option>
               </select>
             </label>
             <label v-if="derived && !current"
