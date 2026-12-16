@@ -121,7 +121,13 @@ def snapshot(path, symbol, version):
                     "price": price / 10000,
                     "volume": max(0, volume - previous),
                     "average": amount / 100 / volume
-                    if volume and symbol != "000001.SH"
+                    if volume
+                    and not (
+                        symbol.startswith("000")
+                        and symbol.endswith(".SH")
+                        or symbol.startswith("399")
+                        and symbol.endswith(".SZ")
+                    )
                     else None,
                 }
             )

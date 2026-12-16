@@ -63,6 +63,8 @@ class MarketProcess:
                         self.status = json.loads(line)
                     except ValueError:
                         continue
+                    if not self.status.get("closed", True):
+                        self.manual = False
                     self.reported_at = monotonic()
                     if self.feed is not None:
                         active = tuple(
@@ -77,7 +79,11 @@ class MarketProcess:
                             sent = active
             finally:
                 if process.returncode is None:
-                    process.kill()
+                    process.stdin.close()
+                    try:
+                        await asyncio.wait_for(process.wait(), 5)
+                    except TimeoutError:
+                        process.kill()
                 await process.wait()
             self.status = None
             self.restarts += 1

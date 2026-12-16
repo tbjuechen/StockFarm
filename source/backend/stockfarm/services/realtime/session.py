@@ -20,8 +20,8 @@ class MarketHours:
     async def is_open(self, now: datetime | None = None) -> bool:
         local = now.astimezone(SHANGHAI) if now else datetime.now(SHANGHAI)
         clock = local.time()
-        # Include the opening auction. No calendar reads overnight or at lunch.
-        if not (time(9, 15) <= clock < time(11, 30) or time(13) <= clock < time(15)):
+        # Include auction results published shortly after each session closes.
+        if not (time(9, 15) <= clock < time(11, 31) or time(13) <= clock < time(15, 2)):
             return False
 
         # Share one lookup per minute across tabs and symbols. Recheck after metadata sync.

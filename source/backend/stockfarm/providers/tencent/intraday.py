@@ -37,7 +37,7 @@ class QuoteField(IntEnum):
 
 def number(value: str) -> float:
     n = float(value)
-    if not isfinite(n) or n < 0:
+    if not isfinite(n) or n < 0 or n * 10000 > 2**63 - 1:
         raise ValueError("invalid quote")
     return n
 
@@ -57,7 +57,7 @@ def parse_quote(quote: list[str], code: str) -> dict:
     if not isinstance(stamp, str) or len(stamp) != 14:
         raise ValueError("invalid Tencent timestamp")
     raw_volume = int(quote[QuoteField.VOLUME])
-    if raw_volume < 0:
+    if raw_volume < 0 or raw_volume * volume_multiplier(code) > 2**63 - 1:
         raise ValueError("invalid quote volume")
     shares = raw_volume * volume_multiplier(code)
     rate = quote[QuoteField.TURNOVER_PERCENT]
@@ -109,27 +109,42 @@ def parse(payload: dict, code: str) -> dict:
         raise ValueError("mismatched quote")
     points = []
     previous = 0
+    previous_amount = 0
     for row in series["data"]:
         # Minute rows carry cumulative volume in the quote unit and cumulative turnover in yuan.
         minute, price, raw_volume, amount = row.split()[:4]
+        if (
+            len(minute) != 4
+            or not minute.isascii()
+            or not minute.isdigit()
+            or int(minute[2:]) >= 60
+        ):
+            raise ValueError("invalid minute time")
         if not ("0930" <= minute <= "1130" or "1300" <= minute <= "1500"):
             continue
         volume = int(raw_volume) * volume_multiplier(code)
         price = number(price)
-        if not price or volume < previous or (points and minute <= points[-1]["time"]):
+        amount = number(amount)
+        if (
+            not price
+            or not previous <= volume <= 2**63 - 1
+            or amount < previous_amount
+            or (points and minute <= points[-1]["time"])
+        ):
             raise ValueError("invalid minute")
         points.append(
             {
                 "time": minute,
                 "price": price,
                 "volume": volume - previous,
-                "turnover": number(amount),
-                "average": number(amount) / volume
-                if volume and code != "sh000001"
+                "turnover": amount,
+                "average": amount / volume
+                if volume and not (code.startswith(("sh000", "sz399")))
                 else None,
             }
         )
         previous = volume
+        previous_amount = amount
     if not points:
         raise ValueError("empty intraday data")
     result["points"] = points
@@ -160,8 +175,8 @@ async def fetch_batch(
     response = await client.get(f"https://{host}/q=" + ",".join(requested))
     response.raise_for_status()
     snapshots = {}
-    # Quote names can use GBK. Only numeric ASCII fields are consumed.
-    for line in response.content.decode("ascii", errors="replace").split(";"):
+    # Decode before splitting fields. GBK names may contain 0x7e as a trailing byte.
+    for line in response.content.decode("gb18030", errors="replace").split(";"):
         key, sep, data = line.strip().partition('="')
         code = key.removeprefix("v_")
         if not sep or code not in requested:

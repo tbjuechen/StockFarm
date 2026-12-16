@@ -109,6 +109,9 @@ def by_stock(
     workers: int,
     single: bool = False,
 ) -> None:
+    if not days:
+        progress(DOWNLOAD, "所选交易日均已完成，无需回补", transfer=stats(0))
+        return
     db.execute("PRAGMA main.cache_size=-65536")
     db.execute("PRAGMA meta.cache_size=-65536")
     planned, specs, coverage = stock_plan(db, days, stocks, full)
@@ -256,6 +259,8 @@ def sync_index(db: Connection, start: str, end: str) -> None:
 def main(start, end, mode, strategy, workers, symbol=None):
     root = data_directory()
     workers = int(workers)
+    if not 1 <= workers <= 8:
+        raise ValueError("BaoStock 下载并发必须为 1 到 8")
     with store(root) as db:
         if symbol == INDEX_SYMBOL:
             sync_index(db, start, end)

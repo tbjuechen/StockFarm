@@ -92,3 +92,26 @@ def test_scientific_notation_and_reserved_np():
     for bad in ("close + 1e999", "close + 1e", "close + 1e-"):
         with pytest.raises(FormulaError):
             parse(bad)
+
+
+@pytest.mark.parametrize("value", [12.34, 0.0, 1e-300, 1e308])
+def test_constant_std_is_exact_zero(value):
+    result, mask = calc("STD(close,3)", [[value]] * 3)
+    assert result[-1, 0] == 0
+    assert mask[-1, 0] == 0
+    assert np.isnan(calc("1/STD(close,3)", [[value]] * 3)[0][-1, 0])
+
+
+def test_standardization_extreme_and_missing_values():
+    from stockfarm.services.factors.builtin import STD, ZSCORE
+
+    np.testing.assert_allclose(
+        ZSCORE(np.array([-1e308, 0.0, 1e308])), [-np.sqrt(1.5), 0, np.sqrt(1.5)]
+    )
+    for magnitude in (1e-300, 1e300):
+        data = np.array([[magnitude], [magnitude * 1.001], [magnitude * 1.002]])
+        np.testing.assert_allclose(
+            STD(data) / magnitude, [np.std([1, 1.001, 1.002])], rtol=1e-10
+        )
+    assert np.isnan(STD(np.array([[1.0], [np.nan]]))[0])
+    assert np.isnan(ZSCORE(np.array([1.0, np.nan])))

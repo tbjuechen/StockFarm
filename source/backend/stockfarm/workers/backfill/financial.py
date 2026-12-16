@@ -115,6 +115,9 @@ def dispatch(
 
 
 def sync(root, start, end, full, qps, workers, run_id):
+    from stockfarm.services.backfill.options import FinancialBackfill
+
+    FinancialBackfill(start=start, end=end, qps=qps, workers=workers)
     symbols, fingerprint = universe(root)
     cache = root / "f10" / "pages"
     cache.mkdir(parents=True, exist_ok=True)

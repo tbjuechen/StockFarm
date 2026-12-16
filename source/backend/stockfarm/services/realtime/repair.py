@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import sqlite3
+from bisect import bisect_right
 from collections import OrderedDict
 from datetime import datetime
 from time import monotonic, time_ns
@@ -13,6 +14,13 @@ from stockfarm.storage.repositories import minutes
 from .market import RequestClock
 from .nodes import FETCH_ERRORS
 from .session import SHANGHAI
+
+
+def can_repair(collector):
+    now = datetime.now(SHANGHAI).time()
+    # Drain queued closing samples even after automatic polling pauses.
+    return not collector.paused or (now.hour == 15 and now.minute < 10)
+
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +78,8 @@ class MinuteRepair:
             self.checked[symbol] = limit
             return
         await self.clock.acquire()
-        if collector.paused or self.day != day:
+        if not can_repair(collector) or self.day != day:
+            self.pending.setdefault(symbol, limit)
             return
         self.retry[symbol] = monotonic() + 300
         _, url = ENDPOINTS[self.endpoint]
@@ -81,11 +90,21 @@ class MinuteRepair:
         points = [p for p in result["points"] if int(p["time"]) < limit]
         if points:
             await self.submit(symbol, day, points, time_ns() // 1_000_000)
-        self.checked[symbol] = limit
+        if not points:
+            self.retry[symbol] = monotonic() + 5
+        if points:
+            latest = int(points[-1]["time"])
+            index = bisect_right(minutes.MINUTES, latest)
+            covered = minutes.MINUTES[index] if index < len(minutes.MINUTES) else 1501
+            self.checked[symbol] = min(limit, covered)
+            if covered >= limit:
+                self.retry.pop(symbol, None)
+            else:
+                self.retry[symbol] = monotonic() + 5
 
     async def run(self, collector):
         while True:
-            if collector.paused or not self.pending:
+            if not can_repair(collector) or not self.pending:
                 await asyncio.sleep(0.25)
                 continue
             try:
