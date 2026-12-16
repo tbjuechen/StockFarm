@@ -29,6 +29,7 @@ and mark the quote as stale so the dashboard can show the gap.
 uv run --locked --directory source/backend pytest -q
 uv run --locked --directory source/backend ruff check stockfarm tests
 uv run --locked --directory source/backend ruff format --check stockfarm tests
+npm test --prefix source/frontend
 npm run build --prefix source/frontend
 git diff --check
 ```

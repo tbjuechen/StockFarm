@@ -172,8 +172,8 @@ curl -X POST http://127.0.0.1:8000/api/daily/plan \
 | --- | --- | --- |
 | 01 · 启动与存储 | 已完成 | 空目录按迁移初始化上表中的数据库。重启保留数据，异常版本阻止启动，健康检查可访问。 |
 | 02 · 元数据 M1–M2 | 已完成（沪深） | 首次同步交易日历、证券和交易状态。重启可用本地有效版本，手动或定时刷新失败时保留旧数据。 |
-| 03 · 全市场行情 Q3–Q4 | 下一步 | 按动态证券列表分批请求腾讯。5,500 只按每批 500 只分为 11 批。源时间倒退、超时或缺行时保留有效值并标记异常。 |
-| 04 · 秒级池与看板 Q1–Q2 | 待开发 | 合并页面、自选、涨跌榜订阅，按证券去重、按来源撤销。API 返回快照、行情时间和采集状态。 |
+| 03 · 全市场行情 Q3–Q4 | 已实现 | 按动态证券列表分批请求腾讯。5,500 只按每批 500 只分为 11 批。源时间倒退、超时或缺行时保留有效值并标记异常。 |
+| 04 · 秒级池与看板 Q1–Q2 | 部分实现 | 合并可见页面、自选和主要指数订阅，按证券去重、按来源撤销。涨跌榜订阅尚未接入。API 返回快照、行情时间和采集状态。 |
 | 05 · 历史回补 H1–H3 | 已实现 | 按日或按股票回补，支持全量、增量、取消和续传。 |
 | 06 · 个股看板 S1–S3 | 已实现 | 搜索股票、查询本地日 K、单独同步一只股票并自动刷新图表。 |
 | 07 · 进程管理 P1–P2 | 已实现 | 查看进度、日志与历史记录，按需采集系统、进程树和 SQLite 指标。 |
@@ -182,9 +182,9 @@ curl -X POST http://127.0.0.1:8000/api/daily/plan \
 
 - **元数据** · 单独判断是否已有有效元数据版本。首次同步失败后仍需重试。
 - **看板心跳** · `POST /api/intraday/{symbol}/heartbeat?version=...` 订阅本地在市股票或上证指数。返回 `version`、`snapshot`、`source` 和 `error`。尚未收到数据或版本未变时快照为空；来源独立于数据版本。可见页面每秒续期，6 秒无心跳后退出临时订阅。API 仅读取 intraday.db。
-- **全市场批采** · API 启动时默认拉起独立子进程（`stockfarm.workers.realtime.market`，不占用 API 事件循环，崩溃自动重启；测试环境可设 `STOCKFARM_MARKET_AUTO=0` 关闭）。开市期间以独立的 1 QPS 节拍轮转沪深在市 A 股，每批最多 500 只，在 `qt.gtimg.cn` 和 `web.sqt.gtimg.cn` 之间轮询负载均衡。全市场任务另以每秒最多一次的速度补齐当日缺失分钟。状态（含 PID）通过 `GET /api/processes/history?performance=true` 的 `resident.market` 返回，进程页置顶显示；个股秒级更新（`resident.intraday`）与其节点、QPS 互相独立。个股分时按「标的 + 交易日」写入 `snapshots.db` 的 `intraday_days`。
+- **全市场批采** · API 启动时默认拉起独立子进程（`stockfarm.workers.realtime.market`，不占用 API 事件循环，崩溃自动重启；测试环境可设 `STOCKFARM_MARKET_AUTO=0` 关闭）。开市期间以独立的 1 QPS 节拍轮转沪深在市 A 股，每批最多 500 只，在 `qt.gtimg.cn` 和 `web.sqt.gtimg.cn` 之间轮询负载均衡。全市场任务另以每秒最多一次的速度补齐当日缺失分钟。状态（含 PID）通过 `GET /api/processes/history?performance=true` 的 `resident.market` 返回，进程页置顶显示；实时采集进程（`resident.priority`）与其节点、QPS 互相独立。分时采样按证券、交易日和分钟写入 `intraday.db` 的 `minute_quotes`，最近报价保存在 `latest_quotes`。
 - **休市控制** · 进程管理置顶栏通过 `POST /api/intraday/override?enabled=true` 临时开启休市全市场批采，传 `false` 恢复暂停。每 10 秒一批，开盘或重启后自动清除手动设置。
-- **实时调度** · 计划由独立子进程通过 asyncio 管理两路采集。秒级池默认最多 500 只，每秒一轮。全市场默认每批 500 只、每秒一批。腾讯总目标为 2 QPS，以上均为拟定的可配置默认值。
+- **实时调度** · 两路采集分别在独立子进程内通过 asyncio 调度。秒级池默认最多 500 只，每秒一轮。全市场默认每批 500 只、每秒一批。腾讯总目标为 2 QPS，这些值为当前默认配置。
 - **回补** · 独立进程按交易日或股票批次写入行情，按日核对覆盖。增量模式检查首次运行前、停机期间和尾部的缺口。全量模式重新获取指定区间，校验通过后覆盖。日 K 来源为 BaoStock，秒级快照缺失单独记录。
 
 ## 日频因子服务
@@ -217,7 +217,7 @@ uv run --locked ruff format --check stockfarm tests
 先同步证券资料。平台不会自动发起财务任务。
 
 - `GET /api/financial/status` 返回当前年份、每年表数、已提交批次、匹配行数和最后提交时间。
-- `POST /api/financial/backfill` 例如 `{"start":1990,"end":2026,"full":false,"qps":2,"workers":3}`。报告年度不超过当年，全任务共享 0.2–5 QPS，下载线程 1–5。返回 202 和进程 ID，沿用进程管理查看及取消。
+- `POST /api/financial/backfill` 例如 `{"start":1990,"end":2026,"full":false,"qps":2,"workers":3}`。报告年度不超过当年，全任务共享 0.2–20 QPS，下载线程 1–16。默认 2 QPS、3 个线程。返回 202 和进程 ID，沿用进程管理查看及取消。
 - `GET /api/financial/reports/600000.SH?period=20250930` 返回可选报告期及该期各表最新版本，省略 period 默认最新报告期。fields 沿用来源单位，缺项不补零。
 
 ### 定时增量
@@ -227,3 +227,7 @@ uv run --locked ruff format --check stockfarm tests
 当日启动晚于计划时间、元数据尚未就绪或来源被占用时，当天条件满足后补触发。进程历史标记为「定时」，每项每天只触发一次，失败或取消后需手动重试。跨日不补跑遗漏日期。
 
 在进程管理的「定时增量」中分别设置开关和北京时间。保存后立即重查计划，并持久化至 `data/schedule.json`。
+
+## 开发验证
+
+后端最低支持 Python 3.11，根目录 `.python-version` 默认使用 3.12。锁文件为 3.11 保留兼容的 NumPy 分支。常规回归使用临时数据库与离线样本，命令见[贡献指南](../../CONTRIBUTING.md)。PR 和 main 推送检查 Python 3.11、3.12 后端测试、Ruff 及前端测试与构建。
