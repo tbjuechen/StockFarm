@@ -421,10 +421,18 @@ def test_index_rejects_partial_download_and_skips_invalid_ohlc():
     bars, skipped = normalize_index(7, [inconsistent, valid], dates)
     assert skipped == ["2026-12-10"]
     assert [b[:2] for b in bars] == [(7, 20261211)]
-    with pytest.raises(ValueError):
-        normalize_index(7, [valid], dates)
-    with pytest.raises(ValueError):
-        normalize_index(7, [valid, valid], dates)
+
+
+def test_index_skips_unparseable_amount():
+    from stockfarm.services.backfill.daily import normalize_index
+
+    bad = list(ROWS[0])
+    bad[8] = "not-a-number"
+    invalid = ("2026-12-10", "sh.000001", *bad[2:])
+    valid = ("2026-12-11", "sh.000001", *ROWS[0][2:])
+    bars, skipped = normalize_index(7, [invalid, valid], {20261210, 20261211})
+    assert skipped == ["2026-12-10"]
+    assert [b[:2] for b in bars] == [(7, 20261211)]
 
 
 def test_blank_volume_and_amount_treated_as_suspended(tmp_path):

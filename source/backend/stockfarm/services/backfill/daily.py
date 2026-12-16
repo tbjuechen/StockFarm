@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Iterable, Sequence
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from math import isfinite
 from typing import NamedTuple
 
@@ -233,6 +233,7 @@ def normalize_index(
     seen = set()
     skipped = []
     bars = []
+    invalid_amount = []
     for row in rows:
         dt, key = row[wire.DATE], row[wire.CODE]
         day = day_number(dt)
@@ -244,7 +245,11 @@ def normalize_index(
         ):
             raise ValueError(f"指数代码或日期异常 {code} {dt}")
         seen.add(day)
-        bar = bar_values(pk, day, row)
+        try:
+            bar = bar_values(pk, day, row)
+        except (InvalidOperation, ValueError, OverflowError):
+            invalid_amount.append(dt)
+            continue
         if not (
             0 < bar.low <= bar.open <= bar.high and bar.low <= bar.close <= bar.high
         ):
@@ -261,4 +266,4 @@ def normalize_index(
         raise ValueError(
             f"指数应有 {len(dates)} 天，收到 {len(seen)} 天，有效 {len(bars)} 天"
         )
-    return bars, skipped
+    return bars, skipped + invalid_amount
