@@ -1,0 +1,41 @@
+name: Check StockFarm
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python: ['3.11', '3.12']
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.13'
+      - run: uv run --locked --directory source/backend ruff check stockfarm tests
+      - run: uv run --locked --directory source/backend ruff format --check stockfarm tests
+      - run: uv run --locked --directory source/backend --extra offline pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: source/frontend/package-lock.json
+      - run: npm ci --prefix source/frontend
+      - run: npm test --prefix source/frontend
+      - run: npm run build --prefix source/frontend

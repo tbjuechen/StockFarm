@@ -19,6 +19,7 @@ jobs:
           cache: npm
           cache-dependency-path: source/frontend/package-lock.json
       - run: npm ci --prefix source/frontend
+      - run: npm test --prefix source/frontend
       - run: npm run build --prefix source/frontend
       - run: test -s source/frontend/dist/index.html
       - uses: actions/upload-artifact@v6
