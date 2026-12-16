@@ -29,7 +29,16 @@ def parse(code, rows):
 
 
 def fetch(code):
-    response = httpx.get(URL.format(code), timeout=10)
-    response.raise_for_status()
-    sheet = xlrd.open_workbook(file_contents=response.content).sheet_by_index(0)
+    if code not in SIZES:
+        raise ValueError("不支持的指数代码")
+    chunks = []
+    size = 0
+    with httpx.stream("GET", URL.format(code), timeout=10) as response:
+        response.raise_for_status()
+        for chunk in response.iter_bytes():
+            size += len(chunk)
+            if size > 16 * 1024 * 1024:
+                raise ValueError("成分文件超过 16 MiB")
+            chunks.append(chunk)
+    sheet = xlrd.open_workbook(file_contents=b"".join(chunks)).sheet_by_index(0)
     return parse(code, (sheet.row_values(i) for i in range(1, sheet.nrows)))
