@@ -424,8 +424,8 @@ def test_import_api(tmp_path, monkeypatch, collecting):
         )
 
 
-@pytest.mark.parametrize("schema", [8, 9, 10, 11, 12])
-def test_pre_factor_snapshot(tmp_path, monkeypatch, schema):
+@pytest.mark.parametrize("schema", range(8, 14))
+def test_older_snapshot_migrates(tmp_path, monkeypatch, schema):
     from stockfarm import offline as transfer
     from stockfarm.storage.backends import sqlite
 
