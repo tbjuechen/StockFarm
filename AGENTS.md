@@ -22,6 +22,8 @@
 
 从仓库根目录按改动范围运行。前端首次安装使用 `npm ci --prefix source/frontend`。
 
+本地验证和常规 CI 默认只用 Python 3.12，不重复运行 Python 3.11 环境。涉及 Python 兼容性声明或依赖兼容性时，再按需验证其他版本。
+
 ```sh
 uv run --locked --directory source/backend pytest -q
 uv run --locked --directory source/backend ruff check stockfarm tests

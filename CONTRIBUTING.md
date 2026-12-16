@@ -25,6 +25,8 @@ and mark the quote as stale so the dashboard can show the gap.
 
 按改动范围执行以下检查，命令从仓库根目录运行。首次安装依赖见[快速开始](README.md#快速开始)。
 
+本地验证和常规 CI 使用 Python 3.12。其他 Python 版本仅在需要核对兼容性时验证。
+
 ```sh
 uv run --locked --directory source/backend pytest -q
 uv run --locked --directory source/backend ruff check stockfarm tests
