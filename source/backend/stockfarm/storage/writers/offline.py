@@ -1,6 +1,7 @@
 """Initialize local daily tables from a validated, private SFK extraction."""
 
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -112,5 +113,12 @@ def initialize_market(
                 if before_commit:
                     before_commit()
         finally:
+            original = sys.exc_info()[1]
+            errors = []
             for schema in ("main", "meta"):
-                db.execute(f"PRAGMA {schema}.journal_mode=WAL")
+                try:
+                    db.execute(f"PRAGMA {schema}.journal_mode=WAL")
+                except sqlite3.Error as exc:
+                    errors.append(exc)
+            if errors and original is None:
+                raise errors[0]

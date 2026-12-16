@@ -9,6 +9,7 @@ from stockfarm.offline import export, restore
 from stockfarm.providers.baostock.daily import COLUMNS, FACTOR_FIELDS
 from stockfarm.services.backfill import offline
 from stockfarm.services.backfill.daily import normalize
+from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories.bars.daily import plan, save_day, store, universe
 
 
@@ -223,8 +224,23 @@ def test_initialize_replace_and_rollback(tmp_path, monkeypatch):
         ]
 
 
-def test_import_api(tmp_path, monkeypatch):
+@pytest.mark.parametrize("collecting", [False, True])
+def test_import_api(tmp_path, monkeypatch, collecting):
+    import asyncio
     import time
+
+    from stockfarm.services.realtime.process import MarketProcess
+
+    if collecting:
+        monkeypatch.setenv("STOCKFARM_MARKET_AUTO", "1")
+
+        async def supervise(self):
+            # Keep the same metadata connection alive as a resident collector.
+            with connection(dst / "metadata.db") as db:
+                db.execute("SELECT count(*) FROM instruments").fetchone()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(MarketProcess, "_supervise", supervise)
 
     from fastapi.testclient import TestClient
     from test_processes import wait_state
@@ -322,3 +338,21 @@ def test_pre_factor_snapshot(tmp_path, monkeypatch, schema):
         assert db.execute("pragma user_version").fetchone() == (sqlite.VERSION,)
         assert db.execute("select instance from input_state").fetchone()
         assert not db.execute("select * from meta.change_log").fetchall()
+
+
+@pytest.mark.parametrize("kind", ["trigger", "view"])
+def test_restore_rejects_executable_schema(tmp_path, kind):
+    src = tmp_path / "src"
+    seed(src)
+    with connection(src / "daily.db") as db:
+        if kind == "trigger":
+            db.execute("""CREATE TRIGGER injected AFTER UPDATE ON input_state
+                BEGIN DELETE FROM bars_1d; END""")
+        else:
+            db.execute("CREATE VIEW injected AS SELECT * FROM bars_1d")
+    package = tmp_path / "bad.sfk"
+    export(src, package)
+    target = tmp_path / "restored"
+    with pytest.raises(ValueError, match="触发器或视图"):
+        restore(package, target)
+    assert not target.exists()

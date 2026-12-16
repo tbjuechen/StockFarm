@@ -1,7 +1,7 @@
 """StockFarm API entry point."""
 
 import os
-from asyncio import CancelledError, create_task, to_thread
+from asyncio import CancelledError, Event, create_task, to_thread
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -43,6 +43,10 @@ async def lifespan(app: FastAPI):
     app.state.priority = MarketProcess(
         writes=app.state.processes.writes, feed=app.state.feed
     )
+    app.state.market_requests = 0
+    app.state.metadata.readers_idle = Event()
+    app.state.metadata.readers_idle.set()
+    app.state.metadata.collectors = (app.state.market, app.state.priority)
     await app.state.processes.writes.start()
     if os.getenv("STOCKFARM_MARKET_AUTO", "1") != "0":
         await app.state.market.start()
@@ -54,6 +58,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        app.state.metadata.closing = True
         factors.cancel()
         with suppress(CancelledError):
             await factors
@@ -67,6 +72,24 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="StockFarm", version="0.2.2", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def track_market_requests(request: Request, call_next):
+    state = request.app.state
+    tracked = request.url.path.startswith("/api/") and not request.url.path.startswith(
+        ("/api/processes", "/api/health")
+    )
+    if not tracked:
+        return await call_next(request)
+    state.market_requests += 1
+    state.metadata.readers_idle.clear()
+    try:
+        return await call_next(request)
+    finally:
+        state.market_requests -= 1
+        if not state.market_requests:
+            state.metadata.readers_idle.set()
 
 
 async def market_available(request: Request):

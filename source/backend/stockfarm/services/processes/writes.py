@@ -14,10 +14,13 @@ class WriteQueue:
         # its receipt before sending more, so even slow disks bound memory use.
         self.turn = asyncio.Lock()
         self.process = None
+        self.paused = False
 
         self.monitor: asyncio.Task | None = None
 
     async def _ensure_writer(self):
+        if self.paused:
+            raise RuntimeError("离线初始化期间写入已暂停")
         if self.process is None or self.process.returncode is not None:
             self.process = await asyncio.create_subprocess_exec(
                 sys.executable,
@@ -45,6 +48,16 @@ class WriteQueue:
     def status(self):
         alive = self.process is not None and self.process.returncode is None
         return {"pid": self.process.pid if alive else None, "busy": self.turn.locked()}
+
+    async def pause(self):
+        # Prevent new relays before waiting for an admitted batch to finish.
+        self.paused = True
+        async with self.turn:
+            await self.close()
+
+    async def resume(self):
+        self.paused = False
+        await self.start()
 
     async def close(self):
         if self.monitor:
