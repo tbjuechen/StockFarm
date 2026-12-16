@@ -16,6 +16,7 @@ import VersionPicker from "../components/VersionPicker.vue";
 import TopologyGraph from "../components/TopologyGraph.vue";
 import { topology, type Topology } from "../api/factors";
 import {
+  bytes,
   factorStatus,
   request,
   type FactorStatus,
@@ -164,30 +165,62 @@ const factorSources = ref<Record<string, string>>({ academic: "学术因子", cl
 const operatorSources = ref<Record<string, string>>({ system: "系统算子", custom: "自定义算子" });
 const sourceType = ref<"academic" | "classic" | "custom">("custom");
 const libraryDialog = ref<HTMLDialogElement>();
+const libraryInput = ref<HTMLInputElement>();
 const libraryFile = ref<LibraryDocument>();
 const libraryFilename = ref("");
+const librarySize = ref(0);
+const libraryDragging = ref(false);
 const libraryMessage = ref("");
 const libraryError = ref("");
 const libraryBusy = ref(false);
+let libraryReadSeq = 0;
 function openLibrary() {
   libraryMessage.value = "";
   libraryError.value = "";
+  libraryDragging.value = false;
   libraryDialog.value?.showModal();
 }
-async function readLibrary(event: Event) {
+function clearLibraryFile() {
+  libraryReadSeq += 1;
+  libraryFile.value = undefined;
+  libraryFilename.value = "";
+  librarySize.value = 0;
+  libraryError.value = "";
+  libraryMessage.value = "";
+  if (libraryInput.value) libraryInput.value.value = "";
+}
+async function loadLibraryFile(file?: File) {
+  const seq = ++libraryReadSeq;
   libraryFile.value = undefined;
   libraryError.value = "";
   libraryMessage.value = "";
-  const file = (event.target as HTMLInputElement).files?.[0];
   libraryFilename.value = file?.name ?? "";
+  librarySize.value = file?.size ?? 0;
   if (!file) return;
   try {
     if (file.size > 2 * 1024 * 1024) throw new Error("JSON 文件不能超过 2 MiB");
     const parsed = parseLibrary(await file.text());
-    if ((event.target as HTMLInputElement).files?.[0] === file) libraryFile.value = parsed;
+    if (seq === libraryReadSeq) libraryFile.value = parsed;
   } catch (error) {
-    libraryError.value = error instanceof SyntaxError ? "JSON 格式错误，请检查文件" : (error as Error).message;
+    if (seq === libraryReadSeq) {
+      libraryError.value =
+        error instanceof SyntaxError
+          ? "JSON 格式错误，请检查文件"
+          : (error as Error).message;
+    }
   }
+}
+async function readLibrary(event: Event) {
+  const input = event.target as HTMLInputElement;
+  await loadLibraryFile(input.files?.[0]);
+}
+async function dropLibrary(event: DragEvent) {
+  libraryDragging.value = false;
+  if (libraryBusy.value) return;
+  const file = event.dataTransfer?.files?.[0];
+  if (!file) return;
+  if (libraryInput.value) libraryInput.value.value = "";
+  await loadLibraryFile(file);
 }
 async function libraryAction(action: "import" | "initialize" | "export" | "defaults") {
   if (libraryBusy.value) return;
@@ -796,7 +829,80 @@ onUnmounted(() => {
         <button :disabled="libraryBusy" @click="libraryAction('initialize')">初始化默认库</button>
       </div>
       <p class="muted">默认库包含 10 个因子和 10 个衍生字段，可重复初始化。缺少行情时先登记，行情就绪后计算。</p>
-      <label class="library-upload">选择 JSON 文件<input type="file" accept=".json,application/json" :disabled="libraryBusy" @change="readLibrary" /></label>
+      <div class="library-upload">
+        <span class="library-upload-title">导入 JSON 文件</span>
+        <div
+          class="library-dropzone"
+          :class="{
+            dragging: libraryDragging,
+            loaded: !!libraryFile,
+            invalid: !!libraryFilename && !!libraryError,
+            disabled: libraryBusy,
+          }"
+          @dragenter.prevent="!libraryBusy && (libraryDragging = true)"
+          @dragover.prevent="!libraryBusy && (libraryDragging = true)"
+          @dragleave.self="libraryDragging = false"
+          @drop.prevent="dropLibrary"
+        >
+          <input
+            ref="libraryInput"
+            class="library-file-input"
+            type="file"
+            accept=".json,application/json"
+            aria-label="选择 JSON 文件"
+            :disabled="libraryBusy"
+            @change="readLibrary"
+          />
+          <button
+            type="button"
+            class="dropzone-trigger"
+            :disabled="libraryBusy"
+            @click="libraryInput?.click()"
+          >
+            <span class="dropzone-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+                <path
+                  d="M12 16V4m0 0-4 4m4-4 4 4M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+            <span class="dropzone-copy">
+              <strong v-if="libraryFilename">{{ libraryFilename }}</strong>
+              <strong v-else>点击选择或拖拽 JSON 文件到此处</strong>
+              <span class="dropzone-hint">
+                <template v-if="libraryFilename">
+                  {{ bytes(librarySize) }} ·
+                  {{
+                    libraryFile
+                      ? "已校验就绪，点击下方按钮导入"
+                      : libraryError
+                        ? "校验未通过，点击重新选择"
+                        : "正在解析…"
+                  }}
+                </template>
+                <template v-else>支持 .json 格式，大小不超过 2 MiB</template>
+              </span>
+            </span>
+            <span class="dropzone-cta">
+              {{ libraryFilename ? "更换文件" : "选择文件" }}
+            </span>
+          </button>
+          <button
+            v-if="libraryFilename"
+            type="button"
+            class="dropzone-clear"
+            aria-label="清除已选文件"
+            :disabled="libraryBusy"
+            @click="clearLibraryFile"
+          >
+            ×
+          </button>
+        </div>
+      </div>
       <section v-if="libraryFile" class="library-preview">
         <strong>{{ libraryFilename }}</strong>
         <p>{{ libraryFile.factors.length }} 个因子 · {{ libraryFile.derived_fields.length }} 个衍生字段 · {{ libraryFile.operators.length }} 个算子</p>
@@ -1823,8 +1929,125 @@ svg {
 .library-dialog { width: min(700px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; box-sizing: border-box; padding: 24px; border: 1px solid #d8e3e4; border-radius: 16px; color: #203a40; }
 .library-dialog::backdrop { background: #15312c66; }
 .library-actions { flex-wrap: wrap; gap: 8px; }
-.library-upload { display: grid; gap: 10px; margin: 18px 0; }
-.library-upload input { width: 100%; box-sizing: border-box; }
+.library-upload { display: grid; gap: 8px; margin: 18px 0; }
+.library-upload-title { font-size: 13px; font-weight: 500; color: #47606b; }
+.library-dropzone {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border: 1.5px dashed #bfd5cd;
+  border-radius: 12px;
+  background: #f7fbf9;
+  transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+}
+.library-dropzone:hover:not(.disabled),
+.library-dropzone.dragging {
+  border-color: #08775f;
+  background: #edf7f3;
+  box-shadow: 0 0 0 3px #08775f14;
+}
+.library-dropzone.loaded {
+  border-style: solid;
+  border-color: #9bcbb9;
+  background: #f2faf6;
+}
+.library-dropzone.invalid {
+  border-style: solid;
+  border-color: #df9a95;
+  background: #fdf6f6;
+}
+.library-dropzone.disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.library-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
+.dropzone-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dropzone-trigger:disabled {
+  cursor: not-allowed;
+}
+.dropzone-icon {
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: #e3f3ec;
+  color: #08775f;
+}
+.library-dropzone.invalid .dropzone-icon {
+  background: #fae8e7;
+  color: #bd423b;
+}
+.dropzone-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.dropzone-copy strong {
+  font-size: 13px;
+  color: #183732;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dropzone-hint {
+  font-size: 12px;
+  color: #677d85;
+}
+.dropzone-cta {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #cfe0d9;
+  background: #fff;
+  color: #265949;
+  font-size: 12px;
+  font-weight: 500;
+}
+.library-dropzone:hover:not(.disabled) .dropzone-cta {
+  border-color: #8cc2ae;
+  color: #08775f;
+}
+.dropzone-clear {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  margin-right: 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #6b8088;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.dropzone-clear:hover:not(:disabled) {
+  background: #e5efec;
+  color: #183732;
+}
 .library-preview { padding: 16px; background: #f6faf9; border-radius: 10px; }
 .library-preview-list { display: grid; gap: 6px; max-height: 170px; overflow: auto; margin-bottom: 16px; overflow-wrap: anywhere; }
 .source-badge { margin: 6px 8px 6px 0; background: #edf3f8; color: #496782; }
