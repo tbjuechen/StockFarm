@@ -224,6 +224,110 @@ def test_initialize_replace_and_rollback(tmp_path, monkeypatch):
         ]
 
 
+def test_latest_metadata_uses_index_seeks(tmp_path):
+    from stockfarm.services.metadata.selection import ALL
+    from stockfarm.storage.writers.offline import latest_versions
+
+    seed(tmp_path)
+    with connection(tmp_path / "metadata.db") as db, db:
+        db.executemany(
+            """INSERT INTO metadata_versions
+                (dataset,source,version,record_count,effective_date,last_sync_at)
+                VALUES(?,'baostock',?,1,20261214,1000)""",
+            ((dataset, version) for dataset in ALL for version in range(2, 102)),
+        )
+        statements = []
+        db.set_trace_callback(statements.append)
+        versions = latest_versions(db, "main")
+        db.set_trace_callback(None)
+        assert len(versions) == len(statements) == 4
+        for statement in statements:
+            plan = db.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
+            assert all("SCAN" not in row[-1] for row in plan)
+            assert any("USING PRIMARY KEY" in row[-1] for row in plan)
+
+
+@pytest.mark.parametrize(
+    "preserved",
+    [
+        (),
+        ("trading_calendar",),
+        ("instruments",),
+        ("industries",),
+        ("instrument_status",),
+        ("trading_calendar", "instruments", "industries", "instrument_status"),
+    ],
+)
+def test_import_compares_each_metadata_dataset(tmp_path, preserved):
+    from stockfarm.offline import import_market
+    from stockfarm.storage.repositories.instruments.metadata import current
+
+    src, dst, package = tmp_path / "src", tmp_path / "dst", tmp_path / "test.sfk"
+    seed(src)
+    seed(dst)
+    with connection(src / "metadata.db") as db, db:
+        db.execute("UPDATE metadata_versions SET last_sync_at=2000")
+    with connection(dst / "metadata.db") as db, db:
+        db.execute(
+            "UPDATE metadata_versions SET effective_date=20261210,last_sync_at=1000"
+        )
+        for dataset in preserved:
+            db.execute(
+                """INSERT INTO metadata_versions
+                    (dataset,source,version,record_count,effective_date,last_sync_at)
+                    SELECT dataset,source,2,record_count,20261214,3000
+                    FROM metadata_versions WHERE dataset=?""",
+                (dataset,),
+            )
+        db.execute(
+            "UPDATE instruments SET name='local',industry='local' WHERE symbol='600000.SH'"
+        )
+        db.execute("UPDATE trading_calendar SET is_open=1 WHERE trade_date=20261212")
+        db.execute(
+            "INSERT INTO trading_calendar(exchange,trade_date,is_open) VALUES('SH',20261214,1)"
+        )
+        db.execute("UPDATE instrument_status SET is_trading=0")
+        db.execute(
+            """INSERT INTO instrument_status(instrument_id,trade_date,is_trading)
+                SELECT id,20261214,0 FROM instruments WHERE symbol='600000.SH'"""
+        )
+    export(src, package)
+    count = None
+    for _ in range(2):
+        import_market(package, dst)
+        with connection(dst / "metadata.db") as db:
+            assert db.execute(
+                "SELECT name,industry FROM instruments WHERE symbol='600000.SH'"
+            ).fetchone() == (
+                "local" if "instruments" in preserved else "甲",
+                "local" if "industries" in preserved else "银行",
+            )
+            assert db.execute(
+                "SELECT is_open FROM trading_calendar WHERE exchange='SH' AND trade_date=20261212"
+            ).fetchone() == (int("trading_calendar" in preserved),)
+            assert db.execute(
+                "SELECT count(*) FROM trading_calendar WHERE trade_date=20261214"
+            ).fetchone() == (int("trading_calendar" in preserved),)
+            assert db.execute(
+                """SELECT is_trading FROM instrument_status JOIN instruments ON id=instrument_id
+                    WHERE symbol='600000.SH' AND trade_date=20261211"""
+            ).fetchone() == (1,)
+            assert db.execute(
+                "SELECT count(*) FROM instrument_status WHERE trade_date=20261214"
+            ).fetchone() == (int("instrument_status" in preserved),)
+            versions = db.execute("SELECT count(*) FROM metadata_versions").fetchone()
+            if count is not None:
+                assert versions == count
+            count = versions
+        summary = current(dst / "metadata.db")
+        assert summary["trade_date"] == (
+            20261214 if "instrument_status" in preserved else 20261211
+        )
+        assert summary["full_sync_at"] == (
+            3000 if len(preserved) == 4 else 1000 if preserved else 2000
+        )
+
+
 @pytest.mark.parametrize("collecting", [False, True])
 def test_import_api(tmp_path, monkeypatch, collecting):
     import asyncio
