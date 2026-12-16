@@ -34,6 +34,7 @@ import {
   type LibraryDocument,
   type LibraryImportResult,
   type LibraryEntry,
+  type OperatorDebugResult,
 } from "../api/factors";
 
 const examples = ref<string[][]>([]);
@@ -381,6 +382,109 @@ function selectOp(id: string) {
     selectedSystem.value?.source ??
     "def bias(x, n):\n    average = MA(x, n)\n    return x / average - 1";
   message.value = "";
+  debugResult.value = undefined;
+  debugError.value = "";
+}
+const debugSymbol = ref("600000.SH");
+const debugField1 = ref("adj_close");
+const debugField2 = ref("volume");
+const debugWindow = ref(20);
+const debugLimit = ref<0 | 250 | 750>(0);
+const debuggingOp = ref(false);
+const debugResult = ref<OperatorDebugResult>();
+const debugError = ref("");
+const debugLimitOptions: PickerOption[] = [
+  { value: 0, label: "全部历史", tag: "全量" },
+  { value: 250, label: "最近 1 年（250 日）" },
+  { value: 750, label: "最近 3 年（750 日）" },
+];
+const debugFieldOptions = computed<PickerOption[]>(() =>
+  [
+    "adj_close",
+    "adj_open",
+    "adj_high",
+    "adj_low",
+    "close",
+    "volume",
+    "amount",
+    "turnover_rate",
+    "pct_chg",
+    "pe_ttm",
+    "pb",
+  ].map((f) => ({
+    value: f,
+    label: editorFields.value[f] ?? f,
+    hint: f,
+  })),
+);
+const debugParams = computed<string[]>(() => {
+  if (readonlyOp.value && selectedSystem.value) {
+    return selectedSystem.value.params;
+  }
+  const matched = code.value.match(/^\s*def\s+[A-Za-z_]\w*\s*\(([^)]*)\)/m);
+  if (matched) {
+    const list = matched[1]
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (list.length) return list;
+  }
+  return ["x", "n"];
+});
+const debugSeriesParams = computed(() =>
+  debugParams.value.filter((p) => p !== "n").slice(0, 2),
+);
+const debugHasWindow = computed(() => debugParams.value.includes("n"));
+function fmtMs(ms: number) {
+  if (ms >= 1000) return (ms / 1000).toFixed(2) + " s";
+  if (ms >= 10) return ms.toFixed(1) + " ms";
+  return ms.toFixed(2) + " ms";
+}
+function fmtRate(v: number) {
+  if (v >= 1_000_000) return (v / 1_000_000).toFixed(2) + "M";
+  if (v >= 1_000) return (v / 1_000).toFixed(1) + "k";
+  return v.toFixed(0);
+}
+function fmtVal(v: number | null) {
+  if (v == null || !Number.isFinite(v)) return "—";
+  const abs = Math.abs(v);
+  if (abs >= 1e6 || (abs > 0 && abs < 1e-4)) return v.toExponential(3);
+  return v.toFixed(4);
+}
+async function runOpDebug() {
+  if (debuggingOp.value) return;
+  const symbol = debugSymbol.value.trim().toUpperCase();
+  if (!symbol) {
+    debugError.value = "请输入股票代码，例如 600000.SH";
+    return;
+  }
+  debugSymbol.value = symbol;
+  const win = Math.max(1, Math.min(1250, Math.round(debugWindow.value || 20)));
+  debugWindow.value = win;
+  const fields = debugSeriesParams.value.map((_, i) =>
+    i === 0 ? debugField1.value : debugField2.value,
+  );
+  debuggingOp.value = true;
+  debugError.value = "";
+  try {
+    debugResult.value = await factors<OperatorDebugResult>(
+      "/catalog/operators/debug",
+      "POST",
+      {
+        symbol,
+        operator: readonlyOp.value ? selectedOp.value : undefined,
+        source: readonlyOp.value ? undefined : code.value,
+        fields,
+        window: win,
+        limit_days: debugLimit.value,
+      },
+    );
+  } catch (e) {
+    debugResult.value = undefined;
+    debugError.value = (e as Error).message;
+  } finally {
+    debuggingOp.value = false;
+  }
 }
 function copyOp() {
   const id = selectedOp.value;
@@ -993,10 +1097,176 @@ onUnmounted(() => {
         @select="openReference"
       />
       <p class="muted">来源 · {{ readonlyOp ? operatorSources.system : operatorSources.custom }}</p>
-      <p role="status">{{ message }}</p>
-      <button v-if="!readonlyOp" class="primary" @click="saveOp">
-        保存算子
-      </button>
+      <div class="op-actions">
+        <button v-if="!readonlyOp" class="primary" @click="saveOp">
+          保存算子
+        </button>
+        <span v-if="message" class="op-status" role="status">{{ message }}</span>
+      </div>
+      <section class="op-debug" aria-label="算子单股调试与吞吐测算">
+        <div class="op-debug-head">
+          <div>
+            <h3>单股历史调试 &amp; 吞吐测算</h3>
+            <span class="muted">直接编译当前源码并在单股历史行情上试算（不保存修改）</span>
+          </div>
+        </div>
+        <div class="op-debug-controls">
+          <div class="op-debug-field">
+            <span>股票</span>
+            <input
+              v-model.trim="debugSymbol"
+              class="op-debug-symbol"
+              placeholder="600000.SH"
+              aria-label="调试股票代码"
+              @keyup.enter="runOpDebug"
+            />
+          </div>
+          <OptionPicker
+            v-if="debugSeriesParams.length >= 1"
+            :model-value="debugField1"
+            :options="debugFieldOptions"
+            :prefix="debugSeriesParams[0]"
+            caption="选择第一个输入字段"
+            @update:model-value="debugField1 = String($event)"
+          />
+          <OptionPicker
+            v-if="debugSeriesParams.length >= 2"
+            :model-value="debugField2"
+            :options="debugFieldOptions"
+            :prefix="debugSeriesParams[1]"
+            caption="选择第二个输入字段"
+            @update:model-value="debugField2 = String($event)"
+          />
+          <div v-if="debugHasWindow" class="op-debug-field">
+            <span>n</span>
+            <input
+              v-model.number="debugWindow"
+              type="number"
+              min="1"
+              max="1250"
+              class="op-debug-window"
+              aria-label="调试窗口长度"
+            />
+          </div>
+          <OptionPicker
+            :model-value="debugLimit"
+            :options="debugLimitOptions"
+            prefix="范围"
+            caption="选择调试历史范围"
+            @update:model-value="debugLimit = Number($event) as 0 | 250 | 750"
+          />
+          <button
+            type="button"
+            class="primary op-debug-run"
+            :disabled="debuggingOp || status?.ready === false"
+            @click="runOpDebug"
+          >
+            {{ debuggingOp ? "测算中…" : "运行调试" }}
+          </button>
+        </div>
+
+        <p v-if="debugError" class="op-debug-error" role="alert">
+          {{ debugError }}
+        </p>
+
+        <div v-if="debugResult" class="op-debug-out">
+          <div class="op-debug-formula">
+            <code>{{ debugResult.call }}</code>
+            <template v-if="debugResult.expanded !== debugResult.call">
+              <span class="muted">→</span>
+              <code>{{ debugResult.expanded }}</code>
+            </template>
+            <span class="op-pill" :class="debugResult.cross ? 'warn' : 'ok'">
+              {{
+                debugResult.cross
+                  ? `全市场截面 · ${debugResult.cache_hit ? "缓存命中" : "直读"}${debugResult.capped ? "（限近 250 日）" : ""}`
+                  : "单股时序"
+              }}
+            </span>
+          </div>
+
+          <div class="op-debug-grid">
+            <article class="op-stat">
+              <div class="op-stat-label">求值耗时</div>
+              <div class="op-stat-val">{{ fmtMs(debugResult.eval_ms) }}</div>
+              <div class="op-stat-sub">
+                读 {{ fmtMs(debugResult.read_ms) }} ·
+                {{ debugResult.iterations }} 次均值
+              </div>
+            </article>
+            <article class="op-stat">
+              <div class="op-stat-label">计算吞吐</div>
+              <div class="op-stat-val">
+                {{ fmtRate(debugResult.days_per_sec) }} 日/s
+              </div>
+              <div class="op-stat-sub">
+                {{ debugResult.kcells_per_sec }} k 单元/s ·
+                {{ debugResult.eval_stocks }} 股
+              </div>
+            </article>
+            <article class="op-stat">
+              <div class="op-stat-label">历史覆盖</div>
+              <div class="op-stat-val">
+                {{ debugResult.valid_days }} / {{ debugResult.total_days }} 日
+              </div>
+              <div class="op-stat-sub">
+                {{ formatDate(debugResult.first_date) }} ~
+                {{ formatDate(debugResult.last_date) }} · 回看
+                {{ debugResult.history }} 日
+              </div>
+            </article>
+            <article class="op-stat">
+              <div class="op-stat-label">数值分布</div>
+              <div class="op-stat-val">
+                {{
+                  debugResult.stats
+                    ? `均值 ${fmtVal(debugResult.stats.mean)}`
+                    : "无有效值"
+                }}
+              </div>
+              <div class="op-stat-sub">
+                <template v-if="debugResult.stats">
+                  [{{ fmtVal(debugResult.stats.min) }},
+                  {{ fmtVal(debugResult.stats.max) }}] · σ
+                  {{ fmtVal(debugResult.stats.std) }}
+                </template>
+                <template v-else>
+                  {{
+                    Object.entries(debugResult.reasons)
+                      .map(([k, v]) => `${k} ${v}`)
+                      .join(" · ") || "—"
+                  }}
+                </template>
+              </div>
+            </article>
+          </div>
+
+          <div v-if="debugResult.items.length" class="op-debug-table-wrap">
+            <table class="op-debug-table">
+              <thead>
+                <tr>
+                  <th>交易日</th>
+                  <th class="num">输出值（{{ debugResult.symbol }}）</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in debugResult.items" :key="row.day">
+                  <td>{{ formatDate(row.day) }}</td>
+                  <td class="num">{{ fmtVal(row.value) }}</td>
+                  <td>
+                    <span
+                      class="op-pill"
+                      :class="row.reason ? 'warn' : 'ok'"
+                      >{{ row.reason ?? "有效" }}</span
+                    >
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </dialog>
     <FactorBenchmark
       :open="benchmarkOpen"
@@ -1854,7 +2124,9 @@ pre {
   background: #f0f7f3;
 }
 .op-manager {
-  width: min(720px, 94vw);
+  width: min(860px, 94vw);
+  max-height: 90dvh;
+  overflow: auto;
   box-sizing: border-box;
   border: none;
   border-radius: 14px;
@@ -2112,5 +2384,144 @@ svg {
 .library-preview { padding: 16px; background: #f6faf9; border-radius: 10px; }
 .library-preview-list { display: grid; gap: 6px; max-height: 170px; overflow: auto; margin-bottom: 16px; overflow-wrap: anywhere; }
 .source-badge { margin: 6px 8px 6px 0; background: #edf3f8; color: #496782; }
+.op-actions { display: flex; align-items: center; gap: 12px; margin: 12px 0 4px; }
+.op-status { font-size: 13px; color: #08775f; }
+.op-debug {
+  margin-top: 18px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid #dce8e4;
+  background: #f8fbfa;
+  overflow: visible;
+}
+.op-debug-head h3 { margin: 0 0 2px; font-size: 14px; color: #193a35; }
+.op-debug-head .muted { font-size: 12px; }
+.op-debug-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 12px;
+}
+.op-debug-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #4f6760;
+}
+.op-debug-controls .op-debug-symbol {
+  width: 108px;
+  height: 34px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-family: ui-monospace, monospace;
+}
+.op-debug-controls .op-debug-window {
+  width: 64px;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 12px;
+  text-align: center;
+}
+.op-debug-run {
+  margin-left: auto;
+  height: 34px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+.op-debug-error {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fdecec;
+  color: #b13138;
+  font-size: 12px;
+}
+.op-debug-out {
+  margin-top: 12px;
+  display: grid;
+  gap: 10px;
+}
+.op-debug-formula {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid #e2ece8;
+  font-size: 12px;
+}
+.op-debug-formula code {
+  font-family: ui-monospace, monospace;
+  color: #193b44;
+  overflow-wrap: anywhere;
+}
+.op-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.op-pill.ok { background: #def6ea; color: #08775f; }
+.op-pill.warn { background: #fff4df; color: #9a5b08; }
+.op-debug-formula .op-pill { margin-left: auto; }
+.op-debug-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.op-stat {
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid #e1ece8;
+  background: #fff;
+}
+.op-stat-label { font-size: 11px; color: #6c8289; }
+.op-stat-val {
+  margin-top: 3px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #163638;
+  font-variant-numeric: tabular-nums;
+}
+.op-stat-sub {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #6b8087;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.op-debug-table-wrap {
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid #e1ece8;
+  border-radius: 9px;
+  background: #fff;
+}
+.op-debug-table {
+  width: 100%;
+  min-width: 0;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.op-debug-table th,
+.op-debug-table td {
+  padding: 7px 12px;
+  border-bottom: 1px solid #eef4f2;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.op-debug-table th.num,
+.op-debug-table td.num {
+  text-align: right;
+  font-family: ui-monospace, monospace;
+}
+@media (max-width: 720px) {
+  .op-debug-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 600px) { .library-dialog { padding: 16px; } .library-actions button { flex: 1 1 140px; } }
 </style>

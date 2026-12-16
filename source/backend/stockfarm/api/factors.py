@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, ValidationError
 from stockfarm.services.factors import builtin, library, operators, panel_cache, presets
 from stockfarm.services.factors.backtest import HORIZONS
 from stockfarm.services.factors.diagnosis import diagnosis
+from stockfarm.services.factors.engine import debug_operator
 from stockfarm.services.factors.formula import (
     CROSS,
     FIELDS,
@@ -111,9 +112,33 @@ class Operator(BaseModel):
     base: str | None = None
 
 
+class OperatorDebug(BaseModel):
+    symbol: str = Field(default="600000.SH", min_length=1, max_length=32)
+    operator: str | None = Field(default=None, min_length=1, max_length=64)
+    source: str | None = Field(default=None, min_length=1, max_length=2048)
+    fields: list[str] = Field(default_factory=list, max_length=2)
+    window: int = Field(default=20, ge=1, le=1250)
+    limit_days: Literal[0, 250, 750] = 0
+
+
 @router.post("/catalog/operators")
 def save_operator(request: Request, body: Operator):
     return operators.save(request.app.state.factors.root, **body.model_dump())
+
+
+@router.post("/catalog/operators/debug")
+async def debug_operator_endpoint(request: Request, body: OperatorDebug):
+    worker = request.app.state.factors
+    return await worker.readers.run_read(
+        debug_operator,
+        worker.root,
+        body.symbol,
+        operator=body.operator,
+        source=body.source,
+        fields=body.fields,
+        window=body.window,
+        limit_days=body.limit_days,
+    )
 
 
 @router.delete("/catalog/operators/{key}")

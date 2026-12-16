@@ -250,3 +250,41 @@ export interface LibraryImportResult {
   operators: number;
   skipped: string[];
 }
+
+export interface OperatorDebugResult {
+  operator: string;
+  params: string[];
+  call: string;
+  expanded: string;
+  symbol: string;
+  security_id: string;
+  cross: boolean;
+  capped: boolean;
+  cache_hit: boolean;
+  history: number;
+  first_date: number | null;
+  last_date: number | null;
+  total_days: number;
+  valid_days: number;
+  eval_stocks: number;
+  eval_cells: number;
+  compile_ms: number;
+  read_ms: number;
+  eval_ms: number;
+  iterations: number;
+  days_per_sec: number;
+  kcells_per_sec: number;
+  stats: {
+    min: number;
+    median: number;
+    mean: number;
+    std: number;
+    max: number;
+  } | null;
+  reasons: Record<string, number>;
+  items: Array<{
+    day: number;
+    value: number | null;
+    reason: string | null;
+  }>;
+}

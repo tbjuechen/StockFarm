@@ -5,6 +5,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from contextlib import ExitStack
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import zstandard as zstd
@@ -142,6 +143,212 @@ def point(security, day, value, why):
         "value": None if why else float(value),
         "reason": REASONS[why] if why else None,
     }
+
+
+def debug_operator(
+    root: Path,
+    symbol: str,
+    *,
+    operator: str | None = None,
+    source: str | None = None,
+    fields: list[str] | None = None,
+    window: int = 20,
+    limit_days: int = 0,
+) -> dict[str, object]:
+    """Compile and benchmark a system or unsaved custom operator on one stock's history."""
+    from . import operators
+    from .formula import FormulaError
+
+    if not 1 <= window <= 1250:
+        raise FormulaError("窗口必须为 1 到 1250 的整数")
+    t_compile = perf_counter()
+    if operator:
+        op_key = operator.strip().lower()
+        if op_key not in operators.SYSTEM:
+            raise FormulaError("未知系统算子")
+        params = operators.signature(op_key)
+        series_params = [p for p in params if p != "n"]
+        chosen = _resolve_debug_fields(fields, len(series_params))
+        args = [*chosen, *([str(window)] if "n" in params else [])]
+        call_expr = f"{op_key.upper()}({', '.join(args)})"
+        expanded = call_expr
+        name = op_key.upper()
+    elif source:
+        op_key, rule = operators.define(source)
+        params = rule["params"]
+        series_params = [p for p in params if p != "n"]
+        chosen = _resolve_debug_fields(fields, len(series_params))
+        args = [*chosen, *([str(window)] if "n" in params else [])]
+        call_expr = f"{op_key}({', '.join(args)})"
+        expanded = operators.expand(call_expr, {op_key: rule})
+        name = op_key.upper()
+    else:
+        raise FormulaError("请提供系统算子名称或自定义算子源码")
+
+    tree = parse(expanded)
+    compile_ms = round((perf_counter() - t_compile) * 1000.0, 2)
+    needed_fields = tree.names.intersection(FIELDS)
+    sec_id = identity(symbol)
+
+    t_read = perf_counter()
+    cache_hit = False
+    capped = False
+    with store(root) as market, registry.catalog(root) as db:
+        market.execute("PRAGMA cache_size=-131072")
+        market.execute("BEGIN")
+        days = checked_days(market)
+        stock_items = listings(market, symbol)
+        if not stock_items:
+            raise ValueError("证券不存在")
+        first_listed = min(item.first for item in stock_items)
+        stop_listed = max(item.stop for item in stock_items)
+        stock_days = [d for d in days if first_listed <= d < stop_listed]
+        if not stock_days:
+            raise ValueError("该证券在已就绪交易日内无上市记录")
+
+        if tree.cross:
+            eff_limit = min(limit_days, 250) if limit_days > 0 else 250
+            if len(stock_days) > eff_limit:
+                target_days = stock_days[-eff_limit:]
+                capped = limit_days == 0 or limit_days > 250
+            else:
+                target_days = stock_days
+        elif limit_days > 0 and len(stock_days) > limit_days:
+            target_days = stock_days[-limit_days:]
+        else:
+            target_days = stock_days
+
+        start_pos = bisect_left(days, target_days[0])
+        end_pos = bisect_right(days, target_days[-1])
+        prefix_start = max(0, start_pos - tree.history)
+        sample = days[prefix_start:end_pos]
+        keep_start = start_pos - prefix_start
+        output_days = sample[keep_start:]
+
+        state = cursor(market)
+        if tree.cross:
+            slots_map = dict(
+                db.execute("SELECT security_id,slot_id FROM security_slots")
+            )
+            active_sec = {s.security for s in listings(market)}
+            if slots_map and active_sec.issubset(slots_map):
+                with panel_cache.preview_reader(
+                    root, state, days, max(slots_map.values()) + 1, needed_fields
+                ) as cached:
+                    if cached is not None:
+                        inputs, mask = cached.read(sample)
+                        selected = slots_map
+                        cache_hit = True
+            if not cache_hit:
+                reader = Market(market, days, needed_fields, None)
+                inputs, mask = reader.read(sample)
+                selected = reader.slots
+        else:
+            reader = Market(market, days, needed_fields, symbol)
+            inputs, mask = reader.read(sample)
+            selected = reader.slots
+    read_ms = round((perf_counter() - t_read) * 1000.0, 2)
+
+    if sec_id not in selected:
+        raise ValueError("证券不存在")
+    col_idx = selected[sec_id]
+
+    t_eval0 = perf_counter()
+    values, why = evaluate(tree, inputs, mask, start=keep_start, trim=True)
+    first_eval_s = perf_counter() - t_eval0
+    total_eval_s = first_eval_s
+    iterations = 1
+    if first_eval_s < 0.08:
+        deadline = perf_counter() + 0.16
+        while iterations < 40 and perf_counter() < deadline:
+            t_loop = perf_counter()
+            evaluate(tree, inputs, mask, start=keep_start, trim=True)
+            total_eval_s += perf_counter() - t_loop
+            iterations += 1
+    avg_eval_s = total_eval_s / iterations
+    safe_eval_s = max(avg_eval_s, 1e-6)
+    eval_rows = len(output_days)
+    eval_cols = int(mask.shape[1])
+    eval_cells = eval_rows * eval_cols
+
+    stock_val = values[:, col_idx]
+    stock_why = why[:, col_idx]
+    stock_mask = mask[keep_start:, col_idx]
+    listed_idx = np.flatnonzero(stock_mask != OUTSIDE)
+    listed_count = len(listed_idx)
+    valid_mask = (stock_mask != OUTSIDE) & (stock_why == 0)
+    valid_vals = stock_val[valid_mask]
+    valid_count = len(valid_vals)
+    reason_counts: dict[str, int] = {}
+    if listed_count:
+        counts = np.bincount(stock_why[listed_idx], minlength=len(REASONS))
+        for code in range(1, len(REASONS)):
+            if counts[code]:
+                reason_counts[REASONS[code]] = int(counts[code])
+
+    summary_stats = (
+        {
+            "min": float(np.min(valid_vals)),
+            "median": float(np.median(valid_vals)),
+            "mean": float(np.mean(valid_vals)),
+            "std": float(np.std(valid_vals)),
+            "max": float(np.max(valid_vals)),
+        }
+        if valid_count
+        else None
+    )
+
+    recent_items = []
+    for i in reversed(listed_idx[-20:]):
+        w = int(stock_why[i])
+        recent_items.append(
+            {
+                "day": output_days[int(i)],
+                "value": None if w else float(stock_val[i]),
+                "reason": REASONS[w] if w else None,
+            }
+        )
+
+    return {
+        "operator": name,
+        "params": params,
+        "call": call_expr,
+        "expanded": expanded,
+        "symbol": code_at(sec_id, output_days[-1]),
+        "security_id": sec_id,
+        "cross": tree.cross,
+        "capped": capped,
+        "cache_hit": cache_hit,
+        "history": tree.history,
+        "first_date": output_days[int(listed_idx[0])] if listed_count else None,
+        "last_date": output_days[int(listed_idx[-1])] if listed_count else None,
+        "total_days": listed_count,
+        "valid_days": valid_count,
+        "eval_stocks": eval_cols,
+        "eval_cells": eval_cells,
+        "compile_ms": compile_ms,
+        "read_ms": read_ms,
+        "eval_ms": round(avg_eval_s * 1000.0, 3),
+        "iterations": iterations,
+        "days_per_sec": round(eval_rows / safe_eval_s, 1),
+        "kcells_per_sec": round(eval_cells / safe_eval_s / 1000.0, 2),
+        "stats": summary_stats,
+        "reasons": reason_counts,
+        "items": recent_items,
+    }
+
+
+def _resolve_debug_fields(fields: list[str] | None, count: int) -> list[str]:
+    from .formula import FormulaError
+
+    defaults = ["adj_close", "volume"]
+    chosen = list(fields[:count]) if fields else []
+    while len(chosen) < count:
+        chosen.append(defaults[len(chosen)])
+    for field in chosen:
+        if field not in FIELDS:
+            raise FormulaError(f"未知行情字段 {field}")
+    return chosen
 
 
 def months(days):

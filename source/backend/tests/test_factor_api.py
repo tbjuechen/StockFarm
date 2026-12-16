@@ -478,3 +478,81 @@ def test_factor_worker_auto_warms_common_8_fields(tmp_path, monkeypatch):
         assert snap["cache"]["missing_common_fields"] == []
         assert snap["cache"]["mult_ready_months"] == snap["cache"]["months"]
         assert snap["cache"]["months"] >= 3
+
+
+def test_operator_debug_endpoint_runs_system_and_unsaved_custom_draft(
+    tmp_path, monkeypatch
+):
+    from benchmarks.pipeline import sample
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_FACTOR_CACHE_AUTO", "0")
+    sample(tmp_path, 4, 80)
+
+    with TestClient(app) as client:
+        # 1. Debug a system rolling operator on one stock's full history.
+        res = client.post(
+            URL + "/catalog/operators/debug",
+            json={
+                "symbol": "600000.SH",
+                "operator": "MA",
+                "fields": ["adj_close"],
+                "window": 10,
+                "limit_days": 0,
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["operator"] == "MA"
+        assert body["expanded"] == "MA(adj_close, 10)"
+        assert body["total_days"] == 80
+        assert body["valid_days"] == 71
+        assert body["eval_stocks"] == 1
+        assert body["iterations"] >= 1
+        assert body["days_per_sec"] > 0
+        assert body["kcells_per_sec"] > 0
+        assert body["stats"] is not None
+        assert len(body["items"]) == 20
+
+        # 2. Debug an unsaved custom Python operator draft (must not persist it).
+        draft = "def my_bias(x, n):\n    avg = MA(x, n)\n    return x / avg - 1\n"
+        res2 = client.post(
+            URL + "/catalog/operators/debug",
+            json={
+                "symbol": "600000.SH",
+                "source": draft,
+                "fields": ["adj_close"],
+                "window": 5,
+                "limit_days": 0,
+            },
+        )
+        assert res2.status_code == 200
+        body2 = res2.json()
+        assert body2["operator"] == "MY_BIAS"
+        assert "MA(adj_close, 5)" in body2["expanded"]
+        assert body2["valid_days"] == 76
+        catalog = client.get(URL + "/catalog").json()
+        assert "my_bias" not in catalog["custom"]
+
+        # 3. Debug a cross-sectional system operator (computes across all stocks).
+        res3 = client.post(
+            URL + "/catalog/operators/debug",
+            json={
+                "symbol": "600000.SH",
+                "operator": "RANK",
+                "fields": ["adj_close"],
+                "limit_days": 250,
+            },
+        )
+        assert res3.status_code == 200
+        body3 = res3.json()
+        assert body3["cross"] is True
+        assert body3["eval_stocks"] == 4
+        assert body3["valid_days"] == 80
+
+        # 4. Syntax error in draft returns 422.
+        bad = client.post(
+            URL + "/catalog/operators/debug",
+            json={"symbol": "600000.SH", "source": "def bad(x): pass"},
+        )
+        assert bad.status_code == 422
