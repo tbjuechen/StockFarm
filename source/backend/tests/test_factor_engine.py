@@ -376,3 +376,56 @@ def test_compute_emits_structured_phase_events_and_evaluate_progress(
     )
     assert any(label.startswith("MA(2)") for label, _, _ in eval_calls)
     assert any(label == "RANK" for label, _, _ in eval_calls)
+
+
+def test_evaluate_start_pruning_matches_full_and_skips_history_rows(monkeypatch):
+    import numpy as np
+
+    from stockfarm.services.factors import builtin, calculate
+    from stockfarm.services.factors.formula import parse
+
+    rng = np.random.default_rng(7)
+    rows, cols = 60, 8
+    close = rng.uniform(5.0, 50.0, size=(rows, cols))
+    volume = rng.uniform(100.0, 10000.0, size=(rows, cols))
+    mask = np.zeros((rows, cols), dtype=np.uint8)
+    mask[:8, 0] = calculate.OUTSIDE
+    mask[15:18, 1] = calculate.SUSPENDED
+    mask[35, 2] = calculate.MISSING
+    close[mask != 0] = np.nan
+    volume[mask != 0] = np.nan
+    inputs = {"close": (close, mask.copy()), "volume": (volume, mask.copy())}
+
+    formulas = [
+        "RANK(MA(close, 20))",
+        "RANK(MA(close, 5)) + ZSCORE(MA(volume, 20))",
+        "MA(RANK(close), 10)",
+        "CORR(RET(close, 3), DELTA(volume, 2), 12)",
+        "np.clip(LOG(REF(close, 5)) - 1.5, -2, 2)",
+        "TS_RANK(STD(close, 10), 15)",
+    ]
+    start_row = 40
+    for expr in formulas:
+        tree = parse(expr)
+        full_val, full_why = calculate.evaluate(tree, inputs, mask)
+        pruned_val, pruned_why = calculate.evaluate(tree, inputs, mask, start=start_row)
+        np.testing.assert_array_equal(pruned_why[start_row:], full_why[start_row:])
+        np.testing.assert_allclose(
+            pruned_val[start_row:], full_val[start_row:], equal_nan=True
+        )
+
+    rank_calls = 0
+    orig_rank = builtin.REGISTRY["rank"]
+
+    def counted_rank(values):
+        nonlocal rank_calls
+        rank_calls += 1
+        return orig_rank.fn(values)
+
+    monkeypatch.setitem(
+        builtin.REGISTRY,
+        "rank",
+        builtin.Operator(orig_rank.label, orig_rank.kind, counted_rank),
+    )
+    calculate.evaluate(parse("RANK(MA(close, 20))"), inputs, mask, start=start_row)
+    assert rank_calls == rows - start_row

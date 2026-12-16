@@ -80,9 +80,13 @@ def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None
             inputs, mask = source.read(sample)
             selected = source.slots
         results = {}
+        keep_start = len(sample) - (hi - lo)
         for v, (tree, bindings) in plans.items():
             results[v] = evaluate(
-                tree, inputs | {k: results[d] for k, d in bindings.items()}, mask
+                tree,
+                inputs | {k: results[d] for k, d in bindings.items()},
+                mask,
+                start=keep_start if v is None else 0,
             )
         values, why = results[None]
         if symbol:
@@ -91,8 +95,13 @@ def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None
             selected = {identity(symbol): selected[identity(symbol)]}
         items = []
         stats = []
-        all_stats = tiles.summary(sample, values, why, mask)["coverage"]
-        for i in range(len(sample) - (hi - lo), len(sample)):
+        all_stats = tiles.summary(
+            sample[keep_start:],
+            values[keep_start:],
+            why[keep_start:],
+            mask[keep_start:],
+        )["coverage"]
+        for offset, i in enumerate(range(keep_start, len(sample))):
             matched = False
             for security, j in selected.items():
                 if why[i, j] == OUTSIDE:
@@ -100,7 +109,7 @@ def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None
                 items.append(point(security, sample[i], values[i, j], why[i, j]))
                 matched = True
             if not symbol or matched:
-                stats.append(all_stats[i])
+                stats.append(all_stats[offset])
         return dict(
             items=items,
             coverage=stats,
@@ -445,7 +454,10 @@ def compute(root, job_id, progress=lambda *_: None, batch=None, *, on_event=None
                             },
                         )
 
-                values, why = evaluate(tree, *tail, memo=memo, progress=eval_cb)
+                eval_start = len(tail[1]) - len(dates)
+                values, why = evaluate(
+                    tree, *tail, memo=memo, progress=eval_cb, start=eval_start
+                )
                 values, why = values[-len(dates) :], why[-len(dates) :]
                 emit(
                     1,
