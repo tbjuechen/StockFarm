@@ -416,10 +416,16 @@ async def stock_diagnosis(
         raise ValueError("持有期无效")
     worker = request.app.state.factors
     if request.method == "POST":
-        async with worker.diagnosis_lock:
-            return await worker.readers.run_read(
-                diagnosis, worker.root, symbol, pool, horizon, page, fill=True
-            )
+        return await worker.readers.run_read(
+            diagnosis,
+            worker.root,
+            symbol,
+            pool,
+            horizon,
+            page,
+            fill=True,
+            serial_lock=worker.diagnosis_lock,
+        )
     return await asyncio.to_thread(diagnosis, worker.root, symbol, pool, horizon, page)
 
 

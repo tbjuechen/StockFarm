@@ -415,3 +415,102 @@ def test_diagnosis_fill_does_not_block_values_query(tmp_path, monkeypatch):
             finish.set()
             thread.join(timeout=5)
         assert response_box["post"].status_code == 200
+
+
+def test_diagnosis_fill_remains_serial_after_request_cancellation(monkeypatch):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from stockfarm.api import factors as api
+    from stockfarm.workers.factors.scheduler import ReaderGate
+
+    async def scenario():
+        entered = asyncio.Event()
+        finish = threading.Event()
+        loop = asyncio.get_running_loop()
+        calls = []
+
+        def fill(*args, **kwargs):
+            calls.append(len(calls) + 1)
+            if len(calls) == 1:
+                loop.call_soon_threadsafe(entered.set)
+                assert finish.wait(timeout=5)
+            return {"filled": len(calls)}
+
+        monkeypatch.setattr(api, "diagnosis", fill)
+        worker = SimpleNamespace(
+            root=None, readers=ReaderGate(), diagnosis_lock=asyncio.Lock()
+        )
+        request = SimpleNamespace(
+            method="POST", app=SimpleNamespace(state=SimpleNamespace(factors=worker))
+        )
+
+        async def post():
+            return await api.stock_diagnosis(request, "600000.SH", page=0)
+
+        first = asyncio.create_task(post())
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        try:
+            first.cancel()
+            try:
+                await first
+            except asyncio.CancelledError:
+                pass
+            assert worker.diagnosis_lock.locked()
+            assert await worker.readers.run_read(lambda: "fast") == "fast"
+
+            waiting = asyncio.create_task(post())
+            await asyncio.sleep(0)
+            waiting.cancel()
+            try:
+                await waiting
+            except asyncio.CancelledError:
+                pass
+            assert worker.diagnosis_lock.locked() and calls == [1]
+
+            second = asyncio.create_task(post())
+            await asyncio.sleep(0)
+            assert not second.done() and calls == [1]
+        finally:
+            finish.set()
+        assert await asyncio.wait_for(second, timeout=2) == {"filled": 2}
+        assert not worker.diagnosis_lock.locked()
+
+    asyncio.run(scenario())
+
+
+def test_reader_gate_releases_serial_lock_before_thread_start():
+    import asyncio
+
+    import pytest
+
+    from stockfarm.workers.factors.scheduler import ReaderGate
+
+    async def scenario():
+        gate = ReaderGate()
+        serial_lock = asyncio.Lock()
+
+        def forbidden():
+            raise AssertionError("cancelled reader must not start")
+
+        async with gate.exclusive():
+            waiting = asyncio.create_task(
+                gate.run_read(forbidden, serial_lock=serial_lock)
+            )
+            await asyncio.sleep(0)
+            assert serial_lock.locked()
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            assert not serial_lock.locked()
+
+        def fail():
+            raise ValueError("failed read")
+
+        with pytest.raises(ValueError, match="failed read"):
+            await gate.run_read(fail, serial_lock=serial_lock)
+        assert not serial_lock.locked()
+        assert await gate.run_read(lambda: "retry", serial_lock=serial_lock) == "retry"
+
+    asyncio.run(scenario())

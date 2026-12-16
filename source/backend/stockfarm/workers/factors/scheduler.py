@@ -212,11 +212,24 @@ class ReaderGate:
         finally:
             self._release_read()
 
-    async def run_read(self, fn, /, *args, **kwargs):
-        await self._acquire_read()
+    async def run_read(self, fn, /, *args, serial_lock=None, **kwargs):
+        """Keep both permits until thread exit, including when the caller is cancelled."""
+        if serial_lock is not None:
+            await serial_lock.acquire()
+        try:
+            await self._acquire_read()
+        except BaseException:
+            if serial_lock is not None:
+                serial_lock.release()
+            raise
         loop = asyncio.get_running_loop()
         ctx = contextvars.copy_context()
         cancelled = False
+
+        def release():
+            self._release_read()
+            if serial_lock is not None:
+                serial_lock.release()
 
         def worker():
             try:
@@ -225,12 +238,12 @@ class ReaderGate:
                 return ctx.run(fn, *args, **kwargs)
             finally:
                 with suppress(RuntimeError):
-                    loop.call_soon_threadsafe(self._release_read)
+                    loop.call_soon_threadsafe(release)
 
         try:
             fut = loop.run_in_executor(None, worker)
         except BaseException:
-            self._release_read()
+            release()
             raise
         fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
         try:
