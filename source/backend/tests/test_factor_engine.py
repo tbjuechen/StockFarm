@@ -524,7 +524,7 @@ def test_sliding_rolling_fast_paths_match_reference_and_edge_cases(monkeypatch):
         fast_val, fast_why = calculate.evaluate(tree, inputs, mask, start=20, trim=True)
         # Force fallback to reference builtin loop via passthrough wrappers.
         with monkeypatch.context() as m:
-            for name in ("corr", "cov", "std", "ma", "sum"):
+            for name in ("corr", "cov", "std", "ma", "sum", "rank"):
                 orig = builtin.REGISTRY[name]
                 m.setitem(
                     builtin.REGISTRY,

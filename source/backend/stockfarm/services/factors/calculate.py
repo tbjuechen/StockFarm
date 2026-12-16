@@ -4,7 +4,7 @@ from time import monotonic
 
 import numpy as np
 
-from .builtin import CORR, COV, MA, NUMPY, REGISTRY, STD, SUM
+from .builtin import CORR, COV, MA, NUMPY, RANK, REGISTRY, STD, SUM
 from .formula import CROSS, LAG, PAIR, WINDOW
 
 VALID, OUTSIDE, SUSPENDED, MISSING, UNVERIFIED, SHORT, INVALID = range(7)
@@ -24,6 +24,7 @@ _BUILTIN_FAST = {
     "std": STD,
     "ma": MA,
     "sum": SUM,
+    "rank": RANK,
 }
 
 
@@ -344,24 +345,31 @@ def evaluate(
                         p_cb,
                         label,
                     )
-                elif (
-                    fast_ok
-                    and op in ("ma", "sum")
-                    and t >= 32
-                    and (total_rows - begin) >= 32
-                ):
-                    _sliding_sum(
-                        x,
-                        reason,
-                        c_begin,
-                        t,
-                        result[out_off:],
-                        why[out_off:],
-                        p_cb,
-                        label,
-                    )
-                    if op == "ma":
-                        result[out_off:] /= t
+                elif fast_ok and op in ("ma", "sum"):
+                    if t >= 32 and (total_rows - begin) >= 32:
+                        _sliding_sum(
+                            x,
+                            reason,
+                            c_begin,
+                            t,
+                            result[out_off:],
+                            why[out_off:],
+                            p_cb,
+                            label,
+                        )
+                        if op == "ma":
+                            result[out_off:] /= t
+                    else:
+                        is_ma = op == "ma"
+                        for g in range(begin, total_rows):
+                            out_i = g - req_start
+                            c_i = g - child_start
+                            window = slice(c_i - t + 1, c_i + 1)
+                            s_val = np.add.reduce(x[window], axis=0)
+                            result[out_i] = s_val / t if is_ma else s_val
+                            why[out_i] = np.maximum.reduce(reason[window], axis=0)
+                            if progress is not None:
+                                pulse(label, g - begin + 1, total_steps)
                 else:
                     for g in range(begin, total_rows):
                         out_i = g - req_start
@@ -372,7 +380,7 @@ def evaluate(
                             if op in PAIR
                             else kernel.fn(x[window])
                         )
-                        why[out_i] = reason[window].max(axis=0)
+                        why[out_i] = np.maximum.reduce(reason[window], axis=0)
                         if progress is not None:
                             pulse(label, g - begin + 1, total_steps)
         else:
@@ -402,14 +410,42 @@ def evaluate(
             elif op in CROSS:
                 result = np.full(out_shape, np.nan)
                 total_steps = max(1, out_rows)
-                for i in range(out_rows):
-                    row = x[i]
-                    keep = np.isfinite(row)
-                    values = row[keep]
-                    if len(values):
-                        result[i, keep] = REGISTRY[op].fn(values)
-                    if progress is not None:
-                        pulse(op.upper(), i + 1, total_steps)
+                if op == "rank" and REGISTRY["rank"].fn is RANK:
+                    for i in range(out_rows):
+                        row = x[i]
+                        idx = np.flatnonzero(np.isfinite(row))
+                        count = len(idx)
+                        if count == 1:
+                            result[i, idx[0]] = 0.5
+                        elif count > 1:
+                            vals = row[idx]
+                            order = np.argsort(vals)
+                            sv = vals[order]
+                            if np.all(sv[1:] != sv[:-1]):
+                                result[i, idx[order]] = np.arange(
+                                    count, dtype=np.float64
+                                ) / (count - 1)
+                            else:
+                                diff = np.empty(count + 1, dtype=bool)
+                                diff[0] = True
+                                diff[-1] = True
+                                np.not_equal(sv[1:], sv[:-1], out=diff[1:-1])
+                                groups = np.flatnonzero(diff)
+                                mids = (groups[:-1] + groups[1:] - 1) / (
+                                    2.0 * (count - 1)
+                                )
+                                result[i, idx[order]] = np.repeat(mids, np.diff(groups))
+                        if progress is not None:
+                            pulse("RANK", i + 1, total_steps)
+                else:
+                    for i in range(out_rows):
+                        row = x[i]
+                        keep = np.isfinite(row)
+                        values = row[keep]
+                        if len(values):
+                            result[i, keep] = REGISTRY[op].fn(values)
+                        if progress is not None:
+                            pulse(op.upper(), i + 1, total_steps)
             elif op in REGISTRY:
                 result = np.array(REGISTRY[op].fn(x), dtype=np.float64, copy=False)
             else:
@@ -428,10 +464,14 @@ def evaluate(
                     np.broadcast_to(result, out_shape), dtype=np.float64, copy=True
                 )
         # An active stock with pre-listing observations is still in the universe.
-        why[(mask_s == VALID) & (why == OUTSIDE)] = SHORT
-        why[mask_s != 0] = mask_s[mask_s != 0]
-        why[(why == 0) & ~np.isfinite(result)] = INVALID
-        result[why != 0] = np.nan
+        np.putmask(why, why == OUTSIDE, SHORT)
+        np.copyto(why, mask_s, where=mask_s != 0)
+        bad = why != 0
+        inv = (~bad) & ~np.isfinite(result)
+        if inv.any():
+            why[inv] = INVALID
+            bad |= inv
+        np.copyto(result, np.nan, where=bad)
         return result, why
 
     with np.errstate(all="ignore"):
