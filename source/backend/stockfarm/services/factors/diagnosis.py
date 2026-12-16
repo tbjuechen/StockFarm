@@ -3,6 +3,7 @@
 import json
 from hashlib import sha256
 
+from stockfarm.providers.csindex import SIZES
 from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories import factors as registry
 from stockfarm.storage.repositories import watchlists
@@ -12,6 +13,25 @@ from .backtest import for_bucket, supplement
 from .identity import identity
 from .market import calendar
 from .portfolio import composite, load_pairs, update_pairs
+
+
+def recommended_pool(root, market, day, mapping, symbol):
+    if symbol not in mapping:
+        return "all"
+    with connection(root / "user.db") as db:
+        indices = [
+            (SIZES[code], 0, str(gid))
+            for gid, code in db.execute(
+                "SELECT id,index_code FROM watchlist_groups WHERE index_code IS NOT NULL"
+            )
+            if code in SIZES
+        ]
+    candidates = indices + [(n, 1, f"top{n}") for n in (500, 1000, 2000)]
+    for size, _, pool in sorted(candidates):
+        _, _, members = universe(root, market, pool, day, mapping)
+        if len(members) == size and symbol in members:
+            return pool
+    return "all"
 
 
 def universe(root, market, pool, day, mapping):
@@ -85,11 +105,18 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
         price = next((v for v in published if formula(v) == "adj_open"), None)
         factors = [v for v in published if formula(v) != "adj_open"]
         mapping = dict(db.execute("SELECT security_id,slot_id FROM security_slots"))
+        if pool == "auto":
+            pool = (
+                recommended_pool(root, market, days[-1], mapping, symbol)
+                if days
+                else "all"
+            )
         choices, stamp, members = universe(
             root, market, pool, days[-1] if days else watchlists.today(), mapping
         )
         price_id = price and price["current_release"]
         response = {
+            "pool": pool,
             "pools": choices,
             "snapshot": stamp,
             "source": status["source"],

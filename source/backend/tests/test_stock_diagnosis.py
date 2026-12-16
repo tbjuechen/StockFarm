@@ -248,3 +248,29 @@ def test_saved_pairs(tmp_path, monkeypatch):
     with reg.catalog(tmp_path, True) as db:
         db.execute("delete from diagnosis_results where key='move'")
         assert db.execute("select count(*) from factor_correlations").fetchone()[0] == 0
+
+
+def test_recommend_smallest_complete_pool(tmp_path):
+    days = sample(tmp_path, 501, 3)
+    day = days[-2]
+    with store(tmp_path) as db, db:
+        mapping = dict(db.execute("SELECT symbol,id FROM meta.instruments"))
+        ordered = sorted(mapping, key=mapping.get, reverse=True)
+        db.execute(
+            "INSERT INTO qlib_daily(instrument_id,trade_date,total_mv,factor_base) SELECT id,?,id,1 FROM meta.instruments",
+            (day,),
+        )
+        with connection(tmp_path / "user.db") as user, user:
+            for gid, n in [(-1, 300), (-2, 500), (-4, 50), (0, 1)]:
+                watchlists.save(user, gid, day, {s: s for s in ordered[:n]})
+
+        def pick(i):
+            return diagnosis.recommended_pool(tmp_path, db, day, mapping, ordered[i])
+
+        assert pick(0) == "-4"
+        assert pick(55) == "-1"
+        assert pick(301) == "-2"
+        assert pick(500) == "all"
+        with connection(tmp_path / "user.db") as user, user:
+            watchlists.save(user, -2, day, {ordered[301]: "partial"})
+        assert pick(301) == "top500"

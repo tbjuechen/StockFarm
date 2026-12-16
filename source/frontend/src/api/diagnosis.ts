@@ -53,6 +53,7 @@ export interface FactorRow {
 }
 
 export interface Diagnosis {
+  pool: string;
   pools: { id: string; name: string }[];
   date: number | null;
   snapshot: number | null;

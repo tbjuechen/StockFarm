@@ -4,7 +4,7 @@ import { factors, type FactorResult } from "../api/factors";
 import { examples, type Diagnosis, type FactorRow } from "../api/diagnosis";
 
 const props = defineProps<{ symbol: string }>();
-const pool = ref("all"),
+const pool = ref("auto"),
   horizon = ref(5),
   page = ref(0);
 const report = ref<Diagnosis>(),
@@ -174,7 +174,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
     <section v-if="summary && !busy && !error" class="lead">
       <div>
         <div class="eyebrow">综合技术面 · {{ horizon }} 日</div>
-        <h3>{{ report?.pools.find((p) => p.id === pool)?.name }} · 等权</h3>
+        <h3>{{ report?.pools.find((p) => p.id === report?.pool)?.name }} · 等权</h3>
         <b class="verdict" :data-tone="verdict">{{ verdict }}</b>
       </div>
       <div class="numbers">
@@ -235,6 +235,9 @@ watch([pool, horizon, page], () => load(), { immediate: true });
           :disabled="busy"
           @change="page = 0"
         >
+          <option value="auto">
+            推荐 · {{ pool === "auto" ? report.pools.find((p) => p.id === report?.pool)?.name : "自动选池" }}
+          </option>
           <option v-for="p in report.pools" :key="p.id" :value="p.id">
             {{ p.name }}
           </option>
@@ -262,7 +265,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
           </button>
         </div>
         <small v-if="report?.date && !busy && !error"
-          >{{ report.source === "qlib" ? "Qlib" : "BaoStock" }} · {{ date(report.date) }} · {{ pool === "all" ? "历史证券列" : "池内匹配" }} {{ report.count }} 只{{
+          >{{ report.source === "qlib" ? "Qlib" : "BaoStock" }} · {{ date(report.date) }} · {{ report.pool === "all" ? "历史证券列" : "池内匹配" }} {{ report.count }} 只{{
             report.snapshot ? " · 固定成分 " + date(report.snapshot) : ""
           }}</small
         >
