@@ -141,12 +141,14 @@ def register(
     request_key=None,
     *,
     preserve=None,
+    source_type=None,
 ):
-    digest = sha256(
-        json.dumps(
-            [key, name, formula, bindings, auto_update, base], sort_keys=True
-        ).encode()
-    ).hexdigest()
+    if source_type is not None and source_type not in {"academic", "classic", "custom"}:
+        raise ValueError("未知因子来源")
+    identity = [key, name, formula, bindings, auto_update, base]
+    if source_type is not None:
+        identity.append(source_type)
+    digest = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     prior = db.execute(
         "SELECT id,digest FROM factor_jobs WHERE request_key=?", (request_key,)
     ).fetchone()
@@ -169,9 +171,11 @@ def register(
         raise ValueError("标识已存在或版本已变化")
     if not latest:
         db.execute(
-            "INSERT INTO factors(key,name,auto_update) VALUES(?,?,?)",
-            (key, name, auto_update),
+            "INSERT INTO factors(key,name,auto_update,source_type) VALUES(?,?,?,?)",
+            (key, name, auto_update, source_type or "custom"),
         )
+    elif source_type is not None:
+        db.execute("UPDATE factors SET source_type=? WHERE key=?", (source_type, key))
     version = uid()
     db.execute(
         "INSERT INTO factor_versions(id,key,revision,formula) VALUES(?,?,?,?)",
@@ -198,7 +202,7 @@ def versions(db):
     return [
         dict(row)
         for row in db.execute("""
-        SELECT v.*,f.name,f.auto_update,f.archived,f.default_version_id,r.first_date,r.last_date,r.cursor,r.upstream,
+        SELECT v.*,f.source_type,f.name,f.auto_update,f.archived,f.default_version_id,r.first_date,r.last_date,r.cursor,r.upstream,
             j.id job_id,j.run_id,j.state,j.error
         FROM factor_versions v JOIN factors f USING(key)
         LEFT JOIN factor_releases r ON r.id=v.current_release

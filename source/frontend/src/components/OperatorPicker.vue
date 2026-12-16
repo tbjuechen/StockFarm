@@ -4,6 +4,7 @@ const props = defineProps<{
   value: string;
   items: Record<string, string>;
   system: Record<string, string>;
+  sources?: Record<string, string>;
 }>();
 const emit = defineEmits<{ select: [id: string] }>();
 const open = ref(false),
@@ -20,7 +21,7 @@ const keys = computed(() =>
   ),
 );
 const group = (k: string) =>
-  Object.hasOwn(props.system, k) ? "系统算子 · 只读" : "自定义算子";
+  Object.hasOwn(props.system, k) ? `${props.sources?.system ?? "系统算子"} · 只读` : props.sources?.custom ?? "自定义算子";
 function reveal() {
   nextTick(() =>
     root.value?.querySelector(".active")?.scrollIntoView({ block: "nearest" }),

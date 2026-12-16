@@ -160,3 +160,15 @@ test("factorStatus resolves structured stages, committing and legacy fallback", 
   assert.match(html, /准备行情缓存/);
   assert.match(html, /25%/);
 });
+
+test("library previews reject malformed entries and preserve valid bundles", async () => {
+  const { parseLibrary } = await server.ssrLoadModule("/src/api/library.ts");
+  const valid = { schema_version: 1, factors: [{ key: "sample", name: "Sample", formula: "close" }],
+    derived_fields: [], operators: [], factor_sources: { custom: "自研" }, operator_sources: { system: "系统" } };
+  assert.deepEqual(parseLibrary(JSON.stringify(valid)), valid);
+  for (const value of [null, [], {}, { ...valid, factors: [null] }, { ...valid, factors: [{ key: 1 }] },
+    { ...valid, operators: [null] }, { ...valid, factor_sources: [] }, { ...valid, schema_version: 2 }]) {
+    assert.throws(() => parseLibrary(JSON.stringify(value)), /JSON 结构/);
+  }
+  assert.throws(() => parseLibrary("{"), SyntaxError);
+});
