@@ -230,3 +230,13 @@ def test_cross_year_downloads_publish_ready_batches_first(monkeypatch, tmp_path)
     assert metrics["pages"] == 4
     assert len(threads) == 1
     assert [p for y, t, p in seen if (y, t) == fast] == [1, 2, 3]
+
+
+def test_financial_period_index_is_used(tmp_path):
+    seed(tmp_path)
+    with connection(tmp_path / "financial.db") as db:
+        plan = db.execute(
+            "EXPLAIN QUERY PLAN SELECT DISTINCT symbol FROM financial_reports INDEXED BY financial_by_period WHERE is_current=1 AND report_date=? ORDER BY symbol",
+            (20200930,),
+        ).fetchall()
+    assert any("SEARCH" in row[3] and "financial_by_period" in row[3] for row in plan)

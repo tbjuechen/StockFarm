@@ -128,7 +128,7 @@ def browse(root, period, query, offset, limit):
         periods = [
             r[0]
             for r in db.execute(
-                "SELECT DISTINCT report_date FROM financial_reports INDEXED BY financial_current WHERE is_current=1 ORDER BY report_date DESC"
+                "SELECT DISTINCT report_date FROM financial_reports INDEXED BY financial_by_period WHERE is_current=1 ORDER BY report_date DESC"
             )
         ]
         period = period or (periods[0] if periods else None)
@@ -136,7 +136,7 @@ def browse(root, period, query, offset, limit):
         symbols = [
             s
             for (s,) in db.execute(
-                "SELECT DISTINCT symbol FROM financial_reports INDEXED BY financial_current WHERE is_current=1 AND report_date=? ORDER BY symbol",
+                "SELECT DISTINCT symbol FROM financial_reports INDEXED BY financial_by_period WHERE is_current=1 AND report_date=? ORDER BY symbol",
                 (period,),
             )
             if term in s.casefold() or term in (names.get(s) or "").casefold()
