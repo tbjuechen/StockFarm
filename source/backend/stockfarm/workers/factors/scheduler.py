@@ -455,7 +455,7 @@ class FactorWorker:
         limit = max_workers()
         if not 1 <= size <= limit:
             raise ValueError(f"Worker 池大小须在 1 到 {limit} 之间")
-        if self.has_active() or self.benchmark.is_running() or self.lock.locked():
+        if self.has_active() or self.benchmark.is_running():
             raise ValueError("当前有计算或压测正在进行，请完成后再调整 Worker 池大小")
         async with self.lock:
             if self.has_active() or self.benchmark.is_running():
