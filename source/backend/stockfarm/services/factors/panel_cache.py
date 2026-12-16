@@ -448,8 +448,10 @@ def synced_reader(
 ):
     """Sync and pin a complete snapshot, retrying if a rebuild overtook the sync."""
     width = max(mapping.values()) + 1
+    # Only forced rebuilds need a receipt shared with the batch warm-up.
+    # Normal readers must leave a prepared cache unchanged.
+    options = {"refresh_ids": (refresh_id,)} if force and refresh_id else {}
     for _ in range(3):
-        options = {"refresh_ids": (refresh_id,)} if refresh_id else {}
         sync(root, market, days, state, mapping, names, force=force, **options)
         force = False
         with CachedMarketReader(root, names, width) as reader:

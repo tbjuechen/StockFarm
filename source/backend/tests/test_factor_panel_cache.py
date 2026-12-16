@@ -104,6 +104,31 @@ def test_panel_cache_lock_timeout_preserves_active_writer(tmp_path, monkeypatch)
         ).fetchone()[0]
 
 
+def test_prepared_cache_reads_do_not_write_refresh_receipts(tmp_path):
+    sample(tmp_path, 4, 70)
+    warm_cache(tmp_path, {"close", "volume"})
+    with (
+        panel_cache._connect(tmp_path, write=True) as observer,
+        store(tmp_path) as market,
+        reg.catalog(tmp_path) as catalog,
+    ):
+        observer.commit()
+        version = observer.execute("PRAGMA data_version").fetchone()[0]
+        market.execute("BEGIN")
+        days = checked_days(market)
+        state = cursor(market)
+        mapping = dict(
+            catalog.execute("SELECT security_id,slot_id FROM security_slots")
+        )
+        for field in ("close", "volume"):
+            with panel_cache.synced_reader(
+                tmp_path, market, days, state, mapping, {field}, refresh_id=field
+            ) as reader:
+                assert reader.is_fresh(state, days)
+            assert observer.execute("PRAGMA data_version").fetchone()[0] == version
+        assert observer.execute("SELECT count(*) FROM refreshes").fetchone()[0] == 0
+
+
 def test_panel_cache_recovery_waits_for_existing_connections(tmp_path, monkeypatch):
     sample(tmp_path, 4, 70)
     warm_cache(tmp_path, {"close"})
