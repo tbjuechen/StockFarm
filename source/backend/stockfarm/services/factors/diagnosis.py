@@ -2,6 +2,7 @@
 
 import json
 from hashlib import sha256
+from math import ceil
 
 from stockfarm.providers.csindex import SIZES
 from stockfarm.storage.backends.sqlite import connection
@@ -13,6 +14,8 @@ from .backtest import for_bucket, supplement
 from .identity import identity
 from .market import calendar
 from .portfolio import composite, load_pairs, update_pairs
+
+INDEX_COVERAGE = 0.95
 
 
 def recommended_pool(root, market, day, mapping, symbol):
@@ -27,9 +30,10 @@ def recommended_pool(root, market, day, mapping, symbol):
             if code in SIZES
         ]
     candidates = indices + [(n, 1, f"top{n}") for n in (500, 1000, 2000)]
-    for size, _, pool in sorted(candidates):
+    for size, kind, pool in sorted(candidates):
         _, _, members = universe(root, market, pool, day, mapping)
-        if len(members) == size and symbol in members:
+        minimum = ceil(size * INDEX_COVERAGE) if kind == 0 else size
+        if len(members) >= minimum and symbol in members:
             return pool
     return "all"
 
@@ -62,18 +66,20 @@ def universe(root, market, pool, day, mapping):
         raise ValueError("股票池不存在")
     if pool.startswith("top"):
         n = int(pool[3:])
-        # Use only same-day capitalization, never carry stale values forward.
-        members = {
-            identity(row[0])
-            for row in market.execute(
-                """
+        # Use only same-day capitalization for eligible SH/SZ stocks, never carry stale values forward.
+        members = set()
+        for (raw,) in market.execute(
+            """
             SELECT i.symbol FROM meta.instruments i CROSS JOIN qlib_daily q ON q.instrument_id=i.id
-            AND q.trade_date=? WHERE i.asset_type='STOCK' AND q.total_mv>0
-            ORDER BY q.total_mv DESC,i.symbol LIMIT ?""",
-                (day, n),
-            )
-        }
-        members &= set(mapping)
+            AND q.trade_date=? WHERE i.asset_type='STOCK' AND i.exchange IN ('SH','SZ') AND q.total_mv>0
+            ORDER BY q.total_mv DESC,i.symbol""",
+            (day,),
+        ):
+            sec = identity(raw)
+            if sec in mapping:
+                members.add(sec)
+                if len(members) == n:
+                    break
         if len(members) < n:
             members.clear()
         stamp = day

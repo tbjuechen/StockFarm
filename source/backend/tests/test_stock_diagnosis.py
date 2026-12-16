@@ -154,14 +154,36 @@ def test_market_cap_tag(tmp_path):
     days = sample(tmp_path, 501, 3)
     with store(tmp_path) as db, db:
         db.execute(
-            "INSERT INTO qlib_daily(instrument_id,trade_date,total_mv,factor_base) SELECT id,?,id,1 FROM meta.instruments",
-            (days[-2],),
+            "INSERT INTO meta.instruments(symbol,exchange,code,name,asset_type,status,updated_at) VALUES('430001.BJ','BJ','430001','BJ','STOCK','LISTED',1)"
         )
-        mapping = dict(db.execute("SELECT symbol,id FROM meta.instruments"))
+        bj_id = db.execute(
+            "SELECT id FROM meta.instruments WHERE symbol='430001.BJ'"
+        ).fetchone()[0]
+        db.execute(
+            "INSERT INTO meta.instruments(symbol,exchange,code,name,asset_type,status,updated_at) VALUES('688999.SH','SH','688999','UNSLOTTED','STOCK','LISTED',1)"
+        )
+        unslotted_id = db.execute(
+            "SELECT id FROM meta.instruments WHERE symbol='688999.SH'"
+        ).fetchone()[0]
+        db.execute(
+            "INSERT INTO qlib_daily(instrument_id,trade_date,total_mv,factor_base) SELECT id,?,CASE WHEN id IN (?,?) THEN 1000000 ELSE id END,1 FROM meta.instruments",
+            (days[-2], bj_id, unslotted_id),
+        )
+        mapping = dict(
+            db.execute(
+                "SELECT symbol,id FROM meta.instruments WHERE exchange IN ('SH','SZ') AND symbol<>'688999.SH'"
+            )
+        )
         _, stamp, members = diagnosis.universe(
             tmp_path, db, "top500", days[-2], mapping
         )
-        assert stamp == days[-2] and len(members) == 500 and "600000.SH" not in members
+        assert (
+            stamp == days[-2]
+            and len(members) == 500
+            and "600000.SH" not in members
+            and "430001.BJ" not in members
+            and "688999.SH" not in members
+        )
         assert not diagnosis.universe(tmp_path, db, "top500", days[-1], mapping)[2]
 
 
@@ -273,6 +295,9 @@ def test_recommend_smallest_complete_pool(tmp_path):
         assert pick(55) == "-1"
         assert pick(301) == "-2"
         assert pick(500) == "all"
+        with connection(tmp_path / "user.db") as user, user:
+            watchlists.save(user, -2, day, {s: s for s in ordered[:499]})
+        assert pick(301) == "-2"
         with connection(tmp_path / "user.db") as user, user:
             watchlists.save(user, -2, day, {ordered[301]: "partial"})
         assert pick(301) == "top500"
