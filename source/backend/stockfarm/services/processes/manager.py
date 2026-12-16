@@ -135,6 +135,8 @@ class ProcessManager:
     ):
         process = session
         diagnostics = None
+        watching = None
+        deferred_cancel = None
         try:
             if session is not None:
                 process.stdin.write((run.id + "\n").encode())
@@ -154,9 +156,17 @@ class ProcessManager:
             if not run.stop.is_set():
                 run.state = "running"
             run.log(f"进程已启动 · PID {run.pid}")
-            completed = await asyncio.wait_for(
-                _watch(process, run, self.writes, can_commit, commit_lock), timeout
+            watching = asyncio.create_task(
+                _watch(process, run, self.writes, can_commit, commit_lock)
             )
+            try:
+                completed = await asyncio.wait_for(asyncio.shield(watching), timeout)
+            except asyncio.CancelledError as exc:
+                if run.state != "committing":
+                    raise
+                # Keep consuming the authorized receipt during application shutdown.
+                completed = await asyncio.wait_for(asyncio.shield(watching), 5)
+                deferred_cancel = exc
             if session is not None and not run.stop.is_set() and completed != run.id:
                 raise RuntimeError("子进程未确认任务结果")
             daily = run.datasets == ("bars_1d",)
@@ -226,6 +236,9 @@ class ProcessManager:
             else:
                 run.finish("succeeded", "事务已提交")
         except (Exception, asyncio.CancelledError) as exc:
+            if watching is not None and not watching.done():
+                watching.cancel()
+                await asyncio.gather(watching, return_exceptions=True)
             if process and process.returncode is None:
                 await _terminate(process)
             if run.state == "committing":
@@ -243,6 +256,8 @@ class ProcessManager:
             if diagnostics is not None:
                 diagnostics.cancel()
                 await asyncio.gather(diagnostics, return_exceptions=True)
+        if deferred_cancel is not None:
+            raise deferred_cancel
 
 
 async def _diagnostics(process, run):

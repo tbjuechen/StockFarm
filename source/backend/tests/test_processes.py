@@ -144,3 +144,14 @@ def test_recovery_checks_commits_in_batches(tmp_path):
     assert after - before == 3
     assert history.detail(runs[-1].id)["state"] == "succeeded"
     assert history.detail(runs[0].id)["state"] == "unknown"
+
+
+def test_shutdown_waits_for_authorized_commit(tmp_path, monkeypatch):
+    launch(monkeypatch, tmp_path, "commit")
+    with TestClient(app) as client:
+        client.post("/api/metadata/refresh")
+        run = wait_state(client, "committing")
+    with connection(tmp_path / "metadata.db") as db:
+        assert db.execute("SELECT code FROM data_sources").fetchall() == [("test",)]
+    result = app.state.processes.history.detail(run["id"])
+    assert result["state"] == "succeeded"
