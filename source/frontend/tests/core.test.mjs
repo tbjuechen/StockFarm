@@ -59,6 +59,13 @@ test("requests expose non-JSON errors, validation detail, timeout and empty succ
     await assert.rejects(jsonRequest("/api/test"), /HTTP 502/);
     globalThis.fetch = async () => new Response(JSON.stringify({ detail: [{ msg: "invalid workers" }] }), { status: 422 });
     await assert.rejects(jsonRequest("/api/test"), /invalid workers/);
+    const detail = { message: "公式需要引用数据", start: 2, end: 2, code: "syntax" };
+    globalThis.fetch = async () => new Response(JSON.stringify({ detail }), { status: 422 });
+    await assert.rejects(jsonRequest("/api/test"), error => {
+      assert.equal(error.name, "ApiError");
+      assert.deepEqual(error.detail, detail);
+      return true;
+    });
     globalThis.fetch = async () => new Response(null, { status: 204 });
     assert.equal(await jsonRequest("/api/test"), undefined);
     globalThis.fetch = async (_url, { signal }) => {

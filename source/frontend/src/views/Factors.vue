@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { requestKey } from "../api/http";
 import OperatorPicker from "../components/OperatorPicker.vue";
+import FormulaEditor from "../components/FormulaEditor.vue";
+import { ApiError } from "../api/http";
 import { defineAsyncComponent } from "vue";
 const PythonEditor = defineAsyncComponent(
   () => import("../components/PythonEditor.vue"),
@@ -79,7 +81,8 @@ const editing = ref(true),
   error = ref(""),
   notice = ref("");
 const report = ref<Validation>(),
-  syntax = ref("");
+  syntax = ref(""),
+  formulaError = ref<{ message: string; start: number; end: number } | null>(null);
 const mode = ref<"market" | "series">("market"),
   ticker = ref("600000.SH"),
   day = ref(""),
@@ -88,7 +91,7 @@ const mode = ref<"market" | "series">("market"),
 const result = ref<FactorResult>(),
   graph = ref<Topology>(),
   offset = ref(0),
-  textarea = ref<HTMLTextAreaElement>();
+  formulaEditor = ref<InstanceType<typeof FormulaEditor>>();
 const pageSize = 50;
 const active = (v: Version) =>
   ["running", "queued", "blocked", "committing"].includes(v.state);
@@ -227,6 +230,14 @@ const allOps = computed(
     ]) as Record<string, string>,
 );
 const numpy = ref<Record<string, number>>({});
+const editorFields = computed(() => Object.assign({}, ...Object.values(groups)));
+const editorFactors = computed(() => Object.fromEntries(latest.value.filter((v) => !v.archived).map((v) => [v.key, v.name])));
+const editorOperators = computed(() => ({ ...allOps.value, ...Object.fromEntries(Object.keys(numpy.value).map((key) => [key, "NumPy 函数"])) }));
+const editorSignatures = computed(() => Object.fromEntries([
+  ...Object.entries(builtins.value).map(([key, rule]) => [key, rule.params]),
+  ...Object.entries(custom.value).map(([key, rule]) => [key, rule.params]),
+  ...Object.entries(numpy.value).map(([key, count]) => [key, Array.from({length: count}, (_, i) => i ? "y" : "x")]),
+]));
 async function loadOps() {
   const data = await factors<{
     examples: string[][];
@@ -396,12 +407,17 @@ async function validate() {
     if (g === generation) {
       report.value = data;
       syntax.value = "";
+      formulaError.value = null;
     }
     return data;
   } catch (e) {
     if (g === generation) {
       report.value = undefined;
       syntax.value = (e as Error).message;
+      const detail = e instanceof ApiError ? e.detail : null;
+      formulaError.value = detail && Number.isInteger(detail.start)
+        ? { message: detail.message || (e as Error).message, start: detail.start!, end: detail.end ?? detail.start! + 1 }
+        : null;
     }
     return null;
   }
@@ -411,6 +427,7 @@ watch([key, formula], () => {
   resultGeneration++;
   report.value = undefined;
   syntax.value = "";
+  formulaError.value = null;
   result.value = undefined;
   clearTimeout(debounce);
   if (editing.value && formula.value)
@@ -422,28 +439,7 @@ watch([mode, ticker, day, start, end], () => {
   offset.value = 0;
 });
 function insert(token: string) {
-  const node = textarea.value!;
-  const a = node.selectionStart,
-    b = node.selectionEnd;
-  let text = token;
-  if (Object.hasOwn(allOps.value, token)) {
-    const param = formula.value.slice(a, b) || "close";
-    const id = token.toLowerCase();
-    const params = custom.value[id]?.params ??
-      builtins.value[id]?.params ?? ["x"];
-    text =
-      token +
-      "(" +
-      params
-        .map((p, i) => (p === "n" ? "20" : i === 0 ? param : "volume"))
-        .join(", ") +
-      ")";
-  }
-  formula.value = formula.value.slice(0, a) + text + formula.value.slice(b);
-  node.focus();
-  requestAnimationFrame(() =>
-    node.setSelectionRange(a + text.length, a + text.length),
-  );
+  formulaEditor.value?.insertToken(token);
 }
 function edit(v?: Version, field = false) {
   libraryField.value = derived.value = v ? isField(v.key) : field;
@@ -963,13 +959,15 @@ onUnmounted(() => {
             </div>
             <label
               >{{ derived ? "生产规则（发布后可在其他公式中引用）" : "计算公式"
-              }}<textarea
-                ref="textarea"
+              }}<FormulaEditor
+                ref="formulaEditor"
                 v-model="formula"
-                rows="3"
-                spellcheck="false"
-                placeholder="输入公式，或从下方目录插入字段与算子"
-              ></textarea>
+                :fields="editorFields"
+                :factors="Object.fromEntries(latest.filter((v) => v.key !== key && !v.archived).map((v) => [v.key, v.name]))"
+                :operators="editorOperators"
+                :signatures="editorSignatures"
+                :error="formulaError"
+              />
             </label>
             <div class="muted feedback" :class="{ off: syntax }">
               {{
@@ -1066,7 +1064,7 @@ onUnmounted(() => {
               @inspect="inspectSymbol"
               @close="graph = undefined"
             />
-            <pre>{{ current.formula }}</pre>
+            <FormulaEditor :model-value="current.formula" :fields="editorFields" :factors="editorFactors" :operators="editorOperators" :signatures="editorSignatures" readonly />
             <ReferenceList
               :items="referenceItems(referenceFactors.map((v) => v.key))"
               @select="openReference"

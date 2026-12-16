@@ -1,3 +1,12 @@
+export class ApiError extends Error {
+  detail: { message?: string; start?: number; end?: number; code?: string } | null;
+  constructor(message: string, detail: ApiError["detail"] = null) {
+    super(message);
+    this.name = "ApiError";
+    this.detail = detail;
+  }
+}
+
 export async function jsonRequest<T>(url: string, init: RequestInit = {}, timeout = 5000): Promise<T> {
   const response = await fetch(url, { ...init, signal: init.signal ?? AbortSignal.timeout(timeout) });
   const text = await response.text();
@@ -12,7 +21,7 @@ export async function jsonRequest<T>(url: string, init: RequestInit = {}, timeou
     const message = typeof detail === "string" ? detail
       : detail?.message ? detail.message + (detail.end ? `（第 ${detail.start + 1} 字符）` : "")
       : detail?.[0]?.msg ?? `服务请求失败（HTTP ${response.status}）`;
-    throw new Error(message);
+    throw new ApiError(message, detail && typeof detail === "object" && !Array.isArray(detail) ? detail : null);
   }
   return data as T;
 }
