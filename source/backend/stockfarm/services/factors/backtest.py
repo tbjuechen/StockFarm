@@ -110,7 +110,7 @@ def panel(root, version, manifest, days, slots):
     return result
 
 
-HORIZONS = (1, 5, 10, 20, 60)
+HORIZONS = (1, 5, 10)
 
 
 def save_result(root, pool, digest, members, v, price_id, x, prices, days):
