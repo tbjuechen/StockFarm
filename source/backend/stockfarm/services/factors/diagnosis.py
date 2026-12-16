@@ -3,14 +3,14 @@
 import json
 from hashlib import sha256
 
-from stockfarm.providers.csindex import SIZES
+from stockfarm.providers.csindex import SIZES, sufficient_members
 from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories import factors as registry
 from stockfarm.storage.repositories import watchlists
 from stockfarm.storage.repositories.bars.daily import store
 
 from .backtest import for_bucket, supplement
-from .identity import identity
+from .identity import code_at, identity
 from .market import calendar
 from .portfolio import composite, load_pairs, update_pairs
 
@@ -29,7 +29,7 @@ def recommended_pool(root, market, day, mapping, symbol):
     candidates = indices + [(n, 1, f"top{n}") for n in (500, 1000, 2000)]
     for size, _, pool in sorted(candidates):
         _, _, members = universe(root, market, pool, day, mapping)
-        if len(members) == size and symbol in members:
+        if sufficient_members(len(members), size) and symbol in members:
             return pool
     return "all"
 
@@ -63,17 +63,19 @@ def universe(root, market, pool, day, mapping):
     if pool.startswith("top"):
         n = int(pool[3:])
         # Use only same-day capitalization, never carry stale values forward.
-        members = {
-            identity(row[0])
-            for row in market.execute(
-                """
-            SELECT i.symbol FROM meta.instruments i CROSS JOIN qlib_daily q ON q.instrument_id=i.id
-            AND q.trade_date=? WHERE i.asset_type='STOCK' AND q.total_mv>0
-            ORDER BY q.total_mv DESC,i.symbol LIMIT ?""",
-                (day, n),
-            )
-        }
-        members &= set(mapping)
+        members = set()
+        for (symbol,) in market.execute(
+            """SELECT i.symbol FROM meta.instruments i CROSS JOIN qlib_daily q ON q.instrument_id=i.id
+            AND q.trade_date=? WHERE i.asset_type='STOCK' AND i.exchange IN ('SH','SZ')
+            AND i.list_date<=? AND (i.delist_date IS NULL OR i.delist_date>?) AND q.total_mv>0
+            ORDER BY q.total_mv DESC,i.symbol""",
+            (day, day, day),
+        ):
+            key = identity(symbol)
+            if key in mapping and symbol == code_at(key, day):
+                members.add(key)
+                if len(members) == n:
+                    break
         if len(members) < n:
             members.clear()
         stamp = day
