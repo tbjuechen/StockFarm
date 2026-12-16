@@ -153,3 +153,11 @@ test("factorStatus resolves structured stages, committing and legacy fallback", 
   assert.match(html, /准备行情缓存/);
   assert.match(html, /25%/);
 });
+test("FactorBenchmark renders telemetry and benchmark controls cleanly", async () => {
+  const { default: FactorBenchmark } = await server.ssrLoadModule("/src/components/FactorBenchmark.vue");
+  const html = await renderToString(createSSRApp(FactorBenchmark, { open: false, ready: true }));
+  assert.match(html, /因子性能基准/);
+  assert.match(html, /Worker 槽位实时负载/);
+  assert.match(html, /三种复杂度模板/);
+  assert.match(html, /开始临时压测/);
+});

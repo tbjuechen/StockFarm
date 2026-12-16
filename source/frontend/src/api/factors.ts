@@ -91,3 +91,125 @@ export interface FactorCatalog {
   references: Record<string, string[]>;
   operator_references: Record<string, string[]>;
 }
+
+export interface BenchmarkTemplate {
+  id: "light" | "medium" | "heavy";
+  level: string;
+  name: string;
+  formula: string;
+  description: string;
+  history: number;
+  fields: string[];
+  cross: boolean;
+}
+
+export interface WorkerSlotStatus {
+  slot: number;
+  pid: number | null;
+  alive: boolean;
+  state: "busy" | "idle" | "stopped";
+  job_id: string | null;
+  factor_key: string | null;
+  run_id: string | null;
+  stage: string | null;
+  percent: number | null;
+  message: string | null;
+  cpu_percent: number | null;
+  rss: number | null;
+  threads: number | null;
+}
+
+export interface BenchmarkWorkerProgress {
+  index: number;
+  pid: number | null;
+  state: string;
+  done: number;
+  total: number;
+  percent: number;
+  month: number | null;
+  phase: string;
+  cpu_percent: number | null;
+  rss: number | null;
+}
+
+export interface ActiveBenchmark {
+  id: string;
+  state: string;
+  template_id: "light" | "medium" | "heavy";
+  template_name: string;
+  level: string;
+  formula: string;
+  months: number;
+  concurrency: number;
+  include_write: boolean;
+  started_at: number;
+  elapsed_ms: number;
+  overall_percent: number;
+  peak_rss: number;
+  peak_cpu: number;
+  workers: BenchmarkWorkerProgress[];
+}
+
+export interface BenchmarkRecord {
+  id: string;
+  state: "succeeded" | "cancelled" | "failed";
+  template_id: "light" | "medium" | "heavy";
+  template_name: string;
+  level: string;
+  formula: string;
+  months: number;
+  actual_months: number;
+  days: number;
+  stocks: number;
+  concurrency: number;
+  include_write: boolean;
+  cache_hit: boolean;
+  started_at: number;
+  finished_at: number;
+  duration_ms: number;
+  read_ms: number;
+  eval_ms: number;
+  write_ms: number;
+  months_per_sec: number;
+  kcells_per_sec: number;
+  peak_rss: number;
+  peak_cpu: number;
+  error: string | null;
+}
+
+export interface BenchmarkSnapshot {
+  system: {
+    cpu_count: number;
+    cpu: number | null;
+    memory: number | null;
+    memory_total: number | null;
+    service_cpu: number | null;
+    service_rss: number | null;
+  };
+  pool: {
+    pool_size: number;
+    idle_timeout: number;
+    auto: boolean;
+    busy: boolean;
+    slots: WorkerSlotStatus[];
+  };
+  queue: {
+    running: number;
+    queued: number;
+    blocked: number;
+    committing: number;
+    failed: number;
+  };
+  cache: {
+    exists: boolean;
+    bytes: number;
+    fresh: boolean;
+    months: number;
+    mult_ready_months: number;
+    fields: string[];
+    width: number;
+  };
+  templates: BenchmarkTemplate[];
+  active: ActiveBenchmark | null;
+  history: BenchmarkRecord[];
+}

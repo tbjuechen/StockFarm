@@ -5,6 +5,7 @@ import sqlite3
 import sys
 from time import monotonic
 
+from stockfarm.services.factors.benchmark import run_worker_benchmark
 from stockfarm.services.factors.engine import (
     BatchPanel,
     RetryableFactorError,
@@ -60,6 +61,9 @@ def main():
     root = data_directory()
     if sys.argv[1] == "preview":
         print(json.dumps(preview(root, **json.load(sys.stdin)), allow_nan=False))
+        return
+    if sys.argv[1] == "benchmark":
+        run_worker_benchmark(root, json.load(sys.stdin))
         return
     batch = BatchPanel()
     for line in sys.stdin:

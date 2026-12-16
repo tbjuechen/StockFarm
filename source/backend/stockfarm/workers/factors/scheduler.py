@@ -12,6 +12,7 @@ from collections import deque
 from contextlib import asynccontextmanager, suppress
 from time import monotonic
 
+from stockfarm.services.factors.benchmark import FactorBenchmark
 from stockfarm.services.factors.engine import RetryableFactorError, warm_cache
 from stockfarm.services.factors.formula import FIELDS, parse
 from stockfarm.services.factors.market import calendar
@@ -290,9 +291,11 @@ class FactorWorker:
         self.diagnosis_lock = asyncio.Lock()
         self.publish_lock = asyncio.Lock()
         self.active_runs: dict[str, object] = {}
+        self.slot_jobs: dict[int, dict[str, str]] = {}
         self._current_override = None
         self._pool: list[asyncio.subprocess.Process | None] = [None] * self.pool_size
         self.previewing = False
+        self.benchmark = FactorBenchmark(self)
         self.env = {
             **os.environ,
             "STOCKFARM_DATA_DIR": str(self.root),
@@ -333,6 +336,56 @@ class FactorWorker:
                 if getattr(run, "pid", None)
             ]
         return pids
+
+    def slot_snapshot(self) -> list[dict[str, object]]:
+        items: list[dict[str, object]] = []
+        for idx, proc in enumerate(self._pool):
+            alive = proc is not None and proc.returncode is None and bool(proc.pid)
+            assigned = self.slot_jobs.get(idx)
+            run = (
+                self.active_runs.get(assigned["job_id"])
+                if assigned is not None
+                else None
+            )
+            stage = None
+            percent = None
+            message = None
+            if run is not None:
+                stage = (
+                    run.stages[run.step]
+                    if run.step < len(run.stages)
+                    else run.stages[-1]
+                    if run.stages
+                    else ""
+                )
+                transfer = run.transfers.get(run.step)
+                if run.state in ("succeeded", "committing"):
+                    percent = 100.0
+                elif transfer and transfer.get("total"):
+                    percent = min(
+                        100.0,
+                        int(transfer["rows"] * 1000 // transfer["total"]) / 10.0,
+                    )
+                message = run.logs[-1]["message"] if run.logs else ""
+            items.append(
+                {
+                    "slot": idx + 1,
+                    "pid": proc.pid if alive else None,
+                    "alive": alive,
+                    "state": "busy"
+                    if assigned is not None
+                    else "idle"
+                    if alive
+                    else "stopped",
+                    "job_id": assigned["job_id"] if assigned else None,
+                    "factor_key": assigned["key"] if assigned else None,
+                    "run_id": assigned["run_id"] if assigned else None,
+                    "stage": stage,
+                    "percent": percent,
+                    "message": message,
+                }
+            )
+        return items
 
     def busy(self):
         s = self.scheduler
@@ -391,6 +444,7 @@ class FactorWorker:
             self.previewing = False
 
     async def drain(self):
+        await self.benchmark.cancel()
         for run in list(self.active_runs.values()):
             run.cancel()
         if self._current_override is not None and hasattr(
@@ -740,6 +794,12 @@ class FactorWorker:
             run = self._start_run(job)
             if run is None:
                 return
+        if slot is not None:
+            self.slot_jobs[slot] = {
+                "job_id": job["job_id"],
+                "key": job["key"],
+                "run_id": run.id,
+            }
         interrupted = False
         try:
             await self.manager.execute(
@@ -757,6 +817,8 @@ class FactorWorker:
         except Exception:
             logger.exception("因子计算未完成 %s", run.id)
         finally:
-            if slot is not None and child.returncode is not None:
-                self._pool[slot] = None
+            if slot is not None:
+                self.slot_jobs.pop(slot, None)
+                if child.returncode is not None:
+                    self._pool[slot] = None
             self._finalize_run(job, run, interrupted=interrupted)

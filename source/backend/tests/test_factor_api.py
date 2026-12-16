@@ -335,3 +335,81 @@ def test_short_operator_name_can_be_removed_after_publication(tmp_path, monkeypa
             client.post(URL + "/validate", json={"formula": "c(close)"}).status_code
             == 422
         )
+
+
+def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
+    import time
+
+    from benchmarks.pipeline import sample
+    from stockfarm.services.factors.engine import warm_cache
+    from stockfarm.storage.repositories import factors as reg
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    sample(tmp_path, 4, 70)
+
+    with TestClient(app) as client:
+        snap = client.get(URL + "/benchmark")
+        assert snap.status_code == 200
+        body = snap.json()
+        assert [t["id"] for t in body["templates"]] == ["light", "medium", "heavy"]
+        assert len(body["pool"]["slots"]) == body["pool"]["pool_size"]
+        assert body["cache"]["exists"] is False
+        assert body["active"] is None
+
+        # Run a light benchmark without cache: isolated, no factors registered.
+        started = client.post(
+            URL + "/benchmark/run",
+            json={
+                "template_id": "light",
+                "months": 12,
+                "concurrency": 2,
+                "include_write": True,
+            },
+        )
+        assert started.status_code == 202
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            cur = client.get(URL + "/benchmark").json()
+            if cur["active"] is None and cur["history"]:
+                break
+            time.sleep(0.05)
+        assert cur["active"] is None and cur["history"]
+        first = cur["history"][0]
+        assert first["state"] == "succeeded"
+        assert first["template_id"] == "light"
+        assert first["concurrency"] == 2
+        assert first["cache_hit"] is False
+        assert first["actual_months"] >= 3
+        assert first["stocks"] == 4
+        assert first["duration_ms"] > 0
+
+        # Ensure benchmark never polluted real factors.db.
+        with reg.catalog(tmp_path) as db:
+            assert db.execute("SELECT count(*) FROM factors").fetchone()[0] == 0
+
+        # Warm the shared cache and run heavy benchmark; cache_hit should become True.
+        warm_cache(tmp_path, {"adj_close", "volume"})
+        res2 = client.post(
+            URL + "/benchmark/run",
+            json={
+                "template_id": "heavy",
+                "months": 12,
+                "concurrency": 1,
+                "include_write": False,
+            },
+        )
+        assert res2.status_code == 202
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            cur = client.get(URL + "/benchmark").json()
+            if cur["active"] is None and len(cur["history"]) >= 2:
+                break
+            time.sleep(0.05)
+        second = cur["history"][0]
+        assert second["state"] == "succeeded"
+        assert second["template_id"] == "heavy"
+        assert second["cache_hit"] is True
+        assert cur["cache"]["exists"] is True and cur["cache"]["fresh"] is True
+
+        # Cancel when idle is safe and returns snapshot.
+        assert client.post(URL + "/benchmark/cancel").status_code == 202

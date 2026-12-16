@@ -7,6 +7,7 @@ const PythonEditor = defineAsyncComponent(
 );
 
 import FactorMeter from "../components/FactorMeter.vue";
+import FactorBenchmark from "../components/FactorBenchmark.vue";
 import ReferenceList from "../components/ReferenceList.vue";
 import VersionPicker from "../components/VersionPicker.vue";
 import TopologyGraph from "../components/TopologyGraph.vue";
@@ -77,7 +78,8 @@ const name = ref("20 日动量"),
 const editing = ref(true),
   busy = ref(false),
   error = ref(""),
-  notice = ref("");
+  notice = ref(""),
+  benchmarkOpen = ref(false);
 const report = ref<Validation>(),
   syntax = ref("");
 const mode = ref<"market" | "series">("market"),
@@ -789,6 +791,11 @@ onUnmounted(() => {
         保存算子
       </button>
     </dialog>
+    <FactorBenchmark
+      :open="benchmarkOpen"
+      :ready="status?.ready"
+      @close="benchmarkOpen = false"
+    />
     <header class="heading">
       <div>
         <h1>因子研究</h1>
@@ -804,6 +811,12 @@ onUnmounted(() => {
               ? "行情就绪至 " + formatDate(status.latest_available)
               : "行情待补齐"
           }}</span><button
+          class="outline"
+          :disabled="busy"
+          @click="benchmarkOpen = true"
+        >
+          性能基准</button
+        ><button
           class="outline"
           :disabled="busy"
           @click="run(openOps)"

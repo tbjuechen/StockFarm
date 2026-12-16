@@ -1,0 +1,740 @@
+"""Live worker load telemetry and isolated temporary factor benchmarks."""
+
+import asyncio
+import json
+import os
+import signal
+import sqlite3
+import tempfile
+import time
+from bisect import bisect_left
+from collections import deque
+from contextlib import ExitStack, suppress
+from dataclasses import dataclass
+from pathlib import Path
+from time import monotonic, perf_counter
+from uuid import uuid4
+
+import psutil
+import zstandard as zstd
+
+from stockfarm.services.processes.performance import database_bytes
+from stockfarm.storage.repositories import factors as registry
+from stockfarm.storage.repositories import tiles
+from stockfarm.storage.repositories.bars.daily import store
+from stockfarm.storage.repositories.changes import cursor
+
+from . import panel_cache
+from .calculate import evaluate
+from .formula import FIELDS, parse
+from .identity import listings
+from .market import Market, calendar, checked_days
+
+
+@dataclass(frozen=True)
+class BenchmarkTemplate:
+    id: str
+    level: str
+    name: str
+    formula: str
+    description: str
+
+    def serialize(self) -> dict[str, object]:
+        tree = parse(self.formula)
+        return {
+            "id": self.id,
+            "level": self.level,
+            "name": self.name,
+            "formula": self.formula,
+            "description": self.description,
+            "history": tree.history,
+            "fields": sorted(tree.names.intersection(FIELDS)),
+            "cross": tree.cross,
+        }
+
+
+TEMPLATES: dict[str, BenchmarkTemplate] = {
+    t.id: t
+    for t in (
+        BenchmarkTemplate(
+            id="light",
+            level="轻度",
+            name="轻度 · 20 日滞后动量",
+            formula="RET(adj_close, 20)",
+            description="纯向量化滞后收益率，低 CPU 占用，用于测量行情读取、解压与分块写盘基线。",
+        ),
+        BenchmarkTemplate(
+            id="medium",
+            level="中度",
+            name="中度 · 双均线偏离截面排名",
+            formula="RANK(MA(adj_close, 20) / MA(adj_close, 60) - 1)",
+            description="20/60 日滚动均线叠加全市场截面排名，代表典型量价截面因子的综合负载。",
+        ),
+        BenchmarkTemplate(
+            id="heavy",
+            level="重度",
+            name="重度 · 双层 60 日量价相关时序排名",
+            formula="RANK(TS_RANK(CORR(RET(adj_close, 1), volume, 60), 60))",
+            description="60 日量价滚动相关再套 60 日时序排名与截面排名，高 CPU 密集型极限压测。",
+        ),
+    )
+}
+
+
+def _now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def _emit(payload: dict[str, object]) -> None:
+    print("SF_EVENT", json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+def run_worker_benchmark(root: Path, payload: dict[str, object]) -> dict[str, object]:
+    """Execute one isolated benchmark pass inside a worker subprocess."""
+    formula = str(payload["formula"])
+    month_limit = int(payload.get("months") or 0)
+    include_write = bool(payload.get("include_write", True))
+    temp_dir = Path(str(payload["temp_dir"]))
+    tree = parse(formula)
+    fields = tree.names.intersection(FIELDS)
+
+    total_start = perf_counter()
+    read_s = 0.0
+    eval_s = 0.0
+    write_s = 0.0
+    total_days = 0
+    stocks = 0
+    cache_hit = False
+
+    with store(root) as market, ExitStack() as stack:
+        market.execute("PRAGMA cache_size=-131072")
+        market.execute("PRAGMA mmap_size=268435456")
+        market.execute("BEGIN")
+        days = checked_days(market)
+        state = cursor(market)
+
+        groups: dict[int, list[int]] = {}
+        for d in days:
+            groups.setdefault(d // 100, []).append(d)
+        all_months = list(groups.keys())
+        target_months = (
+            all_months[-month_limit:]
+            if month_limit > 0 and len(all_months) > month_limit
+            else all_months
+        )
+        total = len(target_months)
+
+        _emit(
+            {
+                "kind": "bench_progress",
+                "done": 0,
+                "total": total,
+                "month": target_months[0] if target_months else None,
+                "phase": "prepare",
+            }
+        )
+
+        reader = None
+        cached = None
+        slots_map = None
+        with suppress(sqlite3.Error, OSError), registry.catalog(root) as db:
+            slots_map = dict(
+                db.execute("SELECT security_id,slot_id FROM security_slots")
+            )
+        active_sec = {s.security for s in listings(market)}
+        if slots_map and active_sec.issubset(slots_map):
+            candidate = stack.enter_context(
+                panel_cache.preview_reader(
+                    root, state, days, max(slots_map.values()) + 1, fields
+                )
+            )
+            if candidate is not None:
+                cached = candidate
+                cache_hit = True
+        if cached is None:
+            reader = Market(market, days, fields, slots=slots_map or None)
+
+        out = None
+        compressor = None
+        if include_write:
+            out = stack.enter_context(tiles.blocks(temp_dir, registry.uid(), True))
+            stack.enter_context(out)
+            compressor = zstd.ZstdCompressor(level=1, threads=0)
+
+        tail = None
+        previous = None
+        last_sent = 0.0
+
+        def _maybe_report(done: int, month: int, phase: str, force: bool = False):
+            nonlocal last_sent
+            now = monotonic()
+            if not force and now - last_sent < 0.2:
+                return
+            last_sent = now
+            _emit(
+                {
+                    "kind": "bench_progress",
+                    "done": done,
+                    "total": total,
+                    "month": month,
+                    "phase": phase,
+                }
+            )
+
+        for count, month in enumerate(target_months, 1):
+            dates = groups[month]
+            chunk = dates
+            if previous is None:
+                first = bisect_left(days, dates[0])
+                chunk = days[max(0, first - tree.history) : first] + dates
+                tail = None
+
+            t0 = perf_counter()
+            if cached is not None:
+                inputs, mask = cached.read(chunk)
+            else:
+                inputs, mask = reader.read(chunk)
+            read_s += perf_counter() - t0
+            stocks = mask.shape[1]
+
+            if tail and tree.history:
+                prev_inputs, prev_mask = tail
+                import numpy as np
+
+                tail = (
+                    {
+                        k: (
+                            np.concatenate([prev_inputs[k][0][-tree.history :], v]),
+                            np.concatenate([prev_inputs[k][1][-tree.history :], w]),
+                        )
+                        for k, (v, w) in inputs.items()
+                    },
+                    np.concatenate([prev_mask[-tree.history :], mask]),
+                )
+            else:
+                tail = (inputs, mask)
+
+            eval_start = len(tail[1]) - len(dates)
+            t1 = perf_counter()
+            values, why = evaluate(
+                tree,
+                *tail,
+                start=eval_start,
+                progress=lambda label, sd, st, _c=count - 1, _m=month: _maybe_report(
+                    _c, _m, f"计算 {label} ({sd}/{st})"
+                ),
+            )
+            values, why = values[-len(dates) :], why[-len(dates) :]
+            eval_s += perf_counter() - t1
+
+            t2 = perf_counter()
+            stats = tiles.summary(dates, values, why, mask[-len(dates) :])
+            if out is not None:
+                block = registry.uid()
+                tiles.save(
+                    out, block, stats, values, why, compressor=compressor, commit=False
+                )
+                tiles.verify(out, block, stats)
+            write_s += perf_counter() - t2
+
+            total_days += len(dates)
+            previous = month
+            _maybe_report(count, month, "done", force=count in (1, total))
+
+    result = {
+        "kind": "bench_result",
+        "cache_hit": cache_hit,
+        "months": len(target_months),
+        "days": total_days,
+        "stocks": stocks,
+        "read_ms": round(read_s * 1000, 1),
+        "eval_ms": round(eval_s * 1000, 1),
+        "write_ms": round(write_s * 1000, 1),
+        "total_ms": round((perf_counter() - total_start) * 1000, 1),
+    }
+    _emit(result)
+    return result
+
+
+class ProcessSampler:
+    """Non-blocking per-PID CPU% and RSS sampler backed by monotonic deltas."""
+
+    def __init__(self) -> None:
+        self._prev: dict[tuple[int, float], tuple[float, float]] = {}
+
+    def sample(self, pids: list[int]) -> dict[int, dict[str, object]]:
+        now = monotonic()
+        result: dict[int, dict[str, object]] = {}
+        seen: set[tuple[int, float]] = set()
+        for pid in pids:
+            try:
+                proc = psutil.Process(pid)
+                with proc.oneshot():
+                    key = (pid, proc.create_time())
+                    cpu_times = proc.cpu_times()
+                    cpu_total = cpu_times.user + cpu_times.system
+                    rss = proc.memory_info().rss
+                    threads = proc.num_threads()
+            except (psutil.Error, OSError):
+                continue
+            seen.add(key)
+            cpu_pct: float | None = None
+            prev = self._prev.get(key)
+            if prev is not None:
+                dt = now - prev[0]
+                if dt > 0.05:
+                    cpu_pct = round(max(0.0, (cpu_total - prev[1]) / dt * 100.0), 1)
+            self._prev[key] = (now, cpu_total)
+            result[pid] = {
+                "cpu_percent": cpu_pct,
+                "rss": rss,
+                "threads": threads,
+            }
+        # Prune exited process keys to prevent unbounded growth.
+        for key in list(self._prev):
+            if key not in seen and now - self._prev[key][0] > 30:
+                self._prev.pop(key, None)
+        return result
+
+
+def cache_status(root: Path) -> dict[str, object]:
+    """Read-only summary of the shared columnar panel cache (_market.db)."""
+    cache_file = panel_cache.path(root)
+    if not cache_file.exists():
+        return {
+            "exists": False,
+            "bytes": 0,
+            "fresh": False,
+            "months": 0,
+            "mult_ready_months": 0,
+            "fields": [],
+            "width": 0,
+        }
+    size = database_bytes(cache_file) or 0
+    info: dict[str, object] = {
+        "exists": True,
+        "bytes": size,
+        "fresh": False,
+        "months": 0,
+        "mult_ready_months": 0,
+        "fields": [],
+        "width": 0,
+    }
+    try:
+        with panel_cache._connect(root, write=False) as db:
+            meta = db.execute(
+                "SELECT cursor,first_date,last_date,width FROM meta WHERE singleton=1"
+            ).fetchone()
+            months_count = db.execute("SELECT count(*) FROM months").fetchone()[0]
+            mult_ready = db.execute(
+                "SELECT count(*) FROM months WHERE mult_ready=1 AND mult_zstd IS NOT NULL"
+            ).fetchone()[0]
+            cached_fields = [
+                row[0]
+                for row in db.execute(
+                    "SELECT DISTINCT field FROM fields ORDER BY field"
+                )
+            ]
+            info.update(
+                months=months_count,
+                mult_ready_months=mult_ready,
+                fields=cached_fields,
+                width=meta[3] if meta else 0,
+            )
+            if meta:
+                with store(root) as market:
+                    market.execute("BEGIN")
+                    info["fresh"] = meta[0] == json.dumps(cursor(market))
+    except (ValueError, sqlite3.Error, OSError):
+        pass
+    return info
+
+
+def queue_status(root: Path) -> dict[str, int]:
+    counts = {"running": 0, "queued": 0, "blocked": 0, "committing": 0, "failed": 0}
+    try:
+        with registry.catalog(root) as db:
+            for state, total in db.execute(
+                """SELECT j.state, count(*) FROM factor_jobs j
+                WHERE j.rowid IN (SELECT max(rowid) FROM factor_jobs GROUP BY version_id)
+                GROUP BY j.state"""
+            ):
+                if state in counts:
+                    counts[state] = total
+    except (sqlite3.Error, OSError):
+        pass
+    return counts
+
+
+async def _kill_process(proc: asyncio.subprocess.Process) -> None:
+    if proc.returncode is not None:
+        return
+    with suppress(ProcessLookupError, OSError):
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    with suppress(Exception):
+        await proc.wait()
+
+
+class FactorBenchmark:
+    """Manage live worker telemetry and one active temporary benchmark run."""
+
+    def __init__(self, worker) -> None:
+        self.worker = worker
+        self.sampler = ProcessSampler()
+        self.active: dict[str, object] | None = None
+        self.history: deque[dict[str, object]] = deque(maxlen=10)
+        self._task: asyncio.Task | None = None
+        self._procs: list[asyncio.subprocess.Process] = []
+        self._cancel_event: asyncio.Event | None = None
+
+    def is_running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def snapshot(self) -> dict[str, object]:
+        slots = self.worker.slot_snapshot()
+        pids = [s["pid"] for s in slots if s.get("pid") and s.get("alive")]
+        if self.active is not None:
+            for item in self.active["workers"]:
+                if item.get("pid") and item.get("state") == "running":
+                    pids.append(item["pid"])
+        metrics = self.sampler.sample(pids)
+        for slot in slots:
+            pid = slot.get("pid")
+            stat = metrics.get(pid) if pid else None
+            slot["cpu_percent"] = stat["cpu_percent"] if stat else None
+            slot["rss"] = stat["rss"] if stat else None
+            slot["threads"] = stat["threads"] if stat else None
+
+        active_copy = None
+        if self.active is not None:
+            workers_view = []
+            for item in self.active["workers"]:
+                pid = item.get("pid")
+                stat = metrics.get(pid) if pid else None
+                workers_view.append(
+                    {
+                        **item,
+                        "cpu_percent": stat["cpu_percent"] if stat else None,
+                        "rss": stat["rss"] if stat else None,
+                    }
+                )
+            active_copy = {
+                **self.active,
+                "elapsed_ms": max(0, _now_ms() - int(self.active["started_at"])),
+                "workers": workers_view,
+            }
+
+        perf = self.worker.manager.performance.snapshot()
+        return {
+            "system": {
+                "cpu_count": os.cpu_count() or 1,
+                "cpu": perf.get("cpu") if perf else None,
+                "memory": perf.get("memory") if perf else None,
+                "memory_total": perf.get("memory_total") if perf else None,
+                "service_cpu": perf.get("service_cpu") if perf else None,
+                "service_rss": perf.get("rss") if perf else None,
+            },
+            "pool": {
+                "pool_size": self.worker.pool_size,
+                "idle_timeout": self.worker.idle_timeout,
+                "auto": self.worker.auto,
+                "busy": self.worker.busy(),
+                "slots": slots,
+            },
+            "queue": queue_status(self.worker.root),
+            "cache": cache_status(self.worker.root),
+            "templates": [t.serialize() for t in TEMPLATES.values()],
+            "active": active_copy,
+            "history": list(self.history),
+        }
+
+    async def start(
+        self,
+        template_id: str,
+        *,
+        months: int = 12,
+        concurrency: int | None = None,
+        include_write: bool = True,
+    ) -> dict[str, object]:
+        if template_id not in TEMPLATES:
+            raise ValueError("未知压测模板")
+        if months not in (0, 12, 36, 60):
+            raise ValueError("历史范围仅支持 12、36、60 个月或全历史")
+        if self.is_running():
+            raise ValueError("已有压测正在运行，请等待完成或先停止")
+        if self.worker.busy():
+            raise ValueError("行情正在更新，请稍后再试")
+        with store(self.worker.root) as db:
+            db.execute("BEGIN")
+            status = calendar(db)[1]
+            if not status["ready"]:
+                raise ValueError(status["message"])
+
+        tpl = TEMPLATES[template_id]
+        workers_n = (
+            self.worker.pool_size
+            if concurrency is None
+            else max(1, min(8, int(concurrency)))
+        )
+        run_id = uuid4().hex[:12]
+        started_at = _now_ms()
+        self._cancel_event = asyncio.Event()
+        self.active = {
+            "id": run_id,
+            "state": "running",
+            "template_id": tpl.id,
+            "template_name": tpl.name,
+            "level": tpl.level,
+            "formula": tpl.formula,
+            "months": months,
+            "concurrency": workers_n,
+            "include_write": include_write,
+            "started_at": started_at,
+            "overall_percent": 0.0,
+            "peak_rss": 0,
+            "peak_cpu": 0.0,
+            "workers": [
+                {
+                    "index": i + 1,
+                    "pid": None,
+                    "state": "starting",
+                    "done": 0,
+                    "total": 0,
+                    "percent": 0.0,
+                    "month": None,
+                    "phase": "启动中",
+                }
+                for i in range(workers_n)
+            ],
+        }
+        self._task = asyncio.create_task(
+            self._run_suite(tpl, months, workers_n, include_write, run_id, started_at)
+        )
+        return self.snapshot()
+
+    async def cancel(self) -> dict[str, object]:
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        for proc in list(self._procs):
+            await _kill_process(proc)
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+        return self.snapshot()
+
+    async def _run_suite(
+        self,
+        tpl: BenchmarkTemplate,
+        months: int,
+        concurrency: int,
+        include_write: bool,
+        run_id: str,
+        started_at: int,
+    ) -> None:
+        from stockfarm.workers.factors.scheduler import COMMAND
+
+        started_perf = perf_counter()
+        peak_rss = 0
+        peak_cpu = 0.0
+        results: list[dict[str, object]] = []
+        error_msg = ""
+        cancelled = False
+
+        async def _monitor():
+            nonlocal peak_rss, peak_cpu
+            while True:
+                pids = [p.pid for p in self._procs if p.returncode is None and p.pid]
+                if pids:
+                    stats = self.sampler.sample(pids)
+                    rss_sum = sum(int(s["rss"]) for s in stats.values())
+                    cpu_sum = sum(
+                        float(s["cpu_percent"])
+                        for s in stats.values()
+                        if s["cpu_percent"] is not None
+                    )
+                    peak_rss = max(peak_rss, rss_sum)
+                    peak_cpu = max(peak_cpu, round(cpu_sum, 1))
+                    if self.active is not None:
+                        self.active["peak_rss"] = peak_rss
+                        self.active["peak_cpu"] = peak_cpu
+                await asyncio.sleep(0.25)
+
+        def _update_overall() -> None:
+            if self.active is None:
+                return
+            items = self.active["workers"]
+            totals = sum(int(w["total"]) for w in items)
+            dones = sum(int(w["done"]) for w in items)
+            if totals > 0:
+                self.active["overall_percent"] = min(
+                    100.0, round(dones * 100.0 / totals, 1)
+                )
+
+        async def _run_one(index: int, temp_dir: str) -> dict[str, object]:
+            proc = await asyncio.create_subprocess_exec(
+                *COMMAND,
+                "benchmark",
+                env=self.worker.env,
+                start_new_session=os.name == "posix",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            self._procs.append(proc)
+            if self.active is not None:
+                slot_info = self.active["workers"][index]
+                slot_info["pid"] = proc.pid
+                slot_info["state"] = "running"
+                slot_info["phase"] = "准备数据"
+            payload = {
+                "formula": tpl.formula,
+                "months": months,
+                "include_write": include_write,
+                "temp_dir": temp_dir,
+                "worker_index": index,
+            }
+            assert proc.stdin is not None and proc.stdout is not None
+            proc.stdin.write(json.dumps(payload).encode())
+            await proc.stdin.drain()
+            proc.stdin.close()
+
+            outcome: dict[str, object] | None = None
+            last_error = ""
+            async for raw in proc.stdout:
+                text = raw.decode(errors="replace").strip()
+                if not text.startswith("SF_EVENT "):
+                    if text:
+                        last_error = text
+                    continue
+                event = json.loads(text.removeprefix("SF_EVENT "))
+                kind = event.get("kind")
+                if kind == "bench_progress" and self.active is not None:
+                    slot_info = self.active["workers"][index]
+                    done = int(event.get("done") or 0)
+                    total = int(event.get("total") or 0)
+                    slot_info["done"] = done
+                    slot_info["total"] = total
+                    slot_info["month"] = event.get("month")
+                    slot_info["phase"] = event.get("phase") or ""
+                    slot_info["percent"] = (
+                        min(100.0, round(done * 100.0 / total, 1)) if total else 0.0
+                    )
+                    _update_overall()
+                elif kind == "bench_result":
+                    outcome = event
+                elif kind == "error":
+                    last_error = str(event.get("message") or "压测执行失败")
+            code = await proc.wait()
+            if self.active is not None:
+                self.active["workers"][index]["state"] = (
+                    "succeeded" if code == 0 and outcome is not None else "failed"
+                )
+            if code != 0 or outcome is None:
+                raise RuntimeError(last_error or f"压测子进程退出码 {code}")
+            return outcome
+
+        monitor_task: asyncio.Task | None = None
+        try:
+            async with self.worker.readers.read():
+                with tempfile.TemporaryDirectory(prefix="stockfarm-bench-") as tmp_dir:
+                    monitor_task = asyncio.create_task(_monitor())
+                    worker_tasks = [
+                        asyncio.create_task(_run_one(i, tmp_dir))
+                        for i in range(concurrency)
+                    ]
+                    results = await asyncio.gather(*worker_tasks)
+        except asyncio.CancelledError:
+            cancelled = True
+            for proc in list(self._procs):
+                await _kill_process(proc)
+        except (
+            RuntimeError,
+            ValueError,
+            OSError,
+            sqlite3.Error,
+            json.JSONDecodeError,
+        ) as exc:
+            error_msg = str(exc) or "压测执行失败"
+            for proc in list(self._procs):
+                await _kill_process(proc)
+        finally:
+            if monitor_task is not None:
+                monitor_task.cancel()
+                await asyncio.gather(monitor_task, return_exceptions=True)
+            self._procs.clear()
+            duration_s = max(0.001, perf_counter() - started_perf)
+            duration_ms = round(duration_s * 1000, 1)
+            finished_at = _now_ms()
+            if results and not cancelled and not error_msg:
+                total_months = sum(int(r["months"]) for r in results)
+                actual_months = int(results[0]["months"])
+                days_count = int(results[0]["days"])
+                stocks_count = int(results[0]["stocks"])
+                read_ms = round(
+                    sum(float(r["read_ms"]) for r in results) / len(results), 1
+                )
+                eval_ms = round(
+                    sum(float(r["eval_ms"]) for r in results) / len(results), 1
+                )
+                write_ms = round(
+                    sum(float(r["write_ms"]) for r in results) / len(results), 1
+                )
+                total_cells = sum(int(r["days"]) * int(r["stocks"]) for r in results)
+                record = {
+                    "id": run_id,
+                    "state": "succeeded",
+                    "template_id": tpl.id,
+                    "template_name": tpl.name,
+                    "level": tpl.level,
+                    "formula": tpl.formula,
+                    "months": months,
+                    "actual_months": actual_months,
+                    "days": days_count,
+                    "stocks": stocks_count,
+                    "concurrency": concurrency,
+                    "include_write": include_write,
+                    "cache_hit": all(bool(r["cache_hit"]) for r in results),
+                    "started_at": started_at,
+                    "finished_at": finished_at,
+                    "duration_ms": duration_ms,
+                    "read_ms": read_ms,
+                    "eval_ms": eval_ms,
+                    "write_ms": write_ms,
+                    "months_per_sec": round(total_months / duration_s, 1),
+                    "kcells_per_sec": round(total_cells / duration_s / 1000.0, 1),
+                    "peak_rss": peak_rss,
+                    "peak_cpu": peak_cpu,
+                    "error": None,
+                }
+            else:
+                record = {
+                    "id": run_id,
+                    "state": "cancelled" if cancelled else "failed",
+                    "template_id": tpl.id,
+                    "template_name": tpl.name,
+                    "level": tpl.level,
+                    "formula": tpl.formula,
+                    "months": months,
+                    "actual_months": 0,
+                    "days": 0,
+                    "stocks": 0,
+                    "concurrency": concurrency,
+                    "include_write": include_write,
+                    "cache_hit": False,
+                    "started_at": started_at,
+                    "finished_at": finished_at,
+                    "duration_ms": duration_ms,
+                    "read_ms": 0.0,
+                    "eval_ms": 0.0,
+                    "write_ms": 0.0,
+                    "months_per_sec": 0.0,
+                    "kcells_per_sec": 0.0,
+                    "peak_rss": peak_rss,
+                    "peak_cpu": peak_cpu,
+                    "error": "已手动停止" if cancelled else error_msg,
+                }
+            self.history.appendleft(record)
+            self.active = None

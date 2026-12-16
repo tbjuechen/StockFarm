@@ -73,6 +73,13 @@ class Job(BaseModel):
     mode: Literal["incremental", "full", "resume"] = "incremental"
 
 
+class BenchmarkRequest(BaseModel):
+    template_id: Literal["light", "medium", "heavy"] = "medium"
+    months: Literal[0, 12, 36, 60] = 12
+    concurrency: int | None = Field(default=None, ge=1, le=8)
+    include_write: bool = True
+
+
 @router.get("/readiness")
 def readiness(request: Request):
     worker = request.app.state.factors
@@ -316,6 +323,29 @@ def topology(request: Request, key: str, version_id: str | None = None):
 
         add(tree, "factor:" + key)
         return {"root": nodes[0], "nodes": nodes, "edges": edges}
+
+
+@router.get("/benchmark")
+async def benchmark_status(request: Request):
+    worker = request.app.state.factors
+    return await asyncio.to_thread(worker.benchmark.snapshot)
+
+
+@router.post("/benchmark/run", status_code=202)
+async def benchmark_run(request: Request, body: BenchmarkRequest):
+    worker = request.app.state.factors
+    return await worker.benchmark.start(
+        body.template_id,
+        months=body.months,
+        concurrency=body.concurrency,
+        include_write=body.include_write,
+    )
+
+
+@router.post("/benchmark/cancel", status_code=202)
+async def benchmark_cancel(request: Request):
+    worker = request.app.state.factors
+    return await worker.benchmark.cancel()
 
 
 @router.get("/jobs/{job}")
