@@ -6,8 +6,6 @@ import os
 import pickle
 import sqlite3
 import sys
-
-from stockfarm.workers.pipe import write_all
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
@@ -26,6 +24,7 @@ from stockfarm.storage.repositories.bars.archive import (
 from stockfarm.storage.repositories.bars.daily import save_batch, save_day, store
 from stockfarm.storage.repositories.bars.qlib import import_group
 from stockfarm.storage.repositories.bars.stocks import Coverage
+from stockfarm.workers.pipe import write_all
 
 _TYPES = {
     (cls.__module__, cls.__name__): cls

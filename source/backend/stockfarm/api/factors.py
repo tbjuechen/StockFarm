@@ -80,6 +80,7 @@ def readiness(request: Request):
 
 def check_ready(worker):
     with store(worker.root) as db:
+        db.execute("BEGIN")
         status = calendar(db)[1]
         if not status["ready"]:
             raise ValueError(status["message"])
@@ -160,7 +161,8 @@ async def preview(request: Request, body: Preview):
         raise HTTPException(429, "试算繁忙")
     body.formula = operators.expand(body.formula, operators.read(worker.root))
     validate(request, body)
-    return await worker.preview(body.model_dump())
+    async with worker.readers:
+        return await worker.preview(body.model_dump())
 
 
 @router.get("")
@@ -384,13 +386,23 @@ async def gc(request: Request, execute: bool = False):
 async def reconcile(request: Request):
     worker = request.app.state.factors
     await asyncio.to_thread(check_ready, worker)
-    async with worker.lock:
+    async with worker.lock, worker.readers:
         await asyncio.to_thread(panel_cache.remove_files, worker.root)
         with reg.catalog(worker.root, True) as db:
-            jobs = [
-                reg.enqueue(db, row[0], "full")
-                for row in db.execute("SELECT id FROM factor_versions ORDER BY rowid")
-            ]
+            jobs = []
+            for (version,) in db.execute(
+                "SELECT id FROM factor_versions ORDER BY rowid"
+            ):
+                existing = db.execute(
+                    "SELECT id FROM factor_jobs WHERE version_id=? AND state IN ('queued','blocked') ORDER BY rowid DESC LIMIT 1",
+                    (version,),
+                ).fetchone()
+                if existing:
+                    job = existing[0]
+                    db.execute("UPDATE factor_jobs SET mode='full' WHERE id=?", (job,))
+                else:
+                    job = reg.enqueue(db, version, "full")
+                jobs.append(job)
     worker.wake.set()
     return {"jobs": jobs}
 

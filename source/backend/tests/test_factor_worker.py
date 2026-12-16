@@ -285,3 +285,70 @@ def test_parallel_full_rebuilds_with_distinct_cached_fields(tmp_path, monkeypatc
             await worker.close_pool()
 
     asyncio.run(run())
+
+
+def test_claim_keeps_latest_job_and_respects_cancellation(tmp_path):
+    from stockfarm.workers.factors.scheduler import claim_jobs
+
+    populate(tmp_path)
+    with reg.catalog(tmp_path, True) as db:
+        item = reg.register(db, "price", "price", "close", {})
+        newer = reg.enqueue(db, item["version_id"], "full")
+    jobs, _, _ = claim_jobs(tmp_path, True)
+    assert [job["job_id"] for job in jobs] == [newer]
+    with reg.catalog(tmp_path, True) as db:
+        assert reg.job_info(db, item["job_id"])["state"] == "cancelled"
+        db.execute(
+            "UPDATE factor_jobs SET state='cancelled',target=NULL WHERE id=?", (newer,)
+        )
+    assert not claim_jobs(tmp_path, True)[0]
+
+
+def test_retry_is_bounded_and_cancel_has_priority(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    import asyncio
+    from types import SimpleNamespace
+
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+    from stockfarm.workers.factors.scheduler import FactorWorker, next_job
+    from stockfarm.workers.metadata.scheduler import MetadataScheduler
+
+    populate(tmp_path)
+    with reg.catalog(tmp_path, True) as db:
+        reg.register(db, "price", "price", "close", {})
+
+    async def exercise():
+        manager = ProcessManager(History(tmp_path / "system.db"))
+        worker = FactorWorker(MetadataScheduler(manager), workers=1)
+        child = SimpleNamespace(returncode=1)
+        cancelling = False
+
+        async def fail(run, *args, **kwargs):
+            run.error_code = "STALE_INPUT"
+            if cancelling:
+                run.cancel()
+            run.finish("failed", "stale snapshot")
+
+        monkeypatch.setattr(manager, "execute", fail)
+        job = next_job(tmp_path, False)
+        for attempt in range(4):
+            await worker.execute(job, child)
+            with reg.catalog(tmp_path) as db:
+                assert reg.job_info(db, job["job_id"])["state"] == (
+                    "queued" if attempt < 3 else "failed"
+                )
+            if attempt < 3:
+                assert worker.retries[job["job_id"]][1] > time.monotonic()
+        assert not worker.retries
+        with reg.catalog(tmp_path, True) as db:
+            db.execute(
+                "UPDATE factor_jobs SET state='queued' WHERE id=?", (job["job_id"],)
+            )
+        cancelling = True
+        await worker.execute(job, child)
+        with reg.catalog(tmp_path) as db:
+            assert reg.job_info(db, job["job_id"])["state"] == "cancelled"
+        assert not worker.retries
+
+    asyncio.run(exercise())

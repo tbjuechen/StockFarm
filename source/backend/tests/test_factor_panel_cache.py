@@ -112,7 +112,7 @@ def test_panel_cache_recovery_waits_for_existing_connections(tmp_path, monkeypat
     monkeypatch.setattr(panel_cache, "LOCK_TIMEOUT", 0.05)
     with panel_cache._connect(tmp_path):
         with panel_cache._connect(tmp_path, write=True) as writer:
-            writer.execute("PRAGMA user_version=2")
+            writer.execute(f"PRAGMA user_version={panel_cache.SCHEMA + 1}")
         with pytest.raises(sqlite3.OperationalError, match="locked"):
             warm_cache(tmp_path, {"volume"})
         assert cache.stat().st_ino == inode
@@ -182,8 +182,8 @@ def test_rebuild_between_sync_and_snapshot_retries(tmp_path, monkeypatch):
     original_sync = panel_cache.sync
     calls = []
 
-    def interleave(root, market, days, state, mapping, names, *, force=False):
-        original_sync(root, market, days, state, mapping, names, force=force)
+    def interleave(root, market, days, state, mapping, names, *, force=False, **kwargs):
+        original_sync(root, market, days, state, mapping, names, force=force, **kwargs)
         calls.append(force)
         if len(calls) == 1:
             original_sync(root, market, days, state, mapping, {"volume"}, force=True)
@@ -232,3 +232,53 @@ def test_preview_falls_back_when_snapshot_lacks_fields(tmp_path):
         ) as reader:
             assert reader is None
     assert preview(tmp_path, "RANK(adj_close)") == expected
+
+
+def test_old_snapshot_cannot_regress_shared_cache(tmp_path):
+    from stockfarm.services.factors.errors import RetryableFactorError
+
+    sample(tmp_path, 4, 70)
+    warm_cache(tmp_path, {"close"})
+    with store(tmp_path) as market, reg.catalog(tmp_path) as db:
+        market.execute("BEGIN")
+        days = checked_days(market)
+        state = cursor(market)
+        mapping = dict(db.execute("SELECT security_id,slot_id FROM security_slots"))
+        with store(tmp_path) as newer, newer:
+            newer.execute("BEGIN IMMEDIATE")
+            changed(newer, "prices", days[-1], days[-1])
+        warm_cache(tmp_path, {"close"})
+        with pytest.raises(RetryableFactorError, match="落后"):
+            panel_cache.sync(
+                tmp_path, market, days, state, mapping, {"close"}, force=True
+            )
+    with panel_cache._connect(tmp_path) as cache, store(tmp_path) as market:
+        import json
+
+        assert json.loads(
+            cache.execute("SELECT cursor FROM meta").fetchone()[0]
+        ) == cursor(market)
+
+
+def test_prepared_full_jobs_share_one_refresh(tmp_path, monkeypatch):
+    sample(tmp_path, 4, 70)
+    with reg.catalog(tmp_path, True) as db:
+        factors = [reg.register(db, key, key, "close", {}) for key in ("a", "b")]
+    for item in factors:
+        publish(tmp_path, start(tmp_path, item["job_id"]))
+    with reg.catalog(tmp_path, True) as db:
+        jobs = [reg.enqueue(db, item["version_id"], "full") for item in factors]
+    reads = []
+    original = panel_cache.Market.read_raw
+
+    def counted(*args, **kwargs):
+        reads.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(panel_cache.Market, "read_raw", counted)
+    warm_cache(tmp_path, {"close"}, jobs)
+    warmed = len(reads)
+    assert warmed > 0
+    for job in jobs:
+        publish(tmp_path, start(tmp_path, job))
+    assert len(reads) == warmed

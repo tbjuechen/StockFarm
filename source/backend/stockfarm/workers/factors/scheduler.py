@@ -8,6 +8,7 @@ import signal
 import sys
 from collections import deque
 from contextlib import suppress
+from time import monotonic
 
 from stockfarm.services.factors.engine import warm_cache
 from stockfarm.services.factors.formula import FIELDS, parse
@@ -44,6 +45,7 @@ def claim_jobs(root, auto, in_flight=frozenset(), limit=1):
         if not db.execute("SELECT 1 FROM factors LIMIT 1").fetchone():
             return [], set(), False
     with store(root) as market:
+        market.execute("BEGIN")
         status = calendar(market)[1]
         if not status["ready"]:
             return [], set(), False
@@ -55,9 +57,14 @@ def claim_jobs(root, auto, in_flight=frozenset(), limit=1):
         active = {
             v: j
             for v, j in db.execute(
-                "SELECT version_id,id FROM factor_jobs WHERE state IN ('queued','blocked') ORDER BY rowid DESC"
+                "SELECT version_id,id FROM factor_jobs WHERE state IN ('queued','blocked') ORDER BY rowid ASC"
             )
         }
+        for version, keep in active.items():
+            db.execute(
+                "UPDATE factor_jobs SET state='cancelled',error='已由更新任务替代' WHERE version_id=? AND state IN ('queued','blocked') AND id<>?",
+                (version, keep),
+            )
         chosen_ids: list[str] = []
         chosen_versions: set[str] = set()
         visiting: set[str] = set()
@@ -81,7 +88,7 @@ def claim_jobs(root, auto, in_flight=frozenset(), limit=1):
                 return
             if not job:
                 if db.execute(
-                    "SELECT 1 FROM factor_jobs WHERE version_id=? AND target=? AND state IN ('cancelled','failed') AND rowid=(SELECT max(rowid) FROM factor_jobs WHERE version_id=?)",
+                    "SELECT 1 FROM factor_jobs WHERE version_id=? AND (target=? OR target IS NULL) AND state IN ('cancelled','failed') AND rowid=(SELECT max(rowid) FROM factor_jobs WHERE version_id=?)",
                     (v, target, v),
                 ).fetchone():
                     return
@@ -98,7 +105,19 @@ def claim_jobs(root, auto, in_flight=frozenset(), limit=1):
                 if blocked_by is not None:
                     db.execute(
                         "UPDATE factor_jobs SET state='blocked',error=? WHERE id=?",
-                        ("等待上游 " + versions[blocked_by]["key"], job),
+                        (
+                            "等待上游 "
+                            + versions[blocked_by]["key"]
+                            + (
+                                "（上游已失败或取消，请重试上游）"
+                                if db.execute(
+                                    "SELECT 1 FROM factor_jobs WHERE version_id=? AND state IN ('failed','cancelled') AND rowid=(SELECT max(rowid) FROM factor_jobs WHERE version_id=?)",
+                                    (blocked_by, blocked_by),
+                                ).fetchone()
+                                else ""
+                            ),
+                            job,
+                        ),
                     )
                     return
                 if len(chosen_ids) < limit:
@@ -111,7 +130,7 @@ def claim_jobs(root, auto, in_flight=frozenset(), limit=1):
             finally:
                 visiting.discard(v)
 
-        roots = list(reversed(active))
+        roots = list(active)
         if auto:
             roots.extend(
                 v
@@ -168,6 +187,7 @@ class FactorWorker:
         self.scheduler = scheduler
         self.manager = scheduler.manager
         self.root = scheduler.path.parent
+        self.retries = {}
         self.auto = os.getenv("STOCKFARM_FACTOR_AUTO", "1") != "0"
         self.pool_size = max(
             1, min(8, workers if workers is not None else default_workers())
@@ -272,6 +292,7 @@ class FactorWorker:
                 raise ValueError(out.decode().strip())
             response = json.loads(out)
             with store(self.root) as db:
+                db.execute("BEGIN")
                 if self.busy() or response["input_cursor"] != cursor(db):
                     raise ValueError("行情已变化，请重新试算")
             return response
@@ -324,22 +345,34 @@ class FactorWorker:
             running: dict[asyncio.Task, tuple[int, str]] = {}
             try:
                 while True:
+                    self.wake.clear()
                     if free_slots and not self.busy():
                         jobs, needed_fields, need_force = await asyncio.to_thread(
                             claim_jobs,
                             self.root,
                             self.auto,
-                            frozenset(in_flight),
+                            frozenset(in_flight)
+                            | {
+                                v
+                                for _, until, v in self.retries.values()
+                                if until > monotonic()
+                            },
                             len(free_slots),
                         )
                         if jobs and not self.busy():
                             # Pre-sync columnar market cache once before fanning out
                             # concurrent read-only workers, avoiding write-lock contention.
-                            if len(jobs) > 1 and needed_fields and not need_force:
-                                with suppress(Exception):
-                                    await asyncio.to_thread(
-                                        warm_cache, self.root, needed_fields
+                            if needed_fields and (len(jobs) > 1 or need_force):
+                                await asyncio.to_thread(
+                                    warm_cache,
+                                    self.root,
+                                    needed_fields,
+                                    tuple(
+                                        j["job_id"] for j in jobs if j["mode"] == "full"
                                     )
+                                    if need_force
+                                    else (),
+                                )
                             for job in jobs:
                                 if self.busy():
                                     break
@@ -350,11 +383,26 @@ class FactorWorker:
                                     self.execute(job, child, slot)
                                 )
                                 running[task] = (slot, job["version_id"])
-                    if not running:
+                    delayed = [
+                        until
+                        for _, until, _ in self.retries.values()
+                        if until > monotonic()
+                    ]
+                    if not running and not delayed:
                         return
-                    done, _ = await asyncio.wait(
-                        running, return_when=asyncio.FIRST_COMPLETED
-                    )
+                    wake = asyncio.create_task(self.wake.wait())
+                    try:
+                        done, _ = await asyncio.wait(
+                            [*running, wake],
+                            return_when=asyncio.FIRST_COMPLETED,
+                            timeout=max(0, min(delayed) - monotonic())
+                            if delayed
+                            else None,
+                        )
+                        done.discard(wake)
+                    finally:
+                        wake.cancel()
+                        await asyncio.gather(wake, return_exceptions=True)
                     for task in done:
                         slot, version_id = running.pop(task)
                         in_flight.discard(version_id)
@@ -405,6 +453,7 @@ class FactorWorker:
             with reg.catalog(self.root, True) as db:
                 info = reg.job_info(db, job["job_id"])
                 if info["state"] == "succeeded":
+                    self.retries.pop(job["job_id"], None)
                     if run.state != "succeeded":
                         run.finish("succeeded", "已核实因子发布")
                 else:
@@ -419,10 +468,23 @@ class FactorWorker:
                         "SQLITE_LOCKED",
                     )
                     state = "failed"
-                    if interrupted or "offline" in self.scheduler.jobs or retryable:
-                        state = "queued"
-                    elif run.stop.is_set():
+                    if run.stop.is_set():
                         state = "cancelled"
+                    elif interrupted or "offline" in self.scheduler.jobs:
+                        state = "queued"
+                    elif retryable:
+                        attempts = self.retries.get(job["job_id"], (0, 0, ""))[0] + 1
+                        if attempts <= 3:
+                            self.retries[job["job_id"]] = (
+                                attempts,
+                                monotonic() + 0.5 * 2 ** (attempts - 1),
+                                job["version_id"],
+                            )
+                            state = "queued"
+                        else:
+                            error = "重试次数已达上限：" + (error or run.error_code)
+                    if state != "queued":
+                        self.retries.pop(job["job_id"], None)
                     db.execute(
                         "UPDATE factor_jobs SET state=?,error=? WHERE run_id=?",
                         (state, error if state == "failed" else None, run.id),

@@ -13,10 +13,11 @@ import zstandard as zstd
 from stockfarm.storage.repositories.changes import changes_since
 
 from .calculate import MISSING, OUTSIDE, UNVERIFIED, VALID
+from .errors import RetryableFactorError
 from .formula import QLIB_FIELDS
 from .market import PRICES, Market
 
-SCHEMA = 1
+SCHEMA = 2
 LOCK_TIMEOUT = 15
 
 
@@ -103,6 +104,10 @@ def _open(root: Path, write: bool = False):
                 last_date INTEGER NOT NULL,
                 width INTEGER NOT NULL
             ) STRICT;
+            CREATE TABLE IF NOT EXISTS refreshes (
+                job_id TEXT PRIMARY KEY,
+                cursor TEXT NOT NULL
+            ) STRICT;
             CREATE TABLE IF NOT EXISTS months (
                 month INTEGER PRIMARY KEY,
                 cols INTEGER NOT NULL,
@@ -160,6 +165,7 @@ def sync(
     names,
     *,
     force: bool = False,
+    refresh_ids=(),
 ):
     """Ensure _market.db matches `state` and holds all base fields in `names`."""
     needed_fields = sorted({x.removeprefix("adj_") for x in names})
@@ -175,8 +181,30 @@ def sync(
                 meta = db.execute(
                     "SELECT cursor,first_date,last_date,width FROM meta WHERE singleton=1"
                 ).fetchone()
+                if meta:
+                    previous = json.loads(meta[0])
+                    if all(
+                        a[0] == b[0] for a, b in zip(previous, state, strict=True)
+                    ) and any(
+                        a[1] > b[1] for a, b in zip(previous, state, strict=True)
+                    ):
+                        raise RetryableFactorError(
+                            "STALE_INPUT", "行情快照落后于共享缓存"
+                        )
+                prepared = bool(refresh_ids) and all(
+                    db.execute(
+                        "SELECT 1 FROM refreshes WHERE job_id=? AND cursor=?",
+                        (job, target_cursor),
+                    ).fetchone()
+                    for job in refresh_ids
+                )
                 changes = None
-                if not force and meta and meta[1] == days[0] and meta[3] <= width:
+                if (
+                    (not force or prepared)
+                    and meta
+                    and meta[1] == days[0]
+                    and meta[3] <= width
+                ):
                     if (
                         meta[0] == target_cursor
                         and meta[2] == days[-1]
@@ -353,6 +381,11 @@ def sync(
                         width=excluded.width""",
                     (target_cursor, days[0], days[-1], width),
                 )
+                db.execute("DELETE FROM refreshes WHERE cursor<>?", (target_cursor,))
+                db.executemany(
+                    "INSERT OR REPLACE INTO refreshes VALUES(?,?)",
+                    ((job, target_cursor) for job in refresh_ids),
+                )
                 db.commit()
             except Exception:
                 db.rollback()
@@ -384,17 +417,21 @@ def sync(
 
 
 @contextmanager
-def synced_reader(root, market, days, state, mapping, names, *, force=False):
+def synced_reader(
+    root, market, days, state, mapping, names, *, force=False, refresh_id=None
+):
     """Sync and pin a complete snapshot, retrying if a rebuild overtook the sync."""
     width = max(mapping.values()) + 1
-    while True:
-        sync(root, market, days, state, mapping, names, force=force)
+    for _ in range(3):
+        options = {"refresh_ids": (refresh_id,)} if refresh_id else {}
+        sync(root, market, days, state, mapping, names, force=force, **options)
         force = False
         with CachedMarketReader(root, names, width) as reader:
             if not reader.is_fresh(state, days):
                 continue
             yield reader
             return
+    raise RetryableFactorError("STALE_INPUT", "共享缓存多次变化，等待重试")
 
 
 @contextmanager
@@ -408,7 +445,7 @@ def preview_reader(root, state, days, width, names):
             )
             if candidate.is_fresh(state, days):
                 reader = candidate
-        except (ValueError, sqlite3.DatabaseError):
+        except (ValueError, sqlite3.DatabaseError, zstd.ZstdError):
             pass
         yield reader
 

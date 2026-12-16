@@ -9,13 +9,12 @@ import logging
 import pickle
 import sqlite3
 import sys
-
-from stockfarm.workers.pipe import write_all
 from functools import partial
 
 from stockfarm.services.realtime.collector import MarketCollector
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.watchlists import priority_symbols
+from stockfarm.workers.pipe import write_all
 
 REPORT_EVERY = 1.0
 

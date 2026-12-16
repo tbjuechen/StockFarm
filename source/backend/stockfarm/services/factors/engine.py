@@ -14,19 +14,15 @@ from stockfarm.storage.repositories.changes import changes_since, cursor
 
 from . import panel_cache
 from .calculate import INVALID, OUTSIDE, REASONS, evaluate
+from .errors import RetryableFactorError
 from .formula import FIELDS, parse
 from .identity import code_at, identity, listings
 from .market import Market, checked_days
 
 
-class RetryableFactorError(ValueError):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
-
-
 def cursor_matches(root, state) -> bool:
     with store(root) as market:
+        market.execute("BEGIN")
         return state == cursor(market)
 
 
@@ -200,7 +196,7 @@ class BatchPanel:
         return self.inputs.copy(), self.mask
 
 
-def warm_cache(root, names):
+def warm_cache(root, names, full_jobs=()):
     """Synchronize _market.db once before fanning out multiple read-only workers."""
     with store(root) as market:
         market.execute("PRAGMA cache_size=-131072")
@@ -210,7 +206,16 @@ def warm_cache(root, names):
         state = cursor(market)
         with registry.catalog(root, True) as db:
             mapping = registry.slots(db, {s.security for s in listings(market)})
-        panel_cache.sync(root, market, days, state, mapping, names)
+        panel_cache.sync(
+            root,
+            market,
+            days,
+            state,
+            mapping,
+            names,
+            force=bool(full_jobs),
+            refresh_ids=full_jobs,
+        )
         return state
 
 
@@ -317,6 +322,7 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
                     mapping,
                     fields,
                     force=bool(old and job["mode"] == "full"),
+                    refresh_id=job_id,
                 )
             )
         with tiles.blocks(root, version, True) as out:
