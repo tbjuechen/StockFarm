@@ -180,3 +180,71 @@ test("library previews reject malformed entries and preserve valid bundles", asy
   }
   assert.throws(() => parseLibrary("{"), SyntaxError);
 });
+
+test("topology layout routes skip-column and parallel edges around intermediate nodes", async () => {
+  const { buildTopologyLayout, buildRoutedEdgePath, NODE_HEIGHT } =
+    await server.ssrLoadModule("/src/api/topologyLayout.ts");
+  // Exact structure of RET(adj_close, 20) / (STD(RET(adj_close, 1), 20) * 4.472135955)
+  const riskMomentum = {
+    root: { id: "factor:risk_momentum", type: "factor", label: "波动调整动量", key: "risk_momentum" },
+    nodes: [
+      { id: "factor:risk_momentum", type: "factor", label: "波动调整动量", key: "risk_momentum" },
+      { id: "op:div", type: "operator", label: "/" },
+      { id: "op:ret20", type: "operator", label: "RET(20)" },
+      { id: "field:adj_close", type: "field", label: "adj_close" },
+      { id: "op:mul", type: "operator", label: "*" },
+      { id: "op:std20", type: "operator", label: "STD(20)" },
+      { id: "op:ret1", type: "operator", label: "RET(1)" },
+      { id: "const:1", type: "constant", label: "4.472135955" },
+    ],
+    edges: [
+      { source: "op:div", target: "factor:risk_momentum" },
+      { source: "op:ret20", target: "op:div" },
+      { source: "field:adj_close", target: "op:ret20" },
+      { source: "op:mul", target: "op:div" },
+      { source: "op:std20", target: "op:mul" },
+      { source: "op:ret1", target: "op:std20" },
+      { source: "field:adj_close", target: "op:ret1" },
+      { source: "const:1", target: "op:mul" },
+    ],
+  };
+  const plan = buildTopologyLayout(riskMomentum);
+  const skipEdge = plan.edges.find(
+    (e) => e.source === "field:adj_close" && e.target === "op:ret20",
+  );
+  assert.ok(skipEdge);
+  assert.equal(skipEdge.waypoints.length, 2);
+  // Skip-column rail must be flat and strictly outside every intermediate column node's vertical span.
+  assert.equal(skipEdge.waypoints[0].y, skipEdge.waypoints[1].y);
+  const railY = skipEdge.waypoints[0].y;
+  for (const midId of ["op:ret1", "op:std20", "const:1"]) {
+    const pos = plan.positions.get(midId);
+    assert.ok(railY < pos.y || railY > pos.y + NODE_HEIGHT, `rail ${railY} collided with ${midId} [${pos.y}, ${pos.y + NODE_HEIGHT}]`);
+  }
+  // Adjacent edges sharing the same column gap get distinct corridor offsets.
+  const stdToMul = plan.edges.find((e) => e.source === "op:std20" && e.target === "op:mul");
+  const constToMul = plan.edges.find((e) => e.source === "const:1" && e.target === "op:mul");
+  assert.notEqual(stdToMul.corridorOffset, constToMul.corridorOffset);
+
+  // Duplicate parallel edges (e.g. close / close) produce distinct non-overlapping SVG paths.
+  const dupGraph = {
+    root: { id: "factor:one", type: "factor", label: "一" },
+    nodes: [
+      { id: "factor:one", type: "factor", label: "一" },
+      { id: "op:div", type: "operator", label: "/" },
+      { id: "field:close", type: "field", label: "close" },
+    ],
+    edges: [
+      { source: "op:div", target: "factor:one" },
+      { source: "field:close", target: "op:div" },
+      { source: "field:close", target: "op:div" },
+    ],
+  };
+  const dupPlan = buildTopologyLayout(dupGraph);
+  const dupEdges = dupPlan.edges.filter((e) => e.source === "field:close");
+  assert.equal(dupEdges.length, 2);
+  assert.notEqual(dupEdges[0].parallelOffset, dupEdges[1].parallelOffset);
+  const p1 = buildRoutedEdgePath(168, 60, 276, 60, dupEdges[0]);
+  const p2 = buildRoutedEdgePath(168, 60, 276, 60, dupEdges[1]);
+  assert.notEqual(p1, p2);
+});

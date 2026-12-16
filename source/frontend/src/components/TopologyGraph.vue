@@ -13,8 +13,15 @@ import {
 import "@xyflow/vue/dist/style.css";
 import "@xyflow/vue/dist/xy-theme.css";
 import type { Topology, TopologyNode } from "../api/factors";
+import {
+  buildRoutedEdgePath,
+  buildTopologyLayout,
+  type RoutedEdgePlan,
+} from "../api/topologyLayout";
 
 const expanded = ref(false);
+const hoveredNode = ref<string | null>(null);
+const hoveredEdge = ref<string | null>(null);
 const props = defineProps<{ graph: Topology }>();
 const emit = defineEmits<{
   (event: "select", key: string, version?: string): void;
@@ -23,74 +30,41 @@ const emit = defineEmits<{
 }>();
 
 type GraphNode = Node<{ item: TopologyNode; root: boolean }>;
-const layout = computed<GraphNode[]>(() => {
-  const outgoing = new Map<string, string[]>();
-  props.graph.edges.forEach((edge) =>
-    outgoing.set(edge.source, [
-      ...(outgoing.get(edge.source) ?? []),
-      edge.target,
-    ]),
-  );
-  const rankCache = new Map<string, number>();
-  const rank = (id: string, seen = new Set<string>()): number => {
-    if (rankCache.has(id)) return rankCache.get(id)!;
-    if (seen.has(id)) return 0;
-    const next = new Set(seen).add(id);
-    const parents = outgoing.get(id) ?? [];
-    const value = parents.length
-      ? 1 + Math.max(...parents.map((p) => rank(p, next)))
-      : 0;
-    rankCache.set(id, value);
-    return value;
-  };
-  props.graph.nodes.forEach((node) => rank(node.id));
-  const cols = new Map<number, TopologyNode[]>();
-  props.graph.nodes.forEach((n) =>
-    cols.set(rankCache.get(n.id)!, [
-      ...(cols.get(rankCache.get(n.id)!) ?? []),
-      n,
-    ]),
-  );
-  const positions = new Map<string, { x: number; y: number }>();
-  cols.forEach((col, x) =>
-    col.forEach((node, y) =>
-      positions.set(node.id, {
-        x: (Math.max(...cols.keys()) - x) * 270,
-        y:
-          (Math.max(...[...cols.values()].map((items) => items.length)) -
-            col.length) *
-            65 +
-          y * 130,
-      }),
-    ),
-  );
-  return props.graph.nodes.map((node) => ({
+type GraphEdge = Edge<{ plan: RoutedEdgePlan }>;
+
+const plan = computed(() => buildTopologyLayout(props.graph));
+
+const layout = computed<GraphNode[]>(() =>
+  props.graph.nodes.map((node) => ({
     id: node.id,
     type: "topology",
-    position: positions.get(node.id)!,
+    position: plan.value.positions.get(node.id) ?? { x: 0, y: 0 },
     data: { item: node, root: node.id === props.graph.root.id },
-  }));
-});
+  })),
+);
 const nodes = shallowRef<GraphNode[]>([]);
 watch(
   layout,
   (value) => {
     nodes.value = value;
+    hoveredNode.value = null;
+    hoveredEdge.value = null;
   },
   { immediate: true },
 );
-const edgeLayout = computed<Edge[]>(() =>
-  props.graph.edges.map((edge, i) => ({
-    id: `${edge.source}-${edge.target}-${i}`,
+
+const edgeLayout = computed<GraphEdge[]>(() =>
+  plan.value.edges.map((edge) => ({
+    id: edge.id,
     source: edge.source,
     target: edge.target,
-    type: "smoothstep",
-    markerEnd: { type: MarkerType.ArrowClosed },
+    type: "routed",
+    data: { plan: edge },
+    markerEnd: { type: MarkerType.ArrowClosed, color: "#8a9aa3" },
     animated: false,
-    style: { stroke: "#8a9aa3", strokeWidth: 2 },
   })),
 );
-const edges = shallowRef<Edge[]>([]);
+const edges = shallowRef<GraphEdge[]>([]);
 watch(
   edgeLayout,
   (value) => {
@@ -98,6 +72,37 @@ watch(
   },
   { immediate: true },
 );
+
+function edgePath(edgeProps: {
+  sourceX: number;
+  sourceY: number;
+  targetX: number;
+  targetY: number;
+  data?: Record<string, unknown>;
+}) {
+  const routePlan = edgeProps.data?.plan as RoutedEdgePlan | undefined;
+  return buildRoutedEdgePath(
+    edgeProps.sourceX,
+    edgeProps.sourceY,
+    edgeProps.targetX,
+    edgeProps.targetY,
+    routePlan,
+  );
+}
+
+function isEdgeActive(edge: { id: string; source: string; target: string }) {
+  if (hoveredEdge.value) return hoveredEdge.value === edge.id;
+  if (hoveredNode.value) {
+    return (
+      edge.source === hoveredNode.value || edge.target === hoveredNode.value
+    );
+  }
+  return false;
+}
+
+function isEdgeDimmed(edge: { id: string; source: string; target: string }) {
+  return (!!hoveredNode.value || !!hoveredEdge.value) && !isEdgeActive(edge);
+}
 function nodeClick({ node }: { node: Node }) {
   const item = (node.data as { item: TopologyNode }).item;
   if (item.type === "field") emit("inspect", "field", item.key ?? item.label);
@@ -144,7 +149,27 @@ function nodeClick({ node }: { node: Node }) {
         :min-zoom="0.05"
         :max-zoom="2"
         @node-click="nodeClick"
+        @node-mouse-enter="({ node }) => (hoveredNode = node.id)"
+        @node-mouse-leave="hoveredNode = null"
+        @edge-mouse-enter="({ edge }) => (hoveredEdge = edge.id)"
+        @edge-mouse-leave="hoveredEdge = null"
       >
+        <template #edge-routed="edgeProps">
+          <g
+            class="routed-edge"
+            :class="{
+              active: isEdgeActive(edgeProps),
+              dimmed: isEdgeDimmed(edgeProps),
+            }"
+          >
+            <path class="routed-hit" :d="edgePath(edgeProps)" />
+            <path
+              class="routed-line"
+              :d="edgePath(edgeProps)"
+              :marker-end="edgeProps.markerEnd"
+            />
+          </g>
+        </template>
         <template #node-topology="{ data }">
           <div
             class="topology-node"
@@ -447,6 +472,30 @@ function nodeClick({ node }: { node: Node }) {
   min-height: 4px;
   background: #c1d1c6;
   border: 2px solid #fff;
+}
+.routed-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  cursor: pointer;
+}
+.routed-line {
+  fill: none;
+  stroke: #8a9aa3;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition:
+    stroke 0.15s ease,
+    stroke-width 0.15s ease,
+    opacity 0.15s ease;
+}
+.routed-edge.active .routed-line {
+  stroke: #08775f;
+  stroke-width: 2.6;
+}
+.routed-edge.dimmed .routed-line {
+  opacity: 0.25;
 }
 :deep(.vue-flow__controls) {
   display: flex;
