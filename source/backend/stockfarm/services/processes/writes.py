@@ -79,6 +79,7 @@ class WriteQueue:
         # Resident market polling has no cancellable download run.
         if run is not None and self.turn.locked():
             run.log("等待写库进程处理上一批")
+            await run.flush_history()
         async with self.turn:
             if run is not None and run.stop.is_set():
                 return
@@ -87,6 +88,7 @@ class WriteQueue:
             if run is not None and run.writer_pid != writer.pid:
                 run.writer_pid = writer.pid
                 run.log(f"共享写库进程 · PID {writer.pid}")
+                await run.flush_history()
             completed = False
             try:
                 writer.stdin.write(f"{size}\n".encode())

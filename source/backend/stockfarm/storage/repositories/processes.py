@@ -39,8 +39,12 @@ class History:
         self.path = path
 
     def record(self, summary: dict, entry: dict) -> None:
+        self.record_many([(summary, entry)])
+
+    def record_many(self, records: Iterable[tuple[dict, dict]]) -> None:
         with connection(self.path) as db, db:
-            append(db, summary, [entry])
+            for summary, entry in records:
+                append(db, summary, [entry])
 
     def scheduled_since(self, since: int) -> set[str]:
         with connection(self.path) as db:
