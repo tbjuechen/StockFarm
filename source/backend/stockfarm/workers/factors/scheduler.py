@@ -44,10 +44,14 @@ COMMAND = [sys.executable, "-u", "-m", "stockfarm.workers.factors.compute"]
 FACTOR_STAGES = ["准备行情缓存", "计算与校验", "发布"]
 
 
+def max_workers() -> int:
+    return max(1, min(16, os.cpu_count() or 4))
+
+
 def default_workers() -> int:
     raw = os.getenv("STOCKFARM_FACTOR_WORKERS")
     if raw is not None:
-        return max(1, min(8, int(raw)))
+        return max(1, min(max_workers(), int(raw)))
     return max(1, min(4, (os.cpu_count() or 2) // 2))
 
 
@@ -297,9 +301,15 @@ class FactorWorker:
         self.retries = {}
         self.auto = os.getenv("STOCKFARM_FACTOR_AUTO", "1") != "0"
         self.auto_cache = os.getenv("STOCKFARM_FACTOR_CACHE_AUTO", "1") != "0"
-        self.pool_size = max(
-            1, min(8, workers if workers is not None else default_workers())
-        )
+        self.pool_config_path = self.root / "factor_pool.json"
+        limit = max_workers()
+        if workers is not None:
+            size = workers
+        elif os.getenv("STOCKFARM_FACTOR_WORKERS") is not None:
+            size = default_workers()
+        else:
+            size = self._load_pool_size() or default_workers()
+        self.pool_size = max(1, min(limit, size))
         self.idle_timeout = idle_timeout
         self.wake = asyncio.Event()
         self.wake.set()
@@ -432,6 +442,39 @@ class FactorWorker:
             )
             self._pool[slot] = child
         return child
+
+    def _load_pool_size(self) -> int | None:
+        try:
+            data = json.loads(self.pool_config_path.read_text())
+            value = int(data.get("pool_size", 0))
+            return value if value >= 1 else None
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+
+    async def resize_pool(self, size: int) -> int:
+        limit = max_workers()
+        if not 1 <= size <= limit:
+            raise ValueError(f"Worker 池大小须在 1 到 {limit} 之间")
+        if self.has_active() or self.benchmark.is_running() or self.lock.locked():
+            raise ValueError("当前有计算或压测正在进行，请完成后再调整 Worker 池大小")
+        async with self.lock:
+            if self.has_active() or self.benchmark.is_running():
+                raise ValueError(
+                    "当前有计算或压测正在进行，请完成后再调整 Worker 池大小"
+                )
+            current = len(self._pool)
+            if size > current:
+                self._pool.extend([None] * (size - current))
+            elif size < current:
+                extra = self._pool[size:]
+                self._pool = self._pool[:size]
+                await asyncio.gather(*(_shutdown_process(p) for p in extra))
+            self.pool_size = size
+            self.pool_config_path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self.pool_config_path.with_suffix(".tmp")
+            temp.write_text(json.dumps({"pool_size": size}))
+            temp.replace(self.pool_config_path)
+            return self.pool_size
 
     async def close_pool(self):
         procs = list(self._pool)

@@ -167,6 +167,10 @@ def run_worker_benchmark(root: Path, payload: dict[str, object]) -> dict[str, ob
         if include_write:
             if shard_path:
                 out = stack.enter_context(tiles.blocks_at(Path(str(shard_path)), True))
+                # Reuse the slot's temporary DB across benchmark shards so 100-factor
+                # stress runs measure real write + verify I/O without filling disk.
+                with out:
+                    out.execute("DELETE FROM tiles")
             else:
                 out = stack.enter_context(tiles.blocks(temp_dir, registry.uid(), True))
             stack.enter_context(out)
@@ -441,10 +445,6 @@ class FactorBenchmark:
     def snapshot(self) -> dict[str, object]:
         slots = self.worker.slot_snapshot()
         pids = [s["pid"] for s in slots if s.get("pid") and s.get("alive")]
-        if self.active is not None:
-            for item in self.active["workers"]:
-                if item.get("pid") and item.get("state") == "running":
-                    pids.append(item["pid"])
         metrics = self.sampler.sample(pids)
         for slot in slots:
             pid = slot.get("pid")
@@ -455,21 +455,9 @@ class FactorBenchmark:
 
         active_copy = None
         if self.active is not None:
-            workers_view = []
-            for item in self.active["workers"]:
-                pid = item.get("pid")
-                stat = metrics.get(pid) if pid else None
-                workers_view.append(
-                    {
-                        **item,
-                        "cpu_percent": stat["cpu_percent"] if stat else None,
-                        "rss": stat["rss"] if stat else None,
-                    }
-                )
             active_copy = {
                 **self.active,
                 "elapsed_ms": max(0, _now_ms() - int(self.active["started_at"])),
-                "workers": workers_view,
             }
 
         perf = self.worker.manager.performance.snapshot()
@@ -484,6 +472,7 @@ class FactorBenchmark:
             },
             "pool": {
                 "pool_size": self.worker.pool_size,
+                "max_pool_size": max(1, min(16, os.cpu_count() or 4)),
                 "idle_timeout": self.worker.idle_timeout,
                 "auto": self.worker.auto,
                 "busy": self.worker.busy(),
@@ -501,13 +490,15 @@ class FactorBenchmark:
         template_id: str,
         *,
         months: int = 12,
-        concurrency: int | None = None,
+        factor_count: int = 1,
         include_write: bool = True,
     ) -> dict[str, object]:
         if template_id not in TEMPLATES:
             raise ValueError("未知压测模板")
         if months not in (0, 12, 36, 60):
             raise ValueError("历史范围仅支持 12、36、60 个月或全历史")
+        if not 1 <= factor_count <= 100:
+            raise ValueError("压测因子数量须在 1 到 100 之间")
         if self.is_running():
             raise ValueError("已有压测正在运行，请等待完成或先停止")
         if self.worker.has_active():
@@ -521,11 +512,6 @@ class FactorBenchmark:
                 raise ValueError(status["message"])
 
         tpl = TEMPLATES[template_id]
-        workers_n = (
-            self.worker.pool_size
-            if concurrency is None
-            else max(1, min(self.worker.pool_size, int(concurrency)))
-        )
         run_id = uuid4().hex[:12]
         started_at = _now_ms()
         self._cancel_event = asyncio.Event()
@@ -537,28 +523,23 @@ class FactorBenchmark:
             "level": tpl.level,
             "formula": tpl.formula,
             "months": months,
-            "concurrency": workers_n,
+            "factor_count": factor_count,
+            "done_factors": 0,
+            "total_months": 0,
+            "done_months": 0,
+            "total_shards": 0,
+            "done_shards": 0,
+            "pool_workers": self.worker.pool_size,
             "include_write": include_write,
             "started_at": started_at,
             "overall_percent": 0.0,
             "peak_rss": 0,
             "peak_cpu": 0.0,
-            "workers": [
-                {
-                    "index": i + 1,
-                    "pid": None,
-                    "state": "starting",
-                    "done": 0,
-                    "total": 0,
-                    "percent": 0.0,
-                    "month": None,
-                    "phase": "启动中",
-                }
-                for i in range(workers_n)
-            ],
         }
         self._task = asyncio.create_task(
-            self._run_suite(tpl, months, workers_n, include_write, run_id, started_at)
+            self._run_suite(
+                tpl, months, factor_count, include_write, run_id, started_at
+            )
         )
         return self.snapshot()
 
@@ -578,7 +559,7 @@ class FactorBenchmark:
         self,
         tpl: BenchmarkTemplate,
         months: int,
-        concurrency: int,
+        factor_count: int,
         include_write: bool,
         run_id: str,
         started_at: int,
@@ -589,7 +570,6 @@ class FactorBenchmark:
         shard_results: list[dict[str, object]] = []
         error_msg = ""
         cancelled = False
-        merge_ms = 0.0
 
         def _plan_target_months() -> list[int]:
             with store(self.worker.root) as market:
@@ -625,30 +605,41 @@ class FactorBenchmark:
         try:
             async with self.worker.lock, self.worker.readers.read():
                 target_months = await asyncio.to_thread(_plan_target_months)
-                total_months = len(target_months)
-                shards = deque(split_month_shards(target_months, SHARD_MAX_MONTHS))
-                active_workers = max(1, min(concurrency, len(shards)))
+                per_factor_shards = split_month_shards(target_months, SHARD_MAX_MONTHS)
+                shards_per_factor = len(per_factor_shards)
+                shards: deque[tuple[int, list[int]]] = deque(
+                    (f_idx, chunk)
+                    for f_idx in range(1, factor_count + 1)
+                    for chunk in per_factor_shards
+                )
+                total_shards = len(shards)
+                total_months = len(target_months) * factor_count
+                active_workers = max(1, min(self.worker.pool_size, total_shards))
                 done_months = 0
+                done_shards = 0
+                done_factors = 0
+                factor_remaining = dict.fromkeys(
+                    range(1, factor_count + 1), shards_per_factor
+                )
+                if self.active is not None:
+                    self.active["total_months"] = total_months
+                    self.active["total_shards"] = total_shards
+                    self.active["pool_workers"] = active_workers
 
                 def _update_overall() -> None:
                     if self.active is not None and total_months > 0:
+                        self.active["done_months"] = done_months
+                        self.active["done_shards"] = done_shards
+                        self.active["done_factors"] = done_factors
                         self.active["overall_percent"] = min(
                             100.0, round(done_months * 100.0 / total_months, 1)
                         )
 
                 async def _consume(slot: int, tmp_dir: str, shard_path: Path) -> None:
-                    nonlocal done_months
+                    nonlocal done_months, done_shards, done_factors
                     proc = await self.worker._ensure_child(slot)
                     self._procs.append((slot, proc))
-                    if self.active is not None:
-                        slot_info = self.active["workers"][slot]
-                        slot_info["pid"] = proc.pid
-                        slot_info["state"] = "running"
-                        slot_info["total"] = total_months
-                        slot_info["phase"] = "待领分片"
                     assert proc.stdin is not None and proc.stdout is not None
-                    slot_done = 0
-                    slot_shards = 0
                     try:
                         while shards:
                             if (
@@ -656,23 +647,27 @@ class FactorBenchmark:
                                 and self._cancel_event.is_set()
                             ):
                                 break
-                            chunk_months = shards.popleft()
-                            slot_shards += 1
+                            factor_idx, chunk_months = shards.popleft()
                             span = (
                                 f"{chunk_months[0]}–{chunk_months[-1]}"
                                 if len(chunk_months) > 1
                                 else str(chunk_months[0])
                             )
+                            factor_label = (
+                                f"{tpl.level} #{factor_idx}/{factor_count}"
+                                if factor_count > 1
+                                else tpl.name
+                            )
                             self.worker.slot_jobs[slot] = {
                                 "kind": "benchmark",
                                 "job_id": run_id,
-                                "key": tpl.name,
+                                "key": factor_label,
                                 "run_id": run_id,
-                                "stage": f"压测分片 {span}",
+                                "stage": f"分片 {span}",
                                 "percent": self.active["overall_percent"]
                                 if self.active is not None
                                 else 0.0,
-                                "message": f"第 {slot_shards} 片 · 全局 {done_months}/{total_months} 月",
+                                "message": f"已完成 {done_factors}/{factor_count} 因子 · {done_months}/{total_months} 月",
                             }
                             payload = {
                                 "formula": tpl.formula,
@@ -704,24 +699,6 @@ class FactorBenchmark:
                                 kind = event.get("kind")
                                 if kind == "bench_month" and self.active is not None:
                                     done_months += 1
-                                    slot_done += 1
-                                    m = event.get("month")
-                                    slot_info = self.active["workers"][slot]
-                                    slot_info["done"] = slot_done
-                                    slot_info["month"] = m
-                                    slot_info["phase"] = (
-                                        f"分片 {span}（已算 {slot_done} 月）"
-                                    )
-                                    slot_info["percent"] = (
-                                        min(
-                                            100.0,
-                                            round(
-                                                done_months * 100.0 / total_months, 1
-                                            ),
-                                        )
-                                        if total_months
-                                        else 0.0
-                                    )
                                     _update_overall()
                                     job_slot = self.worker.slot_jobs.get(slot)
                                     if job_slot is not None:
@@ -729,14 +706,8 @@ class FactorBenchmark:
                                             "overall_percent"
                                         ]
                                         job_slot["message"] = (
-                                            f"{m} · 全局 {done_months}/{total_months} 月"
+                                            f"{event.get('month')} · {done_factors}/{factor_count} 因子 ({done_months}/{total_months} 月)"
                                         )
-                                elif (
-                                    kind == "bench_progress" and self.active is not None
-                                ):
-                                    slot_info = self.active["workers"][slot]
-                                    slot_info["month"] = event.get("month")
-                                    slot_info["phase"] = str(event.get("phase") or "")
                                 elif kind == "bench_result":
                                     outcome = event
                                     break
@@ -755,11 +726,11 @@ class FactorBenchmark:
                                     last_error or f"压测子进程退出码 {code}"
                                 )
                             shard_results.append(outcome)
-                        if self.active is not None:
-                            self.active["workers"][slot]["state"] = "succeeded"
-                            self.active["workers"][slot]["phase"] = (
-                                f"已完成 {slot_shards} 片（{slot_done} 月）"
-                            )
+                            done_shards += 1
+                            factor_remaining[factor_idx] -= 1
+                            if factor_remaining[factor_idx] == 0:
+                                done_factors += 1
+                            _update_overall()
                     finally:
                         self.worker.slot_jobs.pop(slot, None)
                         if (
@@ -778,15 +749,6 @@ class FactorBenchmark:
                         for i in range(active_workers)
                     ]
                     await asyncio.gather(*worker_tasks)
-                    if include_write and shard_results:
-                        t_merge = perf_counter()
-                        await asyncio.to_thread(
-                            tiles.merge_shards,
-                            Path(tmp_dir),
-                            registry.uid(),
-                            shard_paths,
-                        )
-                        merge_ms = (perf_counter() - t_merge) * 1000.0
         except asyncio.CancelledError:
             cancelled = True
             for slot, proc in list(self._procs):
@@ -809,7 +771,7 @@ class FactorBenchmark:
             if monitor_task is not None:
                 monitor_task.cancel()
                 await asyncio.gather(monitor_task, return_exceptions=True)
-            for slot in range(concurrency):
+            for slot in range(self.worker.pool_size):
                 if (
                     self.worker.slot_jobs.get(slot, {}).get("kind") == "benchmark"
                     and self.worker.slot_jobs.get(slot, {}).get("job_id") == run_id
@@ -826,10 +788,10 @@ class FactorBenchmark:
                 sum_read = sum(float(r["read_ms"]) for r in shard_results)
                 sum_eval = sum(float(r["eval_ms"]) for r in shard_results)
                 sum_write = sum(float(r["write_ms"]) for r in shard_results)
-                denom = max(1, min(concurrency, len(shard_results)))
+                denom = max(1, min(self.worker.pool_size, len(shard_results)))
                 read_ms = round(sum_read / denom, 1)
                 eval_ms = round(sum_eval / denom, 1)
-                write_ms = round(sum_write / denom + merge_ms, 1)
+                write_ms = round(sum_write / denom, 1)
                 total_cells = days_count * stocks_count
                 record = {
                     "id": run_id,
@@ -839,10 +801,11 @@ class FactorBenchmark:
                     "level": tpl.level,
                     "formula": tpl.formula,
                     "months": months,
+                    "factor_count": factor_count,
+                    "pool_workers": min(self.worker.pool_size, len(shard_results)),
                     "actual_months": actual_months,
                     "days": days_count,
                     "stocks": stocks_count,
-                    "concurrency": concurrency,
                     "include_write": include_write,
                     "cache_hit": all(bool(r["cache_hit"]) for r in shard_results),
                     "started_at": started_at,
@@ -851,6 +814,7 @@ class FactorBenchmark:
                     "read_ms": read_ms,
                     "eval_ms": eval_ms,
                     "write_ms": write_ms,
+                    "factors_per_sec": round(factor_count / duration_s, 2),
                     "months_per_sec": round(actual_months / duration_s, 1),
                     "kcells_per_sec": round(total_cells / duration_s / 1000.0, 1),
                     "peak_rss": peak_rss,
@@ -866,10 +830,11 @@ class FactorBenchmark:
                     "level": tpl.level,
                     "formula": tpl.formula,
                     "months": months,
+                    "factor_count": factor_count,
+                    "pool_workers": self.worker.pool_size,
                     "actual_months": 0,
                     "days": 0,
                     "stocks": 0,
-                    "concurrency": concurrency,
                     "include_write": include_write,
                     "cache_hit": False,
                     "started_at": started_at,
@@ -878,6 +843,7 @@ class FactorBenchmark:
                     "read_ms": 0.0,
                     "eval_ms": 0.0,
                     "write_ms": 0.0,
+                    "factors_per_sec": 0.0,
                     "months_per_sec": 0.0,
                     "kcells_per_sec": 0.0,
                     "peak_rss": peak_rss,

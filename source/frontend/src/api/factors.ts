@@ -126,19 +126,6 @@ export interface WorkerSlotStatus {
   threads: number | null;
 }
 
-export interface BenchmarkWorkerProgress {
-  index: number;
-  pid: number | null;
-  state: string;
-  done: number;
-  total: number;
-  percent: number;
-  month: number | null;
-  phase: string;
-  cpu_percent: number | null;
-  rss: number | null;
-}
-
 export interface ActiveBenchmark {
   id: string;
   state: string;
@@ -147,14 +134,19 @@ export interface ActiveBenchmark {
   level: string;
   formula: string;
   months: number;
-  concurrency: number;
+  factor_count: number;
+  done_factors: number;
+  total_months: number;
+  done_months: number;
+  total_shards: number;
+  done_shards: number;
+  pool_workers: number;
   include_write: boolean;
   started_at: number;
   elapsed_ms: number;
   overall_percent: number;
   peak_rss: number;
   peak_cpu: number;
-  workers: BenchmarkWorkerProgress[];
 }
 
 export interface BenchmarkRecord {
@@ -165,10 +157,11 @@ export interface BenchmarkRecord {
   level: string;
   formula: string;
   months: number;
+  factor_count: number;
+  pool_workers: number;
   actual_months: number;
   days: number;
   stocks: number;
-  concurrency: number;
   include_write: boolean;
   cache_hit: boolean;
   started_at: number;
@@ -177,6 +170,7 @@ export interface BenchmarkRecord {
   read_ms: number;
   eval_ms: number;
   write_ms: number;
+  factors_per_sec: number;
   months_per_sec: number;
   kcells_per_sec: number;
   peak_rss: number;
@@ -195,6 +189,7 @@ export interface BenchmarkSnapshot {
   };
   pool: {
     pool_size: number;
+    max_pool_size?: number;
     idle_timeout: number;
     auto: boolean;
     busy: boolean;

@@ -16,10 +16,11 @@ const dialog = ref<HTMLDialogElement>();
 const data = ref<BenchmarkSnapshot>();
 const templateId = ref<"light" | "medium" | "heavy">("medium");
 const months = ref<0 | 12 | 36 | 60>(12);
-const concurrency = ref<number>(2);
-const concurrencyTouched = ref(false);
+const factorCount = ref<number>(1);
+const factorPresets = [1, 4, 10, 20, 50, 100];
 const includeWrite = ref(true);
 const submitting = ref(false);
+const resizing = ref(false);
 const error = ref("");
 
 let timer: number | undefined;
@@ -87,9 +88,6 @@ async function poll() {
     const snap = await factors<BenchmarkSnapshot>("/benchmark");
     if (!props.open || current !== seq) return;
     data.value = snap;
-    if (!concurrencyTouched.value) {
-      concurrency.value = Math.max(1, snap.pool.pool_size);
-    }
     error.value = "";
   } catch (e) {
     if (current === seq) error.value = (e as Error).message;
@@ -100,15 +98,33 @@ async function poll() {
   }
 }
 
+async function resizePool(event: Event) {
+  const next = Number((event.target as HTMLSelectElement).value);
+  if (!next || resizing.value || next === data.value?.pool.pool_size) return;
+  resizing.value = true;
+  error.value = "";
+  try {
+    data.value = await factors<BenchmarkSnapshot>("/benchmark/pool", "PUT", {
+      pool_size: next,
+    });
+  } catch (e) {
+    error.value = (e as Error).message;
+  } finally {
+    resizing.value = false;
+  }
+}
+
 async function startBenchmark() {
   if (submitting.value || active.value) return;
+  const count = Math.max(1, Math.min(100, Math.round(factorCount.value || 1)));
+  factorCount.value = count;
   submitting.value = true;
   error.value = "";
   try {
     data.value = await factors<BenchmarkSnapshot>("/benchmark/run", "POST", {
       template_id: templateId.value,
       months: months.value,
-      concurrency: concurrency.value,
+      factor_count: count,
       include_write: includeWrite.value,
     });
     clearPoll();
@@ -279,10 +295,32 @@ onUnmounted(() => {
 
     <section class="block">
       <div class="block-head">
-        <h3>Worker 槽位实时负载</h3>
-        <span class="muted">
-          按需拉起常驻复用（空闲 {{ Math.round(data?.pool.idle_timeout ?? 120) }}s 自动回收）· 单核 CPU%
-        </span>
+        <div>
+          <h3>Worker 槽位实时负载</h3>
+          <span class="muted">
+            每个 Worker 单核满载（单线程 BLAS），按需拉起常驻复用（空闲
+            {{ Math.round(data?.pool.idle_timeout ?? 120) }}s 自动回收）
+          </span>
+        </div>
+        <label class="pool-picker">
+          常驻 Worker 池
+          <select
+            :value="data?.pool.pool_size ?? 4"
+            :disabled="resizing || !!active || busySlots > 0"
+            @change="resizePool"
+          >
+            <option
+              v-for="n in Math.max(
+                1,
+                data?.pool.max_pool_size ?? data?.system.cpu_count ?? 4,
+              )"
+              :key="n"
+              :value="n"
+            >
+              {{ n }} 个 Worker
+            </option>
+          </select>
+        </label>
       </div>
       <div class="slot-grid">
         <article
@@ -394,20 +432,33 @@ onUnmounted(() => {
           </select>
         </label>
         <label>
-          并行 Worker（按 6 月动态分片）
-          <select
-            v-model.number="concurrency"
-            :disabled="!!active"
-            @change="concurrencyTouched = true"
-          >
-            <option
-              v-for="n in Math.max(1, data?.pool.pool_size ?? 4)"
-              :key="n"
-              :value="n"
+          模拟因子数（由上方常驻池分片消费）
+          <div class="count-picker">
+            <select
+              v-model.number="factorCount"
+              :disabled="!!active"
+              aria-label="常用因子数量"
             >
-              {{ n }} Worker{{ n === data?.pool.pool_size ? "（全池分片并行）" : n === 1 ? "（单核基线）" : "" }}
-            </option>
-          </select>
+              <option v-for="n in factorPresets" :key="n" :value="n">
+                {{ n }} 个因子
+              </option>
+              <option
+                v-if="!factorPresets.includes(factorCount)"
+                :value="factorCount"
+              >
+                {{ factorCount }} 个因子
+              </option>
+            </select>
+            <input
+              v-model.number="factorCount"
+              type="number"
+              min="1"
+              max="100"
+              class="count-input"
+              aria-label="自定义因子数量"
+              :disabled="!!active"
+            />
+          </div>
         </label>
         <label class="check-label">
           <input
@@ -444,8 +495,9 @@ onUnmounted(() => {
           <div>
             <strong>{{ active.template_name }}</strong>
             <span class="muted">
-              · {{ fmtMonths(active.months) }} · {{ active.concurrency }} 并发 ·
-              已耗时 {{ fmtSec(active.elapsed_ms) }}
+              · 模拟 {{ active.factor_count }} 个因子 ·
+              {{ fmtMonths(active.months) }} · {{ active.pool_workers }} Worker
+              池 · 已耗时 {{ fmtSec(active.elapsed_ms) }}
             </span>
           </div>
           <div class="live-peaks">
@@ -454,27 +506,10 @@ onUnmounted(() => {
           </div>
         </div>
         <FactorMeter
-          stage="临时压测进度"
+          :stage="`压测总进度 · 已完成 ${active.done_factors}/${active.factor_count} 个因子`"
           :percent="active.overall_percent"
-          :summary="active.formula"
+          :summary="`分片 ${active.done_shards}/${active.total_shards} · 月份 ${active.done_months}/${active.total_months}（各常驻 Worker 实时负载见上方槽位卡片）`"
         />
-        <div class="bench-workers">
-          <div
-            v-for="w in active.workers"
-            :key="w.index"
-            class="bench-worker-row"
-          >
-            <span class="bw-name">压测 #{{ w.index }}</span>
-            <span class="muted">PID {{ w.pid ?? "—" }}</span>
-            <span>CPU {{ fmtPct(w.cpu_percent) }}</span>
-            <span>{{ bytes(w.rss) }}</span>
-            <span class="bw-phase">
-              {{ w.month ? `${w.month} · ` : "" }}{{ w.phase || w.state }}
-              <template v-if="w.total">({{ w.done }}/{{ w.total }})</template>
-            </span>
-            <progress :value="w.percent" max="100" />
-          </div>
-        </div>
       </div>
     </section>
 
@@ -506,9 +541,9 @@ onUnmounted(() => {
                   </span>
                 </div>
                 <div class="muted">
-                  {{ fmtMonths(r.months) }}
-                  <template v-if="r.actual_months">（{{ r.actual_months }} 月 · {{ r.stocks }} 股）</template>
-                  · {{ r.concurrency }} Worker 分片 · {{ r.include_write ? "含落盘" : "纯内存" }}
+                  {{ r.factor_count }} 个因子 · {{ fmtMonths(r.months) }}
+                  <template v-if="r.actual_months">（共 {{ r.actual_months }} 月 · {{ r.stocks }} 股）</template>
+                  · {{ r.pool_workers }} Worker 池 · {{ r.include_write ? "含落盘" : "纯内存" }}
                 </div>
               </td>
               <td>
@@ -525,7 +560,7 @@ onUnmounted(() => {
               </td>
               <td class="num">
                 <template v-if="r.state === 'succeeded'">
-                  <div>{{ r.months_per_sec }} 月/s</div>
+                  <div>{{ r.factors_per_sec }} 因子/s · {{ r.months_per_sec }} 月/s</div>
                   <div class="muted">{{ r.kcells_per_sec }} k 单元/s</div>
                 </template>
                 <span v-else class="muted">{{ r.error || "—" }}</span>
@@ -831,12 +866,36 @@ onUnmounted(() => {
   font-size: 13px;
   color: #36525b;
 }
-.controls select {
+.pool-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #36525b;
+}
+.pool-picker select,
+.controls select,
+.count-input {
   padding: 5px 8px;
   border-radius: 7px;
   border: 1px solid #c9dcd9;
   background: #fff;
   color: #16333b;
+}
+.count-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.count-input {
+  width: 64px;
+  font-variant-numeric: tabular-nums;
+}
+.stat-sub progress,
+.slot-job :deep(progress),
+.live-bench :deep(progress) {
+  min-width: 0;
+  width: 100%;
 }
 .check-label input {
   accent-color: #08775f;
@@ -874,9 +933,14 @@ onUnmounted(() => {
   display: grid;
   gap: 6px;
 }
+.stat-sub progress {
+  min-width: 0;
+  width: 100%;
+  margin: 4px 0;
+}
 .bench-worker-row {
   display: grid;
-  grid-template-columns: 72px 86px 78px 72px minmax(120px, 1fr) 110px;
+  grid-template-columns: 78px 86px 78px 72px minmax(120px, 1fr) 128px;
   align-items: center;
   gap: 8px;
   font-size: 12px;
@@ -885,6 +949,11 @@ onUnmounted(() => {
   background: #fff;
   border-radius: 7px;
   border: 1px solid #e1efeb;
+  overflow: hidden;
+}
+.bench-worker-row progress {
+  min-width: 0;
+  width: 100%;
 }
 .bw-name {
   font-weight: 600;

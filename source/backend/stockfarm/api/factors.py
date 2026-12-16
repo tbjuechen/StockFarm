@@ -76,8 +76,12 @@ class Job(BaseModel):
 class BenchmarkRequest(BaseModel):
     template_id: Literal["light", "medium", "heavy"] = "medium"
     months: Literal[0, 12, 36, 60] = 12
-    concurrency: int | None = Field(default=None, ge=1, le=8)
+    factor_count: int = Field(default=1, ge=1, le=100)
     include_write: bool = True
+
+
+class PoolConfig(BaseModel):
+    pool_size: int = Field(ge=1, le=16)
 
 
 @router.get("/readiness")
@@ -341,7 +345,7 @@ async def benchmark_run(request: Request, body: BenchmarkRequest):
     return await worker.benchmark.start(
         body.template_id,
         months=body.months,
-        concurrency=body.concurrency,
+        factor_count=body.factor_count,
         include_write=body.include_write,
     )
 
@@ -350,6 +354,13 @@ async def benchmark_run(request: Request, body: BenchmarkRequest):
 async def benchmark_cancel(request: Request):
     worker = request.app.state.factors
     return await worker.benchmark.cancel()
+
+
+@router.put("/benchmark/pool")
+async def benchmark_pool(request: Request, body: PoolConfig):
+    worker = request.app.state.factors
+    await worker.resize_pool(body.pool_size)
+    return await asyncio.to_thread(worker.benchmark.snapshot)
 
 
 @router.get("/jobs/{job}")

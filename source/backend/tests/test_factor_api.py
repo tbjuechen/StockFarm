@@ -358,13 +358,19 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         assert body["cache"]["common_ready"] is False
         assert body["active"] is None
 
-        # Run a light benchmark without cache across 2 resident workers (>6 months -> 2 shards).
+        # Resize the resident pool via PUT /api/factors/benchmark/pool.
+        resized = client.put(URL + "/benchmark/pool", json={"pool_size": 2})
+        assert resized.status_code == 200
+        assert resized.json()["pool"]["pool_size"] == 2
+        assert len(resized.json()["pool"]["slots"]) == 2
+
+        # Run a light benchmark simulating 4 factors across the 2-worker resident pool.
         started = client.post(
             URL + "/benchmark/run",
             json={
                 "template_id": "light",
                 "months": 12,
-                "concurrency": 2,
+                "factor_count": 4,
                 "include_write": True,
             },
         )
@@ -379,9 +385,10 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         first = cur["history"][0]
         assert first["state"] == "succeeded"
         assert first["template_id"] == "light"
-        assert first["concurrency"] == 2
+        assert first["factor_count"] == 4
+        assert first["pool_workers"] == 2
         assert first["cache_hit"] is False
-        assert first["actual_months"] >= 9
+        assert first["actual_months"] >= 36
         assert first["stocks"] == 4
         assert first["duration_ms"] > 0
         # Resident worker slots remain alive and idle after benchmark for reuse.
@@ -401,7 +408,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
             json={
                 "template_id": "heavy",
                 "months": 12,
-                "concurrency": 1,
+                "factor_count": 1,
                 "include_write": False,
             },
         )
@@ -415,6 +422,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         second = cur["history"][0]
         assert second["state"] == "succeeded"
         assert second["template_id"] == "heavy"
+        assert second["factor_count"] == 1
         assert second["cache_hit"] is True
         assert cur["pool"]["slots"][0]["pid"] == first_pids[0]
         assert cur["cache"]["exists"] is True and cur["cache"]["fresh"] is True

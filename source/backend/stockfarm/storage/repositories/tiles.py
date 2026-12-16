@@ -56,23 +56,29 @@ def blocks(root, version, write=False):
 
 
 def merge_shards(root: Path, version: str, shard_paths: list[Path]) -> None:
-    """Copy pre-compressed tile rows from temporary shard DBs in one transaction."""
+    """Copy pre-compressed tile rows from temporary shard DBs in bounded batches."""
     existing = [p for p in shard_paths if p.is_file() and p.stat().st_size > 0]
     if not existing:
         return
     with blocks(root, version, True) as out:
-        attached: list[str] = []
-        try:
-            for idx, shard in enumerate(existing):
-                alias = f"shard_{idx}"
-                out.execute(f"ATTACH DATABASE ? AS {alias}", (str(shard.resolve()),))
-                attached.append(alias)
-            with out:
+        for batch_start in range(0, len(existing), 8):
+            chunk = existing[batch_start : batch_start + 8]
+            attached: list[str] = []
+            try:
+                for idx, shard in enumerate(chunk):
+                    alias = f"shard_{idx}"
+                    out.execute(
+                        f"ATTACH DATABASE ? AS {alias}", (str(shard.resolve()),)
+                    )
+                    attached.append(alias)
+                with out:
+                    for alias in attached:
+                        out.execute(
+                            f"INSERT INTO main.tiles SELECT * FROM {alias}.tiles"
+                        )
+            finally:
                 for alias in attached:
-                    out.execute(f"INSERT INTO main.tiles SELECT * FROM {alias}.tiles")
-        finally:
-            for alias in attached:
-                out.execute(f"DETACH DATABASE {alias}")
+                    out.execute(f"DETACH DATABASE {alias}")
 
 
 def summary(days, values, why, mask):
