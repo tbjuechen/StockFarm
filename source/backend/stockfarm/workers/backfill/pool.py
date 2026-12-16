@@ -47,6 +47,10 @@ def _safe_logout(bs):
 
 
 def connect(counter):
+    # SDK output from spawned downloaders must never enter the parent's frames.
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
     import baostock as bs
 
     global requests

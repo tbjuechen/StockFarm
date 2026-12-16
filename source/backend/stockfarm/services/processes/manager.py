@@ -134,6 +134,7 @@ class ProcessManager:
         commit_lock=None,
     ):
         process = session
+        diagnostics = None
         try:
             if session is not None:
                 process.stdin.write((run.id + "\n").encode())
@@ -145,8 +146,10 @@ class ProcessManager:
                     start_new_session=os.name == "posix",
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
+                    stderr=asyncio.subprocess.PIPE,
                 )
+            if session is None:
+                diagnostics = asyncio.create_task(_diagnostics(process, run))
             run.pid = process.pid
             if not run.stop.is_set():
                 run.state = "running"
@@ -236,6 +239,17 @@ class ProcessManager:
                 )
             raise
 
+        finally:
+            if diagnostics is not None:
+                diagnostics.cancel()
+                await asyncio.gather(diagnostics, return_exceptions=True)
+
+
+async def _diagnostics(process, run):
+    async for raw in process.stderr:
+        if message := raw.decode(errors="replace").strip():
+            run.log(message)
+
 
 async def _terminate(process):
     if process.returncode is None:
@@ -246,7 +260,10 @@ async def _terminate(process):
                 process.kill()
         except ProcessLookupError:
             pass
-    await process.communicate()
+    if process.stdin:
+        process.stdin.close()
+    await process.stdout.read()
+    await process.wait()
 
 
 async def _watch(process, run, writes, can_commit=None, commit_lock=None):

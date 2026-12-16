@@ -54,7 +54,11 @@ class WriteQueue:
         process, self.process = self.process, None
         if process is not None:
             process.stdin.close()
-            await process.wait()
+            try:
+                await asyncio.wait_for(process.wait(), 5)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
 
     async def relay(self, run, worker, size: int):
         if not 0 < size <= 128 * 1024**2:
@@ -70,6 +74,7 @@ class WriteQueue:
             if run is not None and run.writer_pid != writer.pid:
                 run.writer_pid = writer.pid
                 run.log(f"共享写库进程 · PID {writer.pid}")
+            completed = False
             try:
                 writer.stdin.write(f"{size}\n".encode())
                 while size:
@@ -85,6 +90,7 @@ class WriteQueue:
                         if run is not None and run.stop.is_set()
                         else b"COMMIT\n"
                     )
+                    await writer.stdin.drain()
                     # Once authorized, finish draining this receipt even when the
                     # downloader is cancelled. Do not kill an authorized commit.
                     receipt = asyncio.create_task(writer.stdout.readline())
@@ -93,6 +99,7 @@ class WriteQueue:
                     except asyncio.CancelledError:
                         line = await receipt
                         if line:
+                            completed = True
                             activity.add(*json.loads(line)["sqlite"])
                         raise
                 if not line:
@@ -102,6 +109,8 @@ class WriteQueue:
             except BaseException:
                 # A partial frame or interrupted transaction must never leak
                 # into the next run. SQLite rolls back an uncommitted batch.
+                if completed:
+                    raise
                 if writer.returncode is None:
                     try:
                         writer.kill()
