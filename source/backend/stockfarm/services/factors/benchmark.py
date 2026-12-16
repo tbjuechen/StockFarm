@@ -299,8 +299,11 @@ class ProcessSampler:
         return result
 
 
-def cache_status(root: Path) -> dict[str, object]:
+def cache_status(
+    root: Path, *, warming: dict[str, object] | None = None
+) -> dict[str, object]:
     """Read-only summary of the shared columnar panel cache (_market.db)."""
+    common_fields = list(panel_cache.COMMON_BASE_FIELDS)
     cache_file = panel_cache.path(root)
     if not cache_file.exists():
         return {
@@ -310,6 +313,10 @@ def cache_status(root: Path) -> dict[str, object]:
             "months": 0,
             "mult_ready_months": 0,
             "fields": [],
+            "common_fields": common_fields,
+            "missing_common_fields": common_fields,
+            "common_ready": False,
+            "warming": warming,
             "width": 0,
         }
     size = database_bytes(cache_file) or 0
@@ -320,6 +327,10 @@ def cache_status(root: Path) -> dict[str, object]:
         "months": 0,
         "mult_ready_months": 0,
         "fields": [],
+        "common_fields": common_fields,
+        "missing_common_fields": common_fields,
+        "common_ready": False,
+        "warming": warming,
         "width": 0,
     }
     try:
@@ -337,16 +348,33 @@ def cache_status(root: Path) -> dict[str, object]:
                     "SELECT DISTINCT field FROM fields ORDER BY field"
                 )
             ]
-            info.update(
-                months=months_count,
-                mult_ready_months=mult_ready,
-                fields=cached_fields,
-                width=meta[3] if meta else 0,
+            field_counts = dict(
+                db.execute("SELECT field, count(*) FROM fields GROUP BY field")
             )
+            missing_common = [
+                f
+                for f in common_fields
+                if months_count == 0 or field_counts.get(f, 0) < months_count
+            ]
+            fresh = False
             if meta:
                 with store(root) as market:
                     market.execute("BEGIN")
-                    info["fresh"] = meta[0] == json.dumps(cursor(market))
+                    fresh = meta[0] == json.dumps(cursor(market))
+            info.update(
+                fresh=fresh,
+                months=months_count,
+                mult_ready_months=mult_ready,
+                fields=cached_fields,
+                missing_common_fields=missing_common,
+                common_ready=bool(
+                    fresh
+                    and months_count > 0
+                    and mult_ready >= months_count
+                    and not missing_common
+                ),
+                width=meta[3] if meta else 0,
+            )
     except (ValueError, sqlite3.Error, OSError):
         pass
     return info
@@ -447,7 +475,7 @@ class FactorBenchmark:
                 "slots": slots,
             },
             "queue": queue_status(self.worker.root),
-            "cache": cache_status(self.worker.root),
+            "cache": cache_status(self.worker.root, warming=self.worker.cache_warming),
             "templates": [t.serialize() for t in TEMPLATES.values()],
             "active": active_copy,
             "history": list(self.history),
@@ -776,3 +804,5 @@ class FactorBenchmark:
                 }
             self.history.appendleft(record)
             self.active = None
+            if self.worker.auto_cache:
+                self.worker.wake.set()

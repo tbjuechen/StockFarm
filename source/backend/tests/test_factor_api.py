@@ -345,6 +345,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
     from stockfarm.storage.repositories import factors as reg
 
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_FACTOR_CACHE_AUTO", "0")
     sample(tmp_path, 4, 70)
 
     with TestClient(app) as client:
@@ -354,6 +355,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         assert [t["id"] for t in body["templates"]] == ["light", "medium", "heavy"]
         assert len(body["pool"]["slots"]) == body["pool"]["pool_size"]
         assert body["cache"]["exists"] is False
+        assert body["cache"]["common_ready"] is False
         assert body["active"] is None
 
         # Run a light benchmark without cache: isolated, no factors registered.
@@ -419,3 +421,27 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
 
         # Cancel when idle is safe and returns snapshot.
         assert client.post(URL + "/benchmark/cancel").status_code == 202
+
+
+def test_factor_worker_auto_warms_common_8_fields(tmp_path, monkeypatch):
+    import time
+
+    from benchmarks.pipeline import sample
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_FACTOR_CACHE_AUTO", "1")
+    sample(tmp_path, 4, 70)
+
+    with TestClient(app) as client:
+        deadline = time.monotonic() + 15
+        snap = None
+        while time.monotonic() < deadline:
+            snap = client.get(URL + "/benchmark").json()
+            if snap["cache"]["common_ready"]:
+                break
+            time.sleep(0.05)
+        assert snap is not None
+        assert snap["cache"]["common_ready"] is True
+        assert snap["cache"]["missing_common_fields"] == []
+        assert snap["cache"]["mult_ready_months"] == snap["cache"]["months"]
+        assert snap["cache"]["months"] >= 3

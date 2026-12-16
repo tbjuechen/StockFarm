@@ -664,11 +664,12 @@ async function remove(v: Version) {
 }
 let alive = true;
 function schedulePoll() {
-  const interval = versions.value.some(active)
-    ? 1000
-    : status.value?.busy
-      ? 3000
-      : 15000;
+  const interval =
+    versions.value.some(active) || status.value?.cache_warming
+      ? 1000
+      : status.value?.busy
+        ? 3000
+        : 15000;
   timer = window.setTimeout(async () => {
     if (!alive) return;
     if (!document.hidden && !busy.value) {
@@ -810,7 +811,20 @@ onUnmounted(() => {
             status.ready
               ? "行情就绪至 " + formatDate(status.latest_available)
               : "行情待补齐"
-          }}</span><button
+          }}</span
+        ><span
+          v-if="status?.cache_warming"
+          class="badge running"
+          title="后台自动预热 8 个核心量价字段与复权乘数，遇新计算任务会自动让路"
+          >自动预热缓存 {{ status.cache_warming.percent }}%<template
+            v-if="status.cache_warming.total"
+          >
+            ({{ status.cache_warming.done }}/{{
+              status.cache_warming.total
+            }}
+            月)</template
+          ></span
+        ><button
           class="outline"
           :disabled="busy"
           @click="benchmarkOpen = true"

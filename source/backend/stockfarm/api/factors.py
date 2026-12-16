@@ -84,7 +84,11 @@ class BenchmarkRequest(BaseModel):
 def readiness(request: Request):
     worker = request.app.state.factors
     with store(worker.root) as db:
-        return calendar(db)[1] | {"auto": worker.auto, "busy": worker.busy()}
+        return calendar(db)[1] | {
+            "auto": worker.auto,
+            "busy": worker.busy(),
+            "cache_warming": worker.cache_warming,
+        }
 
 
 def check_ready(worker):

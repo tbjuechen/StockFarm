@@ -14,11 +14,25 @@ from stockfarm.storage.repositories.changes import changes_since
 
 from .calculate import MISSING, OUTSIDE, UNVERIFIED, VALID
 from .errors import RetryableFactorError
-from .formula import QLIB_FIELDS
+from .formula import FIELDS, QLIB_FIELDS
 from .market import PRICES, Market
 
 SCHEMA = 2
 LOCK_TIMEOUT = 15
+BASE_FIELDS = frozenset(x.removeprefix("adj_") for x in FIELDS)
+COMMON_FIELDS: tuple[str, ...] = (
+    "adj_open",
+    "adj_high",
+    "adj_low",
+    "adj_close",
+    "volume",
+    "amount",
+    "turnover_rate",
+    "pct_chg",
+)
+COMMON_BASE_FIELDS: tuple[str, ...] = tuple(
+    sorted({x.removeprefix("adj_") for x in COMMON_FIELDS})
+)
 
 
 class CacheFormatError(ValueError):
@@ -292,6 +306,28 @@ def sync(
                     for f in needed_fields:
                         missing_field_months.update(groups.keys() - present[f])
 
+                preserve_fields: list[str] = []
+                preserve_mult = False
+                if changes is not None and (dirty_months or dirty_qlib or mult_dirty):
+                    existing_fields = {
+                        row[0]
+                        for row in db.execute("SELECT DISTINCT field FROM fields")
+                        if row[0] in BASE_FIELDS
+                    }
+                    for f in sorted(existing_fields - set(needed_fields)):
+                        dirty_for_f = dirty_months | (
+                            dirty_qlib if f in QLIB_FIELDS else set()
+                        )
+                        if dirty_for_f & groups.keys():
+                            preserve_fields.append(f)
+                            present[f] = groups.keys() - dirty_for_f
+                    if not need_adj and (dirty_months or mult_dirty):
+                        preserve_mult = bool(
+                            db.execute(
+                                "SELECT 1 FROM months WHERE mult_ready=1 AND mult_zstd IS NOT NULL LIMIT 1"
+                            ).fetchone()
+                        )
+
                 missing_mult = (
                     {
                         m
@@ -301,7 +337,11 @@ def sync(
                         or not existing_months.get(m, (None, 0, 0))[1]
                     }
                     if need_adj
-                    else set()
+                    else (
+                        {m for m in (dirty_months | mult_dirty) if m in groups}
+                        if preserve_mult
+                        else set()
+                    )
                 )
                 work = dirty_months | missing_field_months | missing_mult
                 if (
@@ -317,9 +357,10 @@ def sync(
                     if progress is not None:
                         progress(0, total, None, "cache")
                     compressor = zstd.ZstdCompressor(level=1, threads=0)
-                    fetch_fields = [
-                        f for f in needed_fields if len(present[f]) < len(groups)
-                    ]
+                    fetch_fields = sorted(
+                        {f for f in needed_fields if len(present[f]) < len(groups)}
+                        | set(preserve_fields)
+                    )
                     fetch_adj = bool(missing_mult)
                     req_names = [
                         ("adj_" + f if fetch_adj and f in PRICES else f)

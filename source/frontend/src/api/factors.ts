@@ -18,6 +18,12 @@ export interface Version {
   run_id: string | null;
   coverage?: { valid: number; expected: number };
 }
+export interface CacheWarming {
+  done: number;
+  total: number;
+  month: number | null;
+  percent: number;
+}
 export interface Readiness {
   ready: boolean;
   busy: boolean;
@@ -27,6 +33,7 @@ export interface Readiness {
   ready_start: number | null;
   gaps: number[];
   message: string;
+  cache_warming?: CacheWarming | null;
 }
 export interface Validation {
   bindings: Record<string, string>;
@@ -207,6 +214,10 @@ export interface BenchmarkSnapshot {
     months: number;
     mult_ready_months: number;
     fields: string[];
+    common_fields: string[];
+    missing_common_fields: string[];
+    common_ready: boolean;
+    warming: CacheWarming | null;
     width: number;
   };
   templates: BenchmarkTemplate[];

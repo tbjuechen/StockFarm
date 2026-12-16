@@ -213,31 +213,54 @@ onUnmounted(() => {
           <span
             class="pill"
             :class="
-              data?.cache.fresh
-                ? 'ok'
-                : data?.cache.exists
-                  ? 'warn'
-                  : 'neutral'
+              data?.cache.warming
+                ? 'running'
+                : data?.cache.common_ready
+                  ? 'ok'
+                  : data?.cache.exists
+                    ? 'warn'
+                    : 'neutral'
             "
             >{{
-              data?.cache.fresh
-                ? "已最新"
-                : data?.cache.exists
-                  ? "待同步"
-                  : "未建立"
+              data?.cache.warming
+                ? `自动预热 ${data.cache.warming.percent}%`
+                : data?.cache.common_ready
+                  ? "常用 8 列已就绪"
+                  : data?.cache.exists
+                    ? "部分缓存"
+                    : "待自动预热"
             }}</span
           >
         </div>
         <div class="stat-main">
           <b>{{ bytes(data?.cache.bytes) }}</b>
-          <span class="muted">{{ data?.cache.months ?? 0 }} 个月</span>
+          <span class="muted">
+            {{ data?.cache.months ?? 0 }} 月 · 复权
+            {{ data?.cache.mult_ready_months ?? 0 }}/{{
+              data?.cache.months ?? 0
+            }}
+          </span>
         </div>
-        <div class="stat-sub">
-          已缓存字段：{{
-            data?.cache.fields.length
-              ? data.cache.fields.join("、")
-              : "暂无"
+        <div v-if="data?.cache.warming" class="stat-sub">
+          <progress
+            :value="data.cache.warming.percent"
+            max="100"
+            aria-label="自动预热行情缓存进度"
+          />
+          <div>
+            自动补齐常用 8 列与复权：{{ data.cache.warming.month ?? "准备中" }}
+            <template v-if="data.cache.warming.total">
+              · {{ data.cache.warming.done }}/{{ data.cache.warming.total }} 个月
+            </template>
+          </div>
+        </div>
+        <div v-else class="stat-sub">
+          已缓存：{{
+            data?.cache.fields.length ? data.cache.fields.join("、") : "暂无"
           }}
+          <template v-if="data?.cache.missing_common_fields?.length">
+            · 待补：{{ data.cache.missing_common_fields.join("、") }}
+          </template>
         </div>
       </article>
 

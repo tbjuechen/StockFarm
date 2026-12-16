@@ -455,3 +455,24 @@ def test_cache_sync_fetches_only_missing_fields_and_skips_cached_adj(
             {"adj_close"},
         ) as reader:
             assert reader is not None
+
+
+def test_incremental_sync_preserves_existing_cached_fields_and_multipliers(tmp_path):
+    days = sample(tmp_path, 4, 70)
+    warm_cache(tmp_path, panel_cache.COMMON_FIELDS)
+    # Daily append dirties only the latest month; syncing just `close` must keep
+    # all existing cached fields and multipliers fresh across every month.
+    add(tmp_path, days[-1:], 4)
+    warm_cache(tmp_path, {"close"})
+    with store(tmp_path) as market, reg.catalog(tmp_path) as db:
+        market.execute("BEGIN")
+        latest_days = checked_days(market)
+        mapping = dict(db.execute("SELECT security_id,slot_id FROM security_slots"))
+        with panel_cache.preview_reader(
+            tmp_path,
+            cursor(market),
+            latest_days,
+            max(mapping.values()) + 1,
+            panel_cache.COMMON_FIELDS,
+        ) as reader:
+            assert reader is not None

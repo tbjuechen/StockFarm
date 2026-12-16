@@ -15,8 +15,13 @@ from time import monotonic
 from stockfarm.services.factors.benchmark import FactorBenchmark
 from stockfarm.services.factors.engine import RetryableFactorError, warm_cache
 from stockfarm.services.factors.formula import FIELDS, parse
+from stockfarm.services.factors.identity import listings
 from stockfarm.services.factors.market import calendar
-from stockfarm.services.factors.panel_cache import CacheCancelledError
+from stockfarm.services.factors.panel_cache import (
+    COMMON_FIELDS,
+    CacheCancelledError,
+    preview_reader,
+)
 from stockfarm.services.factors.results import collect
 from stockfarm.services.processes.manager import TERMINAL
 from stockfarm.storage.repositories import factors as reg
@@ -280,6 +285,7 @@ class FactorWorker:
         self.root = scheduler.path.parent
         self.retries = {}
         self.auto = os.getenv("STOCKFARM_FACTOR_AUTO", "1") != "0"
+        self.auto_cache = os.getenv("STOCKFARM_FACTOR_CACHE_AUTO", "1") != "0"
         self.pool_size = max(
             1, min(8, workers if workers is not None else default_workers())
         )
@@ -292,6 +298,8 @@ class FactorWorker:
         self.publish_lock = asyncio.Lock()
         self.active_runs: dict[str, object] = {}
         self.slot_jobs: dict[int, dict[str, object]] = {}
+        self.cache_warming: dict[str, object] | None = None
+        self._draining = False
         self._current_override = None
         self._pool: list[asyncio.subprocess.Process | None] = [None] * self.pool_size
         self.previewing = False
@@ -447,17 +455,102 @@ class FactorWorker:
             self.previewing = False
 
     async def drain(self):
-        await self.benchmark.cancel()
-        for run in list(self.active_runs.values()):
-            run.cancel()
-        if self._current_override is not None and hasattr(
-            self._current_override, "cancel"
+        self._draining = True
+        try:
+            await self.benchmark.cancel()
+            for run in list(self.active_runs.values()):
+                run.cancel()
+            if self._current_override is not None and hasattr(
+                self._current_override, "cancel"
+            ):
+                self._current_override.cancel()
+            async with self.lock:
+                while self.previewing:
+                    await asyncio.sleep(0.05)
+                await self.close_pool()
+        finally:
+            self._draining = False
+
+    def _needs_common_cache(self) -> bool:
+        with store(self.root) as market:
+            market.execute("BEGIN")
+            days, status = calendar(market)
+            if not status["ready"] or not days:
+                return False
+            state = cursor(market)
+            active_sec = {s.security for s in listings(market)}
+        if not active_sec:
+            return False
+        with reg.catalog(self.root) as db:
+            slots_map = dict(
+                db.execute("SELECT security_id,slot_id FROM security_slots")
+            )
+        if not slots_map or not active_sec.issubset(slots_map):
+            return True
+        with preview_reader(
+            self.root, state, days, max(slots_map.values()) + 1, COMMON_FIELDS
+        ) as cached:
+            return cached is None
+
+    async def ensure_common_cache(self):
+        """Automatically keep the 8 core market fields and adjustments warm in _market.db."""
+        if (
+            not self.auto_cache
+            or self._draining
+            or self.busy()
+            or self.has_active()
+            or self.benchmark.is_running()
         ):
-            self._current_override.cancel()
+            return
         async with self.lock:
-            while self.previewing:
-                await asyncio.sleep(0.05)
-            await self.close_pool()
+            if (
+                self._draining
+                or self.busy()
+                or self.wake.is_set()
+                or self.has_active()
+                or self.benchmark.is_running()
+            ):
+                return
+            if not await asyncio.to_thread(self._needs_common_cache):
+                return
+            self.cache_warming = {
+                "done": 0,
+                "total": 0,
+                "month": None,
+                "percent": 0.0,
+            }
+
+            def _on_progress(done: int, total: int, month: int | None, _phase: str):
+                pct = min(100.0, round(done * 100.0 / total, 1)) if total else 0.0
+                self.cache_warming = {
+                    "done": done,
+                    "total": total,
+                    "month": month,
+                    "percent": pct,
+                }
+
+            def _is_cancelled() -> bool:
+                return (
+                    self._draining
+                    or self.busy()
+                    or self.wake.is_set()
+                    or self.benchmark.is_running()
+                )
+
+            try:
+                await asyncio.to_thread(
+                    warm_cache,
+                    self.root,
+                    COMMON_FIELDS,
+                    progress=_on_progress,
+                    cancelled=_is_cancelled,
+                )
+            except (CacheCancelledError, RetryableFactorError):
+                pass
+            except Exception:
+                logger.exception("自动预热常用行情缓存失败")
+            finally:
+                self.cache_warming = None
 
     async def run(self):
         async with self.lock, self.readers.exclusive():
@@ -478,6 +571,7 @@ class FactorWorker:
                     continue
                 try:
                     await self.process_queue()
+                    await self.ensure_common_cache()
                 except Exception:
                     logger.exception("因子队列异常")
                     await asyncio.sleep(2)
