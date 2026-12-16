@@ -7,7 +7,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from stockfarm.services.factors import builtin, operators, panel_cache
-from stockfarm.services.factors.diagnosis import HORIZONS, diagnosis
+from stockfarm.services.factors.backtest import HORIZONS
+from stockfarm.services.factors.diagnosis import diagnosis
 from stockfarm.services.factors.formula import (
     CROSS,
     FIELDS,

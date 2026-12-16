@@ -35,7 +35,7 @@ const selected = computed(
 const test = computed(() => selected.value?.test);
 const picks = computed(() => {
   const list = rows.value
-    .filter((r) => r.test?.excess != null)
+    .filter((r) => r.included && r.test?.excess != null)
     .sort((a, b) => b.test!.excess! - a.test!.excess!);
   return [
     list.find((r) => r.test?.signal === "偏多"),
@@ -191,8 +191,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
           <b :data-tone="verdict">{{ percent(summary.weighted_excess) }}</b>
         </div>
         <small
-          >按因子星级 × 本组同向比例，对各组历史超额加权平均。仅纳入至少 5/8
-          段同向的已评级因子。</small
+          >仅组合 |秩相关| 低于 {{ summary.threshold }} 的信号，本次排除 {{ summary.excluded }} 项。按星级 × 本组同向比例加权。</small
         >
       </div>
     </section>
@@ -244,7 +243,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
         <button
           class="primary"
           :disabled="
-            busy || !report || (!report.missing && !report.pending.length)
+            busy || !report || (!report.missing && !report.missing_pairs && !report.pending.length)
           "
           @click="load(true)"
         >
@@ -357,6 +356,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
                   <span class="pill" :data-tone="r.test?.signal">{{
                     label(r)
                   }}</span>
+                  <small v-if="r.excluded"> · 未纳入</small>
                 </td>
                 <td
                   :class="{
@@ -410,6 +410,11 @@ watch([pool, horizon, page], () => load(), { immediate: true });
           {{ selected.coverage }} 只 · 公式内的截面运算沿用原发布范围
         </p>
         <code>{{ selected.formula }}</code>
+        <p v-if="selected.included">已纳入综合评价</p>
+        <p v-else-if="selected.excluded">
+          未纳入组合 · 与「{{ selected.excluded.by }}」共同有效 {{ selected.excluded.samples }} 只，
+          {{ selected.excluded.rho == null ? "相关性无法可靠估计" : "秩相关 " + selected.excluded.rho.toFixed(3) }}，保留较强信号。
+        </p>
         <div class="trend" v-if="series.length">
           <svg viewBox="0 0 180 56" role="img" aria-label="近期因子走势">
             <path :d="spark" fill="none" stroke="#07816d" stroke-width="2" />

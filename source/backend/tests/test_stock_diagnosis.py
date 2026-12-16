@@ -3,8 +3,8 @@ from fastapi.testclient import TestClient
 
 from benchmarks.pipeline import run, sample
 from stockfarm.main import app
-from stockfarm.services.factors import diagnosis
-from stockfarm.services.factors.diagnosis import composite, evaluate, for_bucket
+from stockfarm.services.factors import backtest, diagnosis, portfolio
+from stockfarm.services.factors.backtest import evaluate, for_bucket
 from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories import factors as reg
 from stockfarm.storage.repositories import watchlists
@@ -53,8 +53,8 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
             raise AssertionError("read must not recompute")
 
         with monkeypatch.context() as patch:
-            patch.setattr(diagnosis, "panel", forbidden)
-            patch.setattr(diagnosis, "evaluate", forbidden)
+            patch.setattr(backtest, "panel", forbidden)
+            patch.setattr(backtest, "evaluate", forbidden)
             assert c.post(url).json()["filled"] == 0
             assert (
                 c.get(url.replace("600000", "600001") + "?horizon=10").json()["items"][
@@ -110,6 +110,18 @@ def test_majority_and_quality_weights():
             1,
         )
         return {"test": result}
+
+    def composite(items):
+        indexed = [dict(row, key=str(i)) for i, row in enumerate(items)]
+        return portfolio.composite(
+            indexed,
+            {
+                (a, b): (0, 32)
+                for a in map(str, range(len(items)))
+                for b in map(str, range(len(items)))
+                if a < b
+            },
+        )
 
     rows = [item(0.002, 5, 0), item(-0.001, 6, 2), item(1, 4, 3), item(1, 8, None)]
     result = composite(rows)
@@ -175,3 +187,64 @@ def test_index_snapshot_dates(tmp_path, monkeypatch):
         days[0],
         ["600000.SH"],
     )
+
+
+def test_pair_filter():
+    x = np.arange(26, dtype=float)
+    y = -(x**2)
+    y[0] = np.nan
+    rho, n = portfolio.correlation(x, y)
+    assert n == 25 and np.isclose(rho, -1)
+    assert portfolio.correlation(x[2:], y[2:]) == (None, 24)
+    assert portfolio.correlation(x, x * 0) == (None, 26)
+
+    def row(k, r):
+        return {
+            "key": k,
+            "name": k,
+            "test": {
+                "signal": "偏多" if r > 0 else "偏空",
+                "matches": [True] * 8,
+                "score": 2,
+                "excess": r,
+            },
+        }
+
+    rows = [row("b", 0.02), row("c", 0.01), row("a", -0.03), row("d", 0.005)]
+    result = portfolio.composite(
+        rows, {("a", "b"): (-0.5, 32), ("a", "c"): (0.49, 32), ("a", "d"): (None, 20)}
+    )
+    assert result["positive"] == result["negative"] == 1
+    assert rows[0]["excluded"]["by"] == "a" and rows[3]["excluded"]["rho"] is None
+    assert np.isclose(result["weighted_excess"], -0.01)
+
+
+def test_saved_pairs(tmp_path, monkeypatch):
+    sample(tmp_path, 32, 60)
+    for key, formula in [
+        ("move", "RET(adj_close,5)"),
+        ("inverse", "0-RET(adj_close,5)"),
+    ]:
+        with reg.catalog(tmp_path, True) as db:
+            job = reg.register(db, key, key, formula, {})["job_id"]
+        run(tmp_path, job)
+
+    def report(fill=False):
+        return diagnosis.diagnosis(tmp_path, "600000.SH", "all", 5, 0, fill=fill)
+
+    assert report(True)["filled"] == 2
+    with reg.catalog(tmp_path, True) as db:
+        assert db.execute("select count(*) from factor_correlations").fetchone()[0] == 1
+        db.execute("delete from factor_correlations")
+    assert report()["missing_pairs"] == 1
+
+    def forbidden(*args):
+        raise AssertionError("unnecessary computation")
+
+    monkeypatch.setattr(backtest, "panel", forbidden)
+    assert report(True)["missing_pairs"] == 0
+    monkeypatch.setattr(portfolio, "correlation", forbidden)
+    assert report(True)["filled"] == 0
+    with reg.catalog(tmp_path, True) as db:
+        db.execute("delete from diagnosis_results where key='move'")
+        assert db.execute("select count(*) from factor_correlations").fetchone()[0] == 0
