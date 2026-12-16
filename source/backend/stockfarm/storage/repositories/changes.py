@@ -1,5 +1,7 @@
 """Record market changes inside the transaction that owns each data batch."""
 
+import os
+
 
 def changed(db, dataset, first, last, *, meta=False):
     if not db.in_transaction:
@@ -12,7 +14,7 @@ def changed(db, dataset, first, last, *, meta=False):
 
 
 def cursor(db):
-    return [
+    state = [
         list(
             db.execute(
                 f"SELECT instance,coalesce((SELECT seq FROM {schema}.sqlite_sequence WHERE name='change_log'),0) FROM {schema}.input_state"
@@ -20,6 +22,9 @@ def cursor(db):
         )
         for schema in ("main", "meta")
     ]
+    if os.getenv("STOCKFARM_FACTOR_SOURCE") == "qlib":
+        state[0][0] = "qlib:" + state[0][0]
+    return state
 
 
 def changes_since(db, previous):

@@ -59,7 +59,7 @@ export async function factors<T>(
       ...(token ? { "Idempotency-Key": token } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-  }, 30000);
+  }, method === "POST" && path.startsWith("/diagnosis/stock/") ? 600_000 : 30_000);
 }
 
 export interface TopologyNode {

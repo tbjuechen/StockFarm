@@ -6,8 +6,12 @@ from datetime import datetime
 import httpx
 import xlrd
 
-SIZES = {"000300": 300, "000905": 500, "000852": 1000, "000016": 50}
+SIZES = {"000300": 300, "000905": 500, "000906": 800, "000852": 1000, "000016": 50}
 URL = "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/cons/{}cons.xls"
+
+
+def sufficient_members(count, size):
+    return 99 * size <= 100 * count <= 100 * size
 
 
 def parse(code, rows):
@@ -23,7 +27,7 @@ def parse(code, rows):
         if symbol in members:
             raise ValueError("成分重复")
         members[symbol] = name
-    if len(days) != 1 or len(members) != SIZES[code]:
+    if len(days) != 1 or not sufficient_members(len(members), SIZES[code]):
         raise ValueError("成分表不完整")
     return int(days.pop().strftime("%Y%m%d")), members
 

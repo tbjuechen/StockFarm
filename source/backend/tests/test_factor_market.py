@@ -2,7 +2,7 @@ import pytest
 from test_daily import ROWS, seed
 
 from stockfarm.services.backfill.daily import normalize
-from stockfarm.services.factors.calculate import SUSPENDED, UNVERIFIED
+from stockfarm.services.factors.calculate import MISSING, SUSPENDED, UNVERIFIED
 from stockfarm.services.factors.market import Market, calendar
 from stockfarm.storage.repositories.bars.daily import save_day, store, universe
 
@@ -113,3 +113,66 @@ def test_unfinalized_history_does_not_invalidate_adjusted_tail(tmp_path):
         inputs, _ = source.read(days[-1:])
         assert inputs["adj_close"][0][0, 0] == 15
         assert inputs["adj_close"][1][0, 0] == 0
+
+
+def test_opt_in_qlib_source(tmp_path, monkeypatch):
+    from benchmarks.pipeline import sample
+    from stockfarm.services.factors.calculate import MISSING
+    from stockfarm.storage.repositories.changes import changes_since
+
+    days = sample(tmp_path, 2, 5)[:-1]
+    with store(tmp_path) as db, db:
+        original = calendar(db)[1]["input_cursor"]
+        db.execute("DELETE FROM daily_imports")
+        db.execute("DELETE FROM meta.status_imports")
+        db.execute("UPDATE bars_1d SET close=100000,factors_checked=0")
+        db.execute(
+            "DELETE FROM bars_1d WHERE instrument_id=2 AND trade_date=?", (days[1],)
+        )
+        db.executemany(
+            "INSERT INTO qlib_imports VALUES(?,'2026-12-01','2026-12-01',?,?,1)",
+            [(pk, days[0], days[-1]) for pk in (1, 2)],
+        )
+        db.execute(
+            "INSERT INTO qlib_daily(instrument_id,trade_date,factor,factor_base) SELECT instrument_id,trade_date,CASE WHEN trade_date=? THEN .5 ELSE .75 END,20261201 FROM bars_1d",
+            (days[0],),
+        )
+        assert not calendar(db)[1]["ready"]
+        monkeypatch.setenv("STOCKFARM_FACTOR_SOURCE", "qlib")
+        calendar_days, status = calendar(db)
+        assert status["ready"] and calendar_days == days
+        assert changes_since(db, original) is None
+        data, mask = Market(db, days, {"adj_close", "close"}).read(days[1:])
+        assert data["adj_close"][0][-1, 0] == 15
+        assert data["close"][0][-1, 0] == 10
+        assert mask[0, 1] == MISSING
+        db.execute(
+            "UPDATE qlib_daily SET factor_base=20260101 WHERE trade_date=? AND instrument_id=1",
+            (days[-1],),
+        )
+        pair = Market(db, days, {"adj_close"}, "600000.SH").read(days[-1:])[0][
+            "adj_close"
+        ]
+        assert pair[1][0, 0] == UNVERIFIED
+        db.execute(
+            "UPDATE qlib_imports SET baseline='2026-11-30' WHERE instrument_id=2"
+        )
+        assert not calendar(db)[1]["ready"]
+
+
+@pytest.mark.parametrize("source", ["baostock", "qlib"])
+@pytest.mark.parametrize("allow_missing", [False, True])
+def test_missing_bar_policy(tmp_path, monkeypatch, source, allow_missing):
+    populate(tmp_path)
+    monkeypatch.setenv("STOCKFARM_FACTOR_SOURCE", source)
+    with store(tmp_path) as db:
+        days = [20261210, 20261211]
+        db.execute("DELETE FROM bars_1d WHERE trade_date=?", (days[0],))
+        reader = Market(db, days, {"close"}, "600000.SH")
+        if source == "baostock" and not allow_missing:
+            with pytest.raises(ValueError, match="缺少正式日 K"):
+                reader.read_raw(days, allow_missing=allow_missing)
+        else:
+            fields, mask, _ = reader.read_raw(days, allow_missing=allow_missing)
+            assert mask[0, 0] == MISSING
+            assert fields["close"][0, 0] != fields["close"][0, 0]

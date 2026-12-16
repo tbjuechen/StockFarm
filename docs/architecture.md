@@ -132,10 +132,10 @@ BaoStock 回补进程按交易日或按股票分配任务，每个下载进程�
 | --- | --- | --- |
 | metadata.db | input_state、change_log、status_imports、instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
 | daily.db | input_state、change_log、bars_1d、daily_suspensions、adjustment_factors、daily_imports、qlib_daily、qlib_imports | 不复权日线按证券和交易日唯一 |
-| factors.db | security_slots、factors、factor_versions、factor_dependencies、factor_jobs、factor_releases、coverage_months、release_months、pending_delete | 永久证券列、依赖、发布和月块引用 |
+| factors.db | security_slots、factors、factor_versions、factor_dependencies、factor_jobs、factor_releases、coverage_months、release_months、pending_delete、diagnosis_results、diagnosis_exposures、factor_correlations | 永久证券列、依赖、发布、月块引用及诊断缓存 |
 | financial.db | financial_reports、financial_imports | 证券代码、报告期、来源表仅有一条当前版本 |
 | system.db | process_runs、process_logs、sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
-| user.db | watchlist_groups、watchlist_items | 同一组内证券唯一 |
+| user.db | watchlist_groups、watchlist_items、watchlist_snapshots | 当前自选成员可编辑；按分组和日期持久化历史成员快照 |
 | intraday.db | minute_quotes、latest_quotes | 迁移 011。每只股票按来源交易日、分钟保留该分钟最新采样，另存最近报价供自选页读取 |
 
 结构化行情价格按元放大 10,000 倍存整数，成交量用股，成交额用分；分时缓存的 JSON 则直接沿用 API 单位。交易日期使用上海时区 YYYYMMDD，时间戳使用 Unix 毫秒。
@@ -150,7 +150,7 @@ FastAPI 在 lifespan 启动阶段通过工作线程调用 `stockfarm.storage.bac
 
 ## 日频因子计算与恢复
 
-迁移 012 添加因子库和行情变更记录，013 增加未核对复权和停牌历史的部分索引。因子版本的结果库按需创建于 `factors/<version_id>.db`，采用独立的内部版本。普通行情写入在两库各自的业务事务中登记变更。离线覆盖在独占事务中切换两库实例标识，保留本机因子定义。
+迁移 012 添加因子库和行情变更记录，013 增加未核对复权和停牌历史的部分索引，015 至 017 依次增加中证 800 自选组、个股诊断结果与暴露、因子相关性缓存。因子版本的结果库按需创建于 `factors/<version_id>.db`，采用独立的内部版本。普通行情写入在两库各自的业务事务中登记变更。离线覆盖在独占事务中切换两库实例标识，保留本机因子定义。
 
 [因子调度器](../source/backend/stockfarm/workers/factors/scheduler.py)随应用启动，由注册、手动操作和行情调度唤醒。正式任务按依赖就绪状态分配给常驻子进程池，无依赖冲突的任务并行计算，发布许可串行授权。每个任务单独请求提交许可。主进程授权后，子进程在短暂持有行情库写锁时复核输入游标，在因子库的同一事务内校验任务及上游发布、写入清单并切换指针。已经落盘但未被清单引用的月块对读者不可见。重启根据发布记录恢复任务，清理未引用的分块和待删文件。
 
@@ -186,7 +186,7 @@ BaoStock 适配器按字段名选择并校验返回列，下载进程通过 `Dow
 | `metadata.db` | SQLite 3 快照，包含证券 ID、映射、交易日历、状态、元数据版本和来源记录 |
 | `daily.db` | SQLite 3 快照，包含日 K、停牌、复权因子、Qlib 指标和导入记录，引用同包证券 ID |
 
-字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前 schema 为 14。日期、价格、成交量、成交额和比例沿用数据库单位。支持 schema 8 至 14。离线包不含因子公式和结果分库。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check、预期表以及与对应版本迁移一致的触发器和视图，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
+字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前各 SQLite 数据库 schema 版本为 17。日期、价格、成交量、成交额和比例沿用数据库单位。SFK1 离线包支持 schema 8 至 17。离线包不含因子公式和结果分库。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check、预期表以及与对应版本迁移一致的触发器和视图，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
 
 ### 从文件初始化项目数据库
 
@@ -232,7 +232,7 @@ BaoStock 下载 worker 使用独立进程隔离 SDK 全局连接，默认并发�
 
 ## 宽基基准与数据能力
 
-启动时幂等注册七只 BaoStock 宽基指数并保留已有主键，复用 metadata.db 和 daily.db，数据库版本保持 14。指数写入不生成股票完成检查点、复权因子、证券列或 change_log。批量同步通过 POST /api/daily/sync-benchmarks 使用 BaoStock 调度槽，支持指定 symbols 与 incremental/full 模式。全量允许历史缺口并记录年份和数量，但必须返回截止开放日。增量必须覆盖请求开放日。日更在股票提交后刷新本地已有宽基，失败只记告警。
+启动时幂等注册七只 BaoStock 宽基指数并保留已有主键，复用 metadata.db 和 daily.db，该能力不新增数据库迁移。指数写入不生成股票完成检查点、复权因子、证券列或 change_log。批量同步通过 POST /api/daily/sync-benchmarks 使用 BaoStock 调度槽，支持指定 symbols 与 incremental/full 模式。全量允许历史缺口并记录年份和数量，但必须返回截止开放日。增量必须覆盖请求开放日。日更在股票提交后刷新本地已有宽基，失败只记告警。
 
 GET /api/daily/benchmarks 返回实际覆盖范围、缺口数、连续起点及与股票完成日的对齐状态。共享 load_benchmark 按请求日期输出开收盘价和收益，前值使用前一个日历开放日，缺失保留 NaN，严格模式抛出带 missing_days 的异常。GET /api/capabilities 返回日 K、宽基和交易规则就绪状态，并明确禁用缺乏历史数据支持的行业、成分和财务 PIT 能力。
 
@@ -241,3 +241,28 @@ GET /api/daily/benchmarks 返回实际覆盖范围、缺口数、连续起点及
 元数据同步推断并保存 MAIN、CHINEXT、STAR 板块，已有 NULL 板块在计算时推断。services/market/rules.py 提供版本 1 的历史涨跌幅规则，无限制百分比使用整数 0，价格先转换为万分之一元整数，再按分四舍五入。
 
 build_tradeability 复用因子永久证券列、换码生效日和锁定行情缓存，缓存不可用时读取原始库。缺失行情返回 NO_BAR，保持因子引擎默认缺失报错行为。上市年龄按上海开放日计算，换码延续原上市日，早于日历起点视为成熟证券。13 项 uint16 标志及涨跌停价格均按请求日期对齐，缺失前收不推算边界，突破理论边界至少一分钱的行情解除当日限制。can_buy/can_sell 统一执行过滤，收盘模式始终采用收盘涨跌停标志。计算按 8 日分块限制临时数组规模，不回写交易状态表。
+
+
+## 个股因子诊断
+
+`GET /api/factors/diagnosis/stock/{symbol}` 接受 `pool`（auto、all、自选组数字 ID、top500、top1000、top2000）、`horizon`（1、5、10）和从零开始的 `page`。看板默认传 auto，按规模从小到大选择包含本股且成员数达到标称规模 99%–100% 的内置指数或满额市值池；市值池按当日总市值排序、过滤未上市和已退市证券，并按有效代码去重，同规模优先指数，自选组仅手动选择，无匹配时使用全 A。响应 pool 返回实际池标识，补充与读取共用实际池缓存。GET 每页最多 12 个因子，只读已保存结果。`highlights` 从全池已纳入组合的信号中按超额绝对值各选一项偏多、偏空因子，不受分页与前端分类筛选影响。点击详情才从发布版本查询本股近期曲线。
+
+同一路径的 `POST` 补充该标签下所有缺失或失效因子，单次处理三种持有期，共用后复权开盘价和各因子面板。入口先通过已有增量任务更新过期默认版本，再提交补充请求。补充持有因子共享读锁，不阻塞并发的因子值查询与试算，仍与 GC、重算、删除等独占维护互斥。同一时间仅串行执行一个诊断补充请求，请求协程取消后，共享读许可和诊断串行锁均保留到后台线程真正退出，排队期间取消则不启动计算。最多回看 1260 个交易日。归档、衍生字段、未发布和过期版本不参与。需要独立发布的 `adj_open` 计算收益，缺失时仅保存暴露。
+
+SQLite 016 在 `factors.db` 增加 `diagnosis_results`（池、因子、发布号、开盘价发布号、成分摘要、分期统计）及 `diagnosis_exposures`（池、因子、证券、值、分位、组别）。每个因子的评价与暴露在同一事务内提交。成员集合、因子发布或开盘价发布变化时旧结果不再匹配，下一次补充重建受影响因子的窗口。重复补充跳过匹配项，回收发布时级联清理。基础因子的日更独立运行，诊断由用户点击补充。
+
+全 A 按当时有值的证券分组。自选组（含指数）固定采用截至因子日的最近快照。仅当指数缺少该日及以前的记录时，允许使用截至今天的最新官方快照并提示前视偏差。SQLite 015 新增中证800内置组（-5）。市值池固定采用发布日有正总市值的沪深 A 股有效证券 Qlib 记录，数量不足不替代。固定成员回看有存活及前视偏差。原公式内截面算子的范围保持不变，诊断在选定池内重算分位与分组。并列值同组，分位取中秩。诊断排除 MA5、MA20 价格水平，均线偏离指标仍可参与。
+
+前 60% 交易日平均 Rank IC 定方向，后 40% 留出。各期从区间起点按持有期步进，收盘按因子五分组，次日开盘至持有期后开盘，退出不得跨界。先分组，再剔除缺失或非正的成交价，至少 25 个有效样本且五组非空、收益有变异。每组等权收益减有效样本等权收益。未计成本、滑点与涨跌停，缺失退出价格也可能引入选择偏差。
+
+训练和留出各至少 8 次有效观测。留出期按有效观测数分八段。因子稳定性比较分段 IC 和训练方向，本组稳定性比较分段超额与留出期本组平均超额。后者是描述统计。留出不足 40 次或方向为零不评级。试评从一星起，方向调整后平均 IC 大于 0.02、至少五段 IC 同向、方向调整后最高减最低组收益为正各加一星。已评级且本组至少五段同向时按平均超额正负标记历史方向。门槛未经样本外标定，不能据此推断未来收益。
+
+综合评价在分页和筛选前汇总，池内股票等权。每个有效因子的幅度取所在组平均历史超额（含正负号），权重为质量星数乘以本组八段同向比例。综合历史超额为各因子的超额乘权重后求和，再除以权重之和。正负号决定方向，恰好抵消时显示中性，无有效因子时显示证据不足。看多、看空数量只作展示。数据未补齐时隐藏综合评价。
+
+### 因子组合与相关性
+
+因子版本与依赖调度沿用因子引擎。backtest.py 负责分组、回测与保存，portfolio.py 负责相关性和信号筛选，diagnosis.py 负责股票池、个股查询和分页。SQLite 017 在 factors.db 新增 factor_correlations。同一池在最新因子日对每对因子的共同有效暴露重新排名，并列值取中秩，保存 Spearman 相关系数与样本数。这个截面指标不衡量策略收益相关性。替换任一结果会级联清理对应的相关系数；读取时校验两端因子的发布号、成员摘要与开盘价发布号均匹配当前缓存。GET 返回 cached 与 missing_pairs，POST 可单独补齐缺失因子对并返回 filled_pairs，三种持有期共用。
+
+组合先过滤证据不足项，按星级 × 本组同向比例 × 本组平均超额绝对值降序，同分按因子标识升序。依次与每个已入选信号比较，绝对相关系数达到 0.5、共同样本少于 25 或任一列恒定时跳过候选，记录首个冲突及原因。入选集合再按上述权重汇总，保留超额正负号。阈值是研究假设，综合历史超额不能替代组合逐期回测。
+
+已知边界与后续方向：Qlib 当前仅用于本地历史初始化，日常增量统一走在线接口（目前为 BaoStock，后续可拓展更多在线源）；若未来允许在 Qlib 模式下对起点之后的复权因子做增量更新，需同步扩展因子引擎 `affected()` 对 `adj_*` 字段的 `qlib` 变更感知。全池补充耗时较长时，后续可迁入后台任务体系以支持进度汇报与取消。

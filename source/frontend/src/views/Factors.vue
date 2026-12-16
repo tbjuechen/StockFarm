@@ -23,6 +23,15 @@ import {
   type FactorDetail,
 } from "../api/factors";
 
+import { examples } from "../api/diagnosis";
+
+function fillExample(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const example = examples.find(([id]) => id === select.value);
+  if (example) [key.value, name.value, formula.value] = example;
+  select.value = "";
+}
+
 const status = ref<Readiness>();
 const versions = ref<Version[]>([]);
 const selected = ref("");
@@ -901,6 +910,12 @@ onUnmounted(() => {
                 />行情更新后自动计算</label
               >
             </div>
+            <label v-if="!derived && !current">常用公式
+              <select aria-label="常用公式" @change="fillExample">
+                <option value="">选择后填入编辑器，确认后再注册</option>
+                <option v-for="[id, title] in examples" :key="id" :value="id">{{ title }}{{ id === "ma_5" || id === "ma_20" ? "（仅研究，不参与诊断）" : "" }}</option>
+              </select>
+            </label>
             <label v-if="derived && !current"
               >规则模板<select @change="applyTemplate">
                 <option value="">自定义，或选择模板填入公式</option>

@@ -11,7 +11,7 @@ def test_groups(tmp_path, monkeypatch):
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
     url = "/api/watchlists"
     with TestClient(app) as c:
-        assert len(c.get(url).json()) == 5
+        assert len(c.get(url).json()) == 6
         gid = c.post(url, json={"name": "观察"}).json()["id"]
         assert c.post(url, json={"name": "观察"}).status_code == 409
         item = f"{url}/{gid}/items/600000.SH"

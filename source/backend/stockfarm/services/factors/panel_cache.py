@@ -254,6 +254,8 @@ def sync(
                         affected_m = {d // 100 for d in days[left:right]}
                         if kind == "qlib":
                             dirty_qlib.update(affected_m)
+                            if state[0][0].startswith("qlib:"):
+                                adj_from = a if adj_from is None else min(adj_from, a)
                         else:
                             dirty_months.update(affected_m)
                             if kind in ("daily", "status", "prices", "listing"):
