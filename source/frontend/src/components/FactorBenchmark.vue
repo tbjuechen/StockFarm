@@ -394,7 +394,7 @@ onUnmounted(() => {
           </select>
         </label>
         <label>
-          并发任务数
+          并行 Worker（按 6 月动态分片）
           <select
             v-model.number="concurrency"
             :disabled="!!active"
@@ -405,7 +405,7 @@ onUnmounted(() => {
               :key="n"
               :value="n"
             >
-              {{ n }} 并发{{ n === data?.pool.pool_size ? "（占满常驻池）" : "" }}
+              {{ n }} Worker{{ n === data?.pool.pool_size ? "（全池分片并行）" : n === 1 ? "（单核基线）" : "" }}
             </option>
           </select>
         </label>
@@ -508,7 +508,7 @@ onUnmounted(() => {
                 <div class="muted">
                   {{ fmtMonths(r.months) }}
                   <template v-if="r.actual_months">（{{ r.actual_months }} 月 · {{ r.stocks }} 股）</template>
-                  · {{ r.concurrency }} 并发 · {{ r.include_write ? "含落盘" : "纯内存" }}
+                  · {{ r.concurrency }} Worker 分片 · {{ r.include_write ? "含落盘" : "纯内存" }}
                 </div>
               </td>
               <td>

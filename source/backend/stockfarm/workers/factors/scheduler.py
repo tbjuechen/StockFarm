@@ -8,12 +8,23 @@ import os
 import signal
 import sqlite3
 import sys
+import tempfile
 from collections import deque
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from time import monotonic
 
 from stockfarm.services.factors.benchmark import FactorBenchmark
-from stockfarm.services.factors.engine import RetryableFactorError, warm_cache
+from stockfarm.services.factors.engine import (
+    SHARD_MAX_MONTHS,
+    RetryableFactorError,
+    cursor_matches,
+    finalize_sharded_job,
+    plan_job,
+    publish,
+    split_month_shards,
+    warm_cache,
+)
 from stockfarm.services.factors.formula import FIELDS, parse
 from stockfarm.services.factors.identity import listings
 from stockfarm.services.factors.market import calendar
@@ -376,6 +387,11 @@ class FactorWorker:
                         int(transfer["rows"] * 1000 // transfer["total"]) / 10.0,
                     )
                 message = run.logs[-1]["message"] if run.logs else ""
+                shard_label = assigned.get("shard") if assigned else None
+                if shard_label:
+                    message = f"分片 {shard_label}" + (
+                        f" · {message}" if message else ""
+                    )
             items.append(
                 {
                     "slot": idx + 1,
@@ -602,6 +618,29 @@ class FactorWorker:
                             len(free_slots),
                         )
                         if jobs and not self.busy():
+                            sharded = False
+                            if self.pool_size > 1 and not running:
+                                try:
+                                    plan = await asyncio.to_thread(
+                                        plan_job, self.root, jobs[0]["job_id"]
+                                    )
+                                except (
+                                    RetryableFactorError,
+                                    ValueError,
+                                    KeyError,
+                                    OSError,
+                                    sqlite3.Error,
+                                ):
+                                    plan = None
+                                if (
+                                    plan is not None
+                                    and len(plan["dirty_months"]) > SHARD_MAX_MONTHS
+                                ):
+                                    sharded = True
+                                    await self.execute_sharded(jobs[0], plan)
+                                    continue
+                            if sharded:
+                                continue
                             # Pre-sync columnar market cache once before fanning out
                             # concurrent read-only workers, avoiding write-lock contention.
                             if needed_fields and (len(jobs) > 1 or need_force):
@@ -885,6 +924,410 @@ class FactorWorker:
             else:
                 ready.append((job, run))
         return ready
+
+    async def execute_sharded(self, job, plan):
+        """Execute a large factor job across all resident workers via 6-month shards."""
+        run = self._start_run(job)
+        if run is None:
+            return
+        plan["job"] = {**plan["job"], "run_id": run.id}
+        run.defer_history = True
+        run.state = "running"
+
+        loop = asyncio.get_running_loop()
+        interrupted = False
+        flush_task: asyncio.Task | None = None
+        flush_again = False
+
+        async def _flush():
+            nonlocal flush_task, flush_again
+            try:
+                while True:
+                    flush_again = False
+                    with suppress(Exception):
+                        await run.flush_history()
+                    if not flush_again:
+                        return
+            finally:
+                flush_task = None
+
+        def _schedule_flush():
+            nonlocal flush_task, flush_again
+            if flush_task is None or flush_task.done():
+                flush_task = loop.create_task(_flush())
+            else:
+                flush_again = True
+
+        async def _wait_flush():
+            if flush_task is not None:
+                await asyncio.gather(flush_task, return_exceptions=True)
+
+        # Stage 0: Ensure required market columns are in _market.db once before fanning out.
+        if plan["fields"]:
+            cache_last_sent = 0.0
+            cache_cancelled = False
+
+            def _apply_cache(event: dict[str, object]):
+                if not cache_cancelled and not run.stop.is_set():
+                    run.progress(event)
+                    _schedule_flush()
+
+            def _on_cache(done: int, total: int, month: int | None, phase: str):
+                nonlocal cache_last_sent
+                now = monotonic()
+                if done not in (0, 1, total) and now - cache_last_sent < 0.25:
+                    return
+                cache_last_sent = now
+                msg = (
+                    f"同步行情缓存 · 共 {total} 个月"
+                    if month is None
+                    else f"同步行情缓存 {month} · {done}/{total} 个月"
+                )
+                transfer: dict[str, object] = {
+                    "rows": done,
+                    "total": total,
+                    "unit": "month",
+                    "phase": phase,
+                }
+                if month is not None:
+                    transfer["cursor"] = str(month)
+                ev: dict[str, object] = {
+                    "kind": "progress",
+                    "step": 0,
+                    "message": msg,
+                    "transfer": transfer,
+                }
+                if done >= total > 0:
+                    ev["complete"] = True
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(_apply_cache, ev)
+
+            try:
+                await asyncio.to_thread(
+                    warm_cache,
+                    self.root,
+                    plan["fields"],
+                    (job["job_id"],) if plan["force_cache"] else (),
+                    progress=_on_cache,
+                    cancelled=lambda: (
+                        cache_cancelled or run.stop.is_set() or self.busy()
+                    ),
+                )
+            except asyncio.CancelledError:
+                cache_cancelled = True
+                await _wait_flush()
+                await self._abort_prepared(
+                    job, run, interrupted=True, message="服务关闭"
+                )
+                raise
+            except CacheCancelledError:
+                cache_cancelled = True
+                await _wait_flush()
+                await self._abort_prepared(
+                    job,
+                    run,
+                    interrupted=not run.stop.is_set(),
+                    message="行情正在更新，等待重试",
+                )
+                return
+            except (
+                RetryableFactorError,
+                ValueError,
+                RuntimeError,
+                OSError,
+                sqlite3.Error,
+            ) as exc:
+                cache_cancelled = True
+                await _wait_flush()
+                run.error_code = (
+                    exc.code
+                    if isinstance(exc, RetryableFactorError)
+                    else "SQLITE_LOCKED"
+                    if isinstance(exc, sqlite3.OperationalError)
+                    else "ERROR"
+                )
+                run.error_message = str(exc)
+                await self._abort_prepared(
+                    job, run, message=str(exc) or "行情缓存预热失败"
+                )
+                return
+            await _wait_flush()
+
+        if run.stop.is_set():
+            await self._abort_prepared(job, run)
+            return
+        if self.busy():
+            await self._abort_prepared(
+                job, run, interrupted=True, message="行情正在更新，等待重试"
+            )
+            return
+
+        # Stage 1: Dynamic work-stealing across resident workers in <=6-month shards.
+        shards = deque(split_month_shards(plan["dirty_months"], SHARD_MAX_MONTHS))
+        total_months = len(plan["dirty_months"])
+        worker_count = min(self.pool_size, len(shards))
+        done_months = 0
+        last_sent = 0.0
+        shard_manifest: dict[int, tuple[str, dict]] = {}
+        first_error: tuple[str, str] | None = None
+        active_procs: dict[int, asyncio.subprocess.Process] = {}
+
+        run.progress(
+            {
+                "kind": "progress",
+                "step": 1,
+                "message": f"开始并行计算 · 共 {total_months} 个月（{len(shards)} 个分片 · {worker_count} Worker）",
+                "transfer": {
+                    "rows": 0,
+                    "total": total_months,
+                    "unit": "month",
+                    "phase": "compute",
+                },
+            }
+        )
+        _schedule_flush()
+
+        def _report_compute(
+            month: int,
+            message: str,
+            phase: str,
+            *,
+            force: bool = False,
+            complete: bool = False,
+        ):
+            nonlocal last_sent
+            now = monotonic()
+            if not force and not complete and now - last_sent < 0.25:
+                return
+            last_sent = now
+            ev: dict[str, object] = {
+                "kind": "progress",
+                "step": 1,
+                "message": message,
+                "transfer": {
+                    "rows": done_months,
+                    "total": total_months,
+                    "unit": "month",
+                    "cursor": str(month),
+                    "phase": phase,
+                },
+            }
+            if complete:
+                ev["complete"] = True
+            run.progress(ev)
+            _schedule_flush()
+
+        async def _consume(slot: int, shard_path: Path):
+            nonlocal done_months, first_error
+            proc = await self._ensure_child(slot)
+            active_procs[slot] = proc
+            if run.pid is None:
+                run.pid = proc.pid
+            assert proc.stdin is not None and proc.stdout is not None
+            try:
+                while shards and first_error is None:
+                    if run.stop.is_set() or self.busy():
+                        break
+                    chunk_months = shards.popleft()
+                    label = (
+                        f"{chunk_months[0]}–{chunk_months[-1]}"
+                        if len(chunk_months) > 1
+                        else str(chunk_months[0])
+                    )
+                    self.slot_jobs[slot] = {
+                        "job_id": job["job_id"],
+                        "key": job["key"],
+                        "run_id": run.id,
+                        "shard": label,
+                    }
+                    payload = {
+                        "shard_path": str(shard_path),
+                        "spec": {
+                            "version_id": plan["version_id"],
+                            "formula": plan["formula"],
+                            "bindings": plan["bindings"],
+                            "state": plan["state"],
+                            "upstream": plan["upstream"],
+                            "months": chunk_months,
+                        },
+                    }
+                    proc.stdin.write(
+                        (
+                            "SHARD " + json.dumps(payload, ensure_ascii=False) + "\n"
+                        ).encode()
+                    )
+                    await proc.stdin.drain()
+
+                    finished_shard = False
+                    while True:
+                        read_task = asyncio.create_task(proc.stdout.readline())
+                        stop_task = asyncio.create_task(run.stop.wait())
+                        try:
+                            await asyncio.wait(
+                                [read_task, stop_task],
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if run.stop.is_set():
+                                read_task.cancel()
+                                await asyncio.gather(read_task, return_exceptions=True)
+                                await _shutdown_process(proc)
+                                if self._pool[slot] is proc:
+                                    self._pool[slot] = None
+                                return
+                            raw = read_task.result()
+                        finally:
+                            stop_task.cancel()
+                            await asyncio.gather(stop_task, return_exceptions=True)
+                        if not raw:
+                            await proc.wait()
+                            if self._pool[slot] is proc:
+                                self._pool[slot] = None
+                            if first_error is None:
+                                first_error = (
+                                    "ERROR",
+                                    f"分片计算进程异常退出 ({proc.returncode})",
+                                )
+                            return
+                        text = raw.decode(errors="replace").strip()
+                        if not text.startswith("SF_EVENT "):
+                            continue
+                        event = json.loads(text.removeprefix("SF_EVENT "))
+                        kind = event.get("kind")
+                        if kind == "shard_month":
+                            done_months += 1
+                            m = int(event["month"])
+                            _report_compute(
+                                m,
+                                f"{m} · 已完成 {done_months}/{total_months} 个月",
+                                "done",
+                                force=done_months in (1, total_months),
+                                complete=done_months == total_months,
+                            )
+                        elif kind == "shard_eval":
+                            m = int(event["month"])
+                            _report_compute(
+                                m,
+                                f"{m} · 计算 {event['label']} ({event['done']}/{event['total']} 日) · {done_months}/{total_months} 个月",
+                                "compute",
+                            )
+                        elif kind == "shard_done":
+                            for m_str, pair in event["manifest"].items():
+                                shard_manifest[int(m_str)] = (pair[0], pair[1])
+                            finished_shard = True
+                            break
+                        elif kind in ("shard_error", "error"):
+                            if first_error is None:
+                                first_error = (
+                                    str(event.get("code") or "ERROR"),
+                                    str(event.get("message") or "分片计算失败"),
+                                )
+                            return
+                    if not finished_shard:
+                        return
+            finally:
+                self.slot_jobs.pop(slot, None)
+                active_procs.pop(slot, None)
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="stockfarm-shards-") as tmp_dir:
+                shard_paths = [
+                    Path(tmp_dir) / f"shard_{slot}.db" for slot in range(worker_count)
+                ]
+                tasks = [
+                    asyncio.create_task(_consume(slot, shard_paths[slot]))
+                    for slot in range(worker_count)
+                ]
+                try:
+                    await asyncio.gather(*tasks)
+                except asyncio.CancelledError:
+                    interrupted = True
+                    for t in tasks:
+                        t.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    for slot, proc in list(active_procs.items()):
+                        await _shutdown_process(proc)
+                        if self._pool[slot] is proc:
+                            self._pool[slot] = None
+                    raise
+                await _wait_flush()
+
+                if run.stop.is_set():
+                    run.finish("cancelled", "进程已停止，未提交本次数据")
+                    await run.flush_history()
+                    return
+                if first_error is not None:
+                    run.error_code, run.error_message = first_error
+                    run.finish("failed", run.error_message)
+                    await run.flush_history()
+                    return
+                if self.busy():
+                    run.error_code = "STALE_INPUT"
+                    run.error_message = "行情正在更新，等待重算"
+                    run.finish("failed", run.error_message)
+                    await run.flush_history()
+                    return
+
+                # Stage 2: Merge shard DBs and atomically publish under publish_lock.
+                async with self.publish_lock:
+                    if run.stop.is_set():
+                        run.finish("cancelled", "进程已停止，未提交本次数据")
+                        await run.flush_history()
+                        return
+                    if self.busy() or not await asyncio.to_thread(
+                        cursor_matches, self.root, plan["state"]
+                    ):
+                        run.error_code = "STALE_INPUT"
+                        run.error_message = "行情已变化，等待重算"
+                        run.finish("failed", run.error_message)
+                        await run.flush_history()
+                        return
+                    run.state = "committing"
+                    run.step = len(run.stages) - 1
+                    run.log("正在合并分片并提交发布")
+                    await run.flush_history()
+                    with reg.catalog(self.root, True) as db:
+                        db.execute(
+                            "UPDATE factor_jobs SET state='committing' WHERE run_id=? AND state='running'",
+                            (run.id,),
+                        )
+                    publish_plan = await asyncio.to_thread(
+                        finalize_sharded_job,
+                        self.root,
+                        plan,
+                        shard_paths,
+                        shard_manifest,
+                    )
+                    await asyncio.to_thread(publish, self.root, publish_plan)
+                    run.finish("succeeded", "事务已提交")
+                    await run.flush_history()
+        except asyncio.CancelledError:
+            interrupted = True
+            if run.state not in TERMINAL:
+                run.finish("failed", "服务关闭")
+                await run.flush_history()
+            raise
+        except Exception as exc:
+            logger.exception("因子分片计算未完成 %s", run.id)
+            if run.state not in TERMINAL:
+                run.error_code = (
+                    exc.code
+                    if isinstance(exc, RetryableFactorError)
+                    else "SQLITE_LOCKED"
+                    if isinstance(exc, sqlite3.OperationalError)
+                    else "ERROR"
+                )
+                run.error_message = str(exc)
+                run.finish(
+                    "unknown" if run.state == "committing" else "failed",
+                    "提交期间进程异常，请核对数据版本"
+                    if run.state == "committing"
+                    else str(exc) or "分片计算失败",
+                )
+                await run.flush_history()
+        finally:
+            await _wait_flush()
+            run.defer_history = False
+            self._finalize_run(job, run, interrupted=interrupted)
 
     async def execute(self, job, child, slot: int | None = None, *, run=None):
         if run is None:

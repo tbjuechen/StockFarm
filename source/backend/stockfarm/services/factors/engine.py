@@ -4,6 +4,7 @@ import json
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from contextlib import ExitStack
+from pathlib import Path
 
 import numpy as np
 import zstandard as zstd
@@ -19,6 +20,19 @@ from .errors import RetryableFactorError
 from .formula import FIELDS, parse
 from .identity import code_at, identity, listings
 from .market import Market, checked_days
+
+SHARD_MAX_MONTHS = 6
+
+
+def split_month_shards(
+    dirty_months: list[int], max_months: int = SHARD_MAX_MONTHS
+) -> list[list[int]]:
+    """Split sorted dirty months into contiguous chunks of at most `max_months`."""
+    ordered = sorted(dirty_months)
+    if not ordered:
+        return []
+    step = max(1, max_months)
+    return [ordered[i : i + step] for i in range(0, len(ordered), step)]
 
 
 def cursor_matches(root, state) -> bool:
@@ -519,6 +533,222 @@ def compute(root, job_id, progress=lambda *_: None, batch=None, *, on_event=None
         ):
             raise ValueError("结果全部为空，存在算术异常")
         return job, state, upstream, manifest, days[0], days[-1]
+
+
+def plan_job(root, job_id):
+    """Plan dirty months and reusable blocks for sharded multi-worker execution."""
+    with store(root) as market:
+        market.execute("PRAGMA cache_size=-131072")
+        market.execute("PRAGMA mmap_size=268435456")
+        market.execute("BEGIN")
+        days = checked_days(market)
+        state = cursor(market)
+        upstream = {}
+        new_manifests = {}
+        with registry.catalog(root, True) as db:
+            job = registry.job_info(db, job_id)
+            version = job["version_id"]
+            info = registry.one(
+                db, "SELECT * FROM factor_versions WHERE id=?", (version,)
+            )
+            registry.slots(db, {s.security for s in listings(market)})
+            bindings = registry.dependencies(db, version)
+            tree = parse(info["formula"], bindings)
+            full = registry.describe(db, info["formula"], info["key"], bindings)
+            for dep in bindings.values():
+                release = registry.one(
+                    db,
+                    """SELECT r.* FROM factor_versions v JOIN factor_releases r
+                    ON v.current_release=r.id WHERE v.id=?""",
+                    (dep,),
+                )
+                if json.loads(release["cursor"]) != state:
+                    raise RetryableFactorError("UPSTREAM_PENDING", "等待上游更新")
+                upstream[dep] = release["id"]
+                new_manifests[dep] = tiles.manifest(db, release["id"])
+            old = info["current_release"]
+            prior = tiles.manifest(db, old)
+            changes = None
+            if old and job["mode"] != "full":
+                prev = registry.one(
+                    db, "SELECT * FROM factor_releases WHERE id=?", (old,)
+                )
+                changes = changes_since(market, json.loads(prev["cursor"]))
+                if (
+                    prev["first_date"] != days[0]
+                    or not tiles.path(root, version).exists()
+                ):
+                    changes = None
+                prev_upstream = json.loads(prev["upstream"])
+                if changes is not None and prev_upstream != upstream:
+                    if set(prev_upstream) != set(upstream):
+                        changes = None
+                    else:
+                        for dep, new_rel in upstream.items():
+                            old_rel = prev_upstream[dep]
+                            if old_rel == new_rel:
+                                continue
+                            old_manifest = tiles.manifest(db, old_rel)
+                            if not old_manifest:
+                                changes = None
+                                break
+                            new_manifest = new_manifests[dep]
+                            for m in old_manifest.keys() | new_manifest.keys():
+                                if (
+                                    old_manifest.get(m, (None,))[0]
+                                    != new_manifest.get(m, (None,))[0]
+                                ):
+                                    span = (new_manifest.get(m) or old_manifest[m])[1][
+                                        "days"
+                                    ]
+                                    changes.append(("upstream", span[0], span[-1]))
+        fields = tree.names.intersection(FIELDS)
+        if (
+            changes
+            and state[0][0].startswith("qlib:")
+            and any(c[0] == "qlib" and c[1] <= days[0] for c in changes)
+        ):
+            changes = None
+        dirty = affected(
+            days,
+            prior,
+            changes,
+            full["history"],
+            bool(bindings) or any(f.startswith("adj_") for f in fields),
+            full["qlib"],
+        )
+        groups = months(days)
+        kept = {k: v for k, v in prior.items() if k in groups and k not in dirty}
+        return {
+            "job": job,
+            "version_id": version,
+            "formula": info["formula"],
+            "bindings": bindings,
+            "state": state,
+            "upstream": upstream,
+            "dirty_months": sorted(dirty),
+            "fields": sorted(fields),
+            "force_cache": bool(old and job["mode"] == "full"),
+            "start": days[0],
+            "end": days[-1],
+            "kept_manifest": kept,
+        }
+
+
+def compute_shard(
+    root: Path,
+    spec: dict[str, object],
+    shard_path: Path,
+    *,
+    on_month=None,
+    on_eval=None,
+) -> dict[int, tuple[str, dict]]:
+    """Compute one month-range shard inside a resident worker into `shard_path`."""
+    formula = str(spec["formula"])
+    bindings = dict(spec["bindings"])
+    state = spec["state"]
+    upstream = dict(spec["upstream"])
+    target_months = [int(m) for m in spec["months"]]
+    tree = parse(formula, bindings)
+    fields = tree.names.intersection(FIELDS)
+
+    with store(root) as market, ExitStack() as connections:
+        market.execute("PRAGMA cache_size=-131072")
+        market.execute("PRAGMA mmap_size=268435456")
+        market.execute("BEGIN")
+        if state != cursor(market):
+            raise RetryableFactorError("STALE_INPUT", "行情已变化，等待重算")
+        days = checked_days(market)
+        groups = months(days)
+        sources = {}
+        with registry.catalog(root) as db:
+            mapping = dict(db.execute("SELECT security_id,slot_id FROM security_slots"))
+            for key, dep in bindings.items():
+                rel_id = upstream[dep]
+                sources[key] = (
+                    connections.enter_context(tiles.blocks(root, dep)),
+                    tiles.manifest(db, rel_id),
+                )
+        cached_reader = None
+        direct_reader = None
+        if mapping:
+            candidate = connections.enter_context(
+                panel_cache.preview_reader(
+                    root, state, days, max(mapping.values()) + 1, fields
+                )
+            )
+            if candidate is not None:
+                cached_reader = candidate
+        if cached_reader is None:
+            direct_reader = Market(market, days, fields, slots=mapping or None)
+
+        shard_manifest: dict[int, tuple[str, dict]] = {}
+        tail = None
+        previous_idx: int | None = None
+        all_months = list(groups.keys())
+        month_pos = {m: idx for idx, m in enumerate(all_months)}
+
+        with tiles.blocks_at(shard_path, True) as out, out:
+            compressor = zstd.ZstdCompressor(level=1, threads=0)
+            for month in target_months:
+                dates = groups[month]
+                pos = month_pos[month]
+                chunk = dates
+                if previous_idx is None or pos != previous_idx + 1:
+                    first = bisect_left(days, dates[0])
+                    chunk = days[max(0, first - tree.history) : first] + dates
+                    tail = None
+                if cached_reader is not None:
+                    inputs, mask = cached_reader.read(chunk)
+                else:
+                    inputs, mask = direct_reader.read(chunk)
+                for key, (conn, parts) in sources.items():
+                    inputs[key] = load_upstream(conn, parts, chunk, mask.shape[1])
+                tail = extend(tail, inputs, mask, tree.history)
+                eval_start = len(tail[1]) - len(dates)
+                eval_cb = (
+                    (lambda label, sd, st, _m=month: on_eval(_m, label, sd, st))
+                    if on_eval is not None
+                    else None
+                )
+                values, why = evaluate(tree, *tail, start=eval_start, progress=eval_cb)
+                values, why = values[-len(dates) :], why[-len(dates) :]
+                stats = tiles.summary(dates, values, why, mask[-len(dates) :])
+                block = registry.uid()
+                tiles.save(
+                    out, block, stats, values, why, compressor=compressor, commit=False
+                )
+                tiles.verify(out, block, stats)
+                shard_manifest[month] = (block, stats)
+                previous_idx = pos
+                if on_month is not None:
+                    on_month(month)
+    return shard_manifest
+
+
+def finalize_sharded_job(
+    root: Path,
+    plan: dict[str, object],
+    shard_paths: list[Path],
+    shard_manifest: dict[int, tuple[str, dict]],
+):
+    """Merge temporary shard tile DBs into the version DB and return a publish plan."""
+    manifest = dict(plan["kept_manifest"])
+    manifest.update(shard_manifest)
+    coverage = [s for _, stats in manifest.values() for s in stats["coverage"]]
+    if not any(s["valid"] for s in coverage) and any(
+        s["reasons"][INVALID] for s in coverage
+    ):
+        raise ValueError("结果全部为空，存在算术异常")
+    tiles.merge_shards(root, str(plan["version_id"]), shard_paths)
+    return (
+        plan["job"],
+        plan["state"],
+        plan["upstream"],
+        manifest,
+        plan["start"],
+        plan["end"],
+    )
 
 
 def publish(root, plan):

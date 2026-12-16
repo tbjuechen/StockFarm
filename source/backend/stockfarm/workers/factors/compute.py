@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import sys
+from pathlib import Path
 from time import monotonic
 
 from stockfarm.services.factors.benchmark import run_worker_benchmark
@@ -10,6 +11,7 @@ from stockfarm.services.factors.engine import (
     BatchPanel,
     RetryableFactorError,
     compute,
+    compute_shard,
     cursor_matches,
     preview,
     publish,
@@ -86,6 +88,72 @@ def main():
                     "SF_EVENT",
                     json.dumps(
                         {"kind": "bench_error", "message": str(exc)},
+                        ensure_ascii=False,
+                    ),
+                    flush=True,
+                )
+            continue
+        if text.startswith("SHARD "):
+            try:
+                payload = json.loads(text.removeprefix("SHARD "))
+                shard_manifest = compute_shard(
+                    root,
+                    payload["spec"],
+                    Path(payload["shard_path"]),
+                    on_month=lambda m: print(
+                        "SF_EVENT",
+                        json.dumps({"kind": "shard_month", "month": m}),
+                        flush=True,
+                    ),
+                    on_eval=lambda m, label, sd, st: print(
+                        "SF_EVENT",
+                        json.dumps(
+                            {
+                                "kind": "shard_eval",
+                                "month": m,
+                                "label": label,
+                                "done": sd,
+                                "total": st,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        flush=True,
+                    ),
+                )
+                print(
+                    "SF_EVENT",
+                    json.dumps(
+                        {
+                            "kind": "shard_done",
+                            "manifest": {
+                                str(m): [block, stats]
+                                for m, (block, stats) in shard_manifest.items()
+                            },
+                        },
+                        ensure_ascii=False,
+                    ),
+                    flush=True,
+                )
+            except (
+                RetryableFactorError,
+                ValueError,
+                RuntimeError,
+                KeyError,
+                OSError,
+                sqlite3.Error,
+                json.JSONDecodeError,
+            ) as exc:
+                code = (
+                    exc.code
+                    if isinstance(exc, RetryableFactorError)
+                    else "SQLITE_LOCKED"
+                    if isinstance(exc, sqlite3.OperationalError)
+                    else "ERROR"
+                )
+                print(
+                    "SF_EVENT",
+                    json.dumps(
+                        {"kind": "shard_error", "code": code, "message": str(exc)},
                         ensure_ascii=False,
                     ),
                     flush=True,

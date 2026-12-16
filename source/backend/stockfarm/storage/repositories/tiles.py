@@ -22,10 +22,9 @@ def path(root: Path, version: str):
 
 
 @contextmanager
-def blocks(root, version, write=False):
-    p = path(root, version)
+def blocks_at(p: Path, write=False):
     if write:
-        p.parent.mkdir(exist_ok=True)
+        p.parent.mkdir(parents=True, exist_ok=True)
     elif not p.exists():
         raise ValueError("结果库不存在，请全量重建")
     uri = p.resolve().as_uri() + ("?mode=rwc" if write else "?mode=ro")
@@ -48,6 +47,32 @@ def blocks(root, version, write=False):
         elif write:
             db.execute("PRAGMA synchronous=NORMAL")
         yield db
+
+
+@contextmanager
+def blocks(root, version, write=False):
+    with blocks_at(path(root, version), write) as db:
+        yield db
+
+
+def merge_shards(root: Path, version: str, shard_paths: list[Path]) -> None:
+    """Copy pre-compressed tile rows from temporary shard DBs in one transaction."""
+    existing = [p for p in shard_paths if p.is_file() and p.stat().st_size > 0]
+    if not existing:
+        return
+    with blocks(root, version, True) as out:
+        attached: list[str] = []
+        try:
+            for idx, shard in enumerate(existing):
+                alias = f"shard_{idx}"
+                out.execute(f"ATTACH DATABASE ? AS {alias}", (str(shard.resolve()),))
+                attached.append(alias)
+            with out:
+                for alias in attached:
+                    out.execute(f"INSERT INTO main.tiles SELECT * FROM {alias}.tiles")
+        finally:
+            for alias in attached:
+                out.execute(f"DETACH DATABASE {alias}")
 
 
 def summary(days, values, why, mask):

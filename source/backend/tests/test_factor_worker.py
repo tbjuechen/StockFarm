@@ -473,3 +473,57 @@ def test_warm_cache_cancellation_cleans_up_prepared_runs(tmp_path, monkeypatch):
             await worker.close_pool()
 
     asyncio.run(run())
+
+
+def test_single_factor_sharded_parallel_matches_serial_across_month_boundaries(
+    tmp_path, monkeypatch
+):
+    import asyncio
+
+    from benchmarks.pipeline import sample
+    from stockfarm.services.factors.engine import compute, publish
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+    from stockfarm.workers.factors.scheduler import FactorWorker
+    from stockfarm.workers.metadata.scheduler import MetadataScheduler
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_FACTOR_CACHE_AUTO", "0")
+    # 280 trading days span ~14 months -> 3 shards of <= 6 months each.
+    sample(tmp_path, 6, 280)
+    expr = "RANK(MA(adj_close, 20) / MA(adj_close, 60) - 1)"
+    with reg.catalog(tmp_path, True) as db:
+        reg.register(db, "sharded_mom", "分片动量", expr, {})
+        serial = reg.register(db, "serial_mom", "串行动量", expr, {})
+        db.execute(
+            "UPDATE factor_jobs SET state='running',run_id=? WHERE id=?",
+            (reg.uid(), serial["job_id"]),
+        )
+
+    publish(tmp_path, compute(tmp_path, serial["job_id"]))
+
+    async def run():
+        manager = ProcessManager(History(tmp_path / "system.db"))
+        worker = FactorWorker(MetadataScheduler(manager), workers=3)
+        worker.auto = False
+        try:
+            await asyncio.wait_for(worker.process_queue(), 20)
+            runs = list(manager.runs.values())
+            assert len(runs) == 1
+            r = runs[0]
+            assert r.state == "succeeded"
+            assert 1 in r.transfers
+            assert r.transfers[1]["rows"] == r.transfers[1]["total"]
+            assert r.transfers[1]["total"] >= 12
+            alive_pids = [s["pid"] for s in worker.slot_snapshot() if s["alive"]]
+            assert len(alive_pids) >= 2
+        finally:
+            await worker.close_pool()
+
+    asyncio.run(run())
+
+    for code in ("600000.SH", "600001.SH", "600005.SH"):
+        assert (
+            values(tmp_path, "sharded_mom", code)["items"]
+            == values(tmp_path, "serial_mom", code)["items"]
+        )

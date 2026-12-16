@@ -346,7 +346,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
 
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("STOCKFARM_FACTOR_CACHE_AUTO", "0")
-    sample(tmp_path, 4, 70)
+    sample(tmp_path, 4, 200)
 
     with TestClient(app) as client:
         snap = client.get(URL + "/benchmark")
@@ -358,7 +358,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         assert body["cache"]["common_ready"] is False
         assert body["active"] is None
 
-        # Run a light benchmark without cache: isolated, no factors registered.
+        # Run a light benchmark without cache across 2 resident workers (>6 months -> 2 shards).
         started = client.post(
             URL + "/benchmark/run",
             json={
@@ -381,7 +381,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         assert first["template_id"] == "light"
         assert first["concurrency"] == 2
         assert first["cache_hit"] is False
-        assert first["actual_months"] >= 3
+        assert first["actual_months"] >= 9
         assert first["stocks"] == 4
         assert first["duration_ms"] > 0
         # Resident worker slots remain alive and idle after benchmark for reuse.
