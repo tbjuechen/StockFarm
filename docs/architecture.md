@@ -8,21 +8,32 @@ StockFarm 在本机运行。一个 FastAPI 进程负责 API 和任务调度，�
 
 ```mermaid
 flowchart LR
-  V[Vue 3 与 KLineChart] <-->|HTTP| A[FastAPI]
+  V["Vue 3 与 KLineChart / Vue Flow"] <-->|HTTP| A[FastAPI 单 Worker]
   A --> S[任务调度与进程管理]
+  A --> FS[因子调度器与常驻 Worker 池]
+  A --> RT[实时采集进程 priority / market]
   S --> M[元数据同步进程]
-  S --> H[日 K 回补与单股同步]
-  H --> W[下载 Worker]
-  B[BaoStock] --> M
-  B --> W
-  W -->|返回行情| H
-  M --> D[(metadata.db)]
-  H --> D
-  H --> K[(daily.db)]
+  S --> H[日 K / 财务回补进程]
+  H --> WR[共享常驻写库进程]
+  RT --> WR
+  WR --> D[(metadata.db)]
+  WR --> K[(daily.db)]
+  WR --> I[(intraday.db)]
+  M --> D
+  H --> FIN[(financial.db)]
   S --> P[(system.db)]
-  D --> A
-  K --> A
-  P --> A
+  FS --> FC[("factors/_market.db 面板缓存")]
+  FS --> FDB[(factors.db)]
+  FS --> FV[("factors/{version_id}.db")]
+  K -.->|只读增量同步 / 直读| FS
+  D -.->|只读| A
+  K -.->|只读| A
+  I -.->|只读| A
+  FDB -.->|只读| A
+  FV -.->|只读| A
+  FIN -.->|只读| A
+  U[(user.db)] <--> A
+  P <--> A
 ```
 
 ## 初始化与元数据
@@ -132,7 +143,7 @@ BaoStock 回补进程按交易日或按股票分配任务，每个下载进程�
 | --- | --- | --- |
 | metadata.db | input_state、change_log、status_imports、instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
 | daily.db | input_state、change_log、bars_1d、daily_suspensions、adjustment_factors、daily_imports、qlib_daily、qlib_imports | 不复权日线按证券和交易日唯一 |
-| factors.db | security_slots、factors、factor_versions、factor_dependencies、factor_jobs、factor_releases、coverage_months、release_months、pending_delete、diagnosis_results、diagnosis_exposures、factor_correlations | 永久证券列、依赖、发布、月块引用及诊断缓存 |
+| factors.db | security_slots、factors、factor_versions、factor_dependencies、factor_jobs、factor_releases、coverage_months、release_months、pending_delete、diagnosis_results、diagnosis_exposures、factor_correlations、factor_library_settings | 永久证券列、依赖、发布、月块引用、诊断缓存与因子库来源/自定义算子配置 |
 | financial.db | financial_reports、financial_imports | 证券代码、报告期、来源表仅有一条当前版本 |
 | system.db | process_runs、process_logs、sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
 | user.db | watchlist_groups、watchlist_items、watchlist_snapshots | 当前自选成员可编辑；按分组和日期持久化历史成员快照 |
@@ -150,13 +161,36 @@ FastAPI 在 lifespan 启动阶段通过工作线程调用 `stockfarm.storage.bac
 
 ## 日频因子计算与恢复
 
-迁移 012 添加因子库和行情变更记录，013 增加未核对复权和停牌历史的部分索引，015 至 017 依次增加中证 800 自选组、个股诊断结果与暴露、因子相关性缓存。因子版本的结果库按需创建于 `factors/<version_id>.db`，采用独立的内部版本。普通行情写入在两库各自的业务事务中登记变更。离线覆盖在独占事务中切换两库实例标识，保留本机因子定义。
+迁移 012 添加因子库和行情变更记录，013 增加未核对复权和停牌历史的部分索引，015 至 018 依次增加中证 800 自选组、个股诊断结果与暴露、因子相关性缓存，以及因子来源字段 `factors.source_type` 与配置表 `factor_library_settings`。因子版本的结果库按需创建于 `factors/<version_id>.db`，采用独立的内部版本（schema 1）。普通行情写入在两库各自的业务事务中登记变更。离线覆盖在独占事务中切换两库实例标识，保留本机因子定义。
 
-[因子调度器](../source/backend/stockfarm/workers/factors/scheduler.py)随应用启动，由注册、手动操作和行情调度唤醒。正式任务按依赖就绪状态分配给常驻子进程池，无依赖冲突的任务并行计算，发布许可串行授权。每个任务单独请求提交许可。主进程授权后，子进程在短暂持有行情库写锁时复核输入游标，在因子库的同一事务内校验任务及上游发布、写入清单并切换指针。已经落盘但未被清单引用的月块对读者不可见。重启根据发布记录恢复任务，清理未引用的分块和待删文件。
+[因子调度器](../source/backend/stockfarm/workers/factors/scheduler.py)随应用启动，由注册、手动操作、压测和行情调度唤醒。调度器维护按需拉起、空闲 120 秒自动回收的常驻子进程池（每个 Worker 限制单线程 BLAS，避免多线程抢核；默认池大小 `min(4, cpu_count // 2)`，可在 1 至 `min(16, cpu_count)` 间由 `PUT /api/factors/benchmark/pool` 实时调节并持久化到 `data/factor_pool.json`，也可由 `STOCKFARM_FACTOR_WORKERS` 覆盖）。
 
-派生行情面板缓存位于 `factors/_market.db`。缓存连接通过独立的 SQLite 协调文件 `factors/_market.lock` 持有共享读事务，允许缓存的 WAL 读写并行。只有确认缓存文件损坏或版本不支持时才自动重建，删除文件前须取得协调文件的独占锁并再次检查缓存，确保已有连接全部退出。写锁超时和行情校验失败直接交给调用方处理，不删除缓存。协调文件在服务运行期间保持不变。
+正式任务按依赖就绪状态调度：无依赖冲突的任务可并行执行，单任务覆盖超过 6 个自然月（`SHARD_MAX_MONTHS = 6`）时自动拆分为动态 6 个月分片，由多个常驻 Worker 抢占消费。主进程与常驻 Worker 通过 `SHARD_OPEN` / `SHARD_RUN` / `SESSION_END` 行协议复用同一套市场元信息与读取器会话，并通过节流的 `SF_EVENT` 实时上报扫描/计算/写盘进度；每个分片写入 `ephemeral` 模式（`journal_mode=OFF; synchronous=OFF`）的临时 SQLite 文件，完成后经由 `merge_shards` 按最多 8 个 `ATTACH` 一批合并入正式 `factors/<version_id>.db`。发布许可串行授权：子进程在短暂持有行情库写锁时复核输入游标，在因子库的同一事务内校验任务及上游发布、写入清单并切换指针。已经落盘但未被清单引用的月块对读者不可见。重启时 `recover()` 根据发布记录恢复任务，并在空闲期清理未引用的分块和待删文件。详细的任务状态机、分片时序与内核快路径见[日频因子引擎设计与实现](factor-engine.md)。
 
-每个计算任务在同步缓存后开启并固定只读事务，核对输入游标、日期范围、列宽和所需字段。同步与固定快照之间若被其他全量任务重建缓存，则补齐缓存并重新获取快照。月份读取共用已核对的快照，后续缓存写入不会改变在途计算。试算也在同一个快照内核对并读取，不满足条件时直接读取行情库。
+派生行情面板缓存位于 `factors/_market.db`（格式版本 `SCHEMA = 2`），配合独立协调文件 `factors/_market.lock` 持有共享读事务，允许 WAL 读写并行，并默认在系统空闲时自动在后台增量预热核心 8 列（`adj_open`、`adj_high`、`adj_low`、`adj_close`、`volume`、`amount`、`turnover_rate`、`pct_chg`，可由 `STOCKFARM_FACTOR_CACHE_AUTO=0` 关闭）。自动预热在遇到正式因子任务、压测任务或行情写入繁忙时主动取消并让渡资源；任务计算时如需要额外列则在同缓存内按需补齐，同时保留既有已预热列与历史干净月份。只有确认缓存文件损坏或版本不支持时才在取得协调文件独占锁后自动重建，写锁超时和行情校验失败不删除缓存。
+
+每个计算任务在同步缓存后开启并固定只读事务（带只读 `mmap_size` 优化），核对输入游标、日期范围、列宽和所需字段；若同步与固定快照之间被其他全量任务重建缓存，则补齐后重试固定。当缓存不满足条件或压测显式禁用缓存（`use_cache=false`）时，引擎回退到直读 `daily.db`，按 `bars_1d(instrument_id, trade_date)` 聚类主键以 `IN(256)` 分批扫描，并复用会话级复权事件与 `EXCEPT` 缺口检查，避免回表随机 I/O。
+
+因子研究页面还提供临时压测套件（`/api/factors/benchmark*`，支持轻/中/重三种复杂度模板、1–100 个因子副本、全量或区间及强制直读对比，使用隔离临时目录并在结束后自动清理）以及单股算子历史调试与吞吐测算（`POST /api/factors/catalog/operators/debug`，在内存中直接编译系统或未保存的自定义算子源码并输出耗时与吞吐指标）。
+
+### 并发门控与维护排他状态
+
+因子查询、试算与个股诊断通过 `ReaderGate` 持有共享读许可；离线导入（`POST /api/daily/import`）、GC 回收、全量核对重算和版本删除需要进入维护排他态，排空在途读者并阻止新读请求进入，避免跨库切换或文件删除期间出现撕裂视图。
+
+```mermaid
+stateDiagram-v2
+  [*] --> Serving
+  state "正常服务态 (允许并发查询 / 试算 / 诊断 / 因子计算)" as Serving
+  state "等待排空 (阻塞新读者与新调度，等待在途任务退出)" as Draining
+  state "独占维护态 (离线导入 / GC / 重算 / 删库)" as Exclusive
+  state "恢复与校验 (恢复 WAL、重启常驻进程、释放门控)" as Restoring
+
+  Serving --> Draining : 收到离线导入或独占维护请求
+  Draining --> Exclusive : 读者计数归零且在途写队列排空
+  Draining --> Serving : 请求取消或前置校验失败
+  Exclusive --> Restoring : 提交完成 / 失败回滚 / 已取消
+  Restoring --> Serving : 恢复 WAL 与常驻进程完成
+```
 
 ## 后端目录职责
 
@@ -186,7 +220,7 @@ BaoStock 适配器按字段名选择并校验返回列，下载进程通过 `Dow
 | `metadata.db` | SQLite 3 快照，包含证券 ID、映射、交易日历、状态、元数据版本和来源记录 |
 | `daily.db` | SQLite 3 快照，包含日 K、停牌、复权因子、Qlib 指标和导入记录，引用同包证券 ID |
 
-字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前各 SQLite 数据库 schema 版本为 17。日期、价格、成交量、成交额和比例沿用数据库单位。SFK1 离线包支持 schema 8 至 17。离线包不含因子公式和结果分库。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check、预期表以及与对应版本迁移一致的触发器和视图，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
+字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前各 SQLite 数据库 schema 版本为 18。日期、价格、成交量、成交额和比例沿用数据库单位。SFK1 离线包支持 schema 8 至 18。离线包不含因子公式和结果分库。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check、预期表以及与对应版本迁移一致的触发器和视图，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
 
 ### 从文件初始化项目数据库
 
@@ -248,6 +282,32 @@ build_tradeability 复用因子永久证券列、换码生效日和锁定行情�
 `GET /api/factors/diagnosis/stock/{symbol}` 接受 `pool`（auto、all、自选组数字 ID、top500、top1000、top2000）、`horizon`（1、5、10）和从零开始的 `page`。看板默认传 auto，按规模从小到大选择包含本股且成员数达到标称规模 99%–100% 的内置指数或满额市值池；市值池按当日总市值排序、过滤未上市和已退市证券，并按有效代码去重，同规模优先指数，自选组仅手动选择，无匹配时使用全 A。响应 pool 返回实际池标识，补充与读取共用实际池缓存。GET 每页最多 12 个因子，只读已保存结果。`highlights` 从全池已纳入组合的信号中按超额绝对值各选一项偏多、偏空因子，不受分页与前端分类筛选影响。点击详情才从发布版本查询本股近期曲线。
 
 同一路径的 `POST` 补充该标签下所有缺失或失效因子，单次处理三种持有期，共用后复权开盘价和各因子面板。看板先调用 `POST /api/factors/diagnosis/prepare`，按 presets.py 注册缺少的研究指标和后复权开盘价，复用在途任务，失败任务可重试。跳过仅供研究的 MA5 和 MA20。看板等待引擎发布并更新过期默认版本，再提交补充请求。关闭页面后计算任务仍在队列中，返回后可再次点击补充完成回测。补充持有因子共享读锁，不阻塞并发的因子值查询与试算，仍与 GC、重算、删除等独占维护互斥。同一时间仅串行执行一个诊断补充请求，请求协程取消后，共享读许可和诊断串行锁均保留到后台线程真正退出，排队期间取消则不启动计算。最多回看 1260 个交易日。归档、衍生字段、未发布和过期版本不参与。需要独立发布的 `adj_open` 计算收益，缺失时仅保存暴露。
+
+```mermaid
+sequenceDiagram
+  participant UI as 个股看板
+  participant API as FastAPI 诊断接口
+  participant FS as 因子调度器与 Worker 池
+  participant BT as 回测与相关性引擎
+  participant FDB as factors.db / 版本分库
+
+  UI->>API: POST /api/factors/diagnosis/prepare
+  API->>FDB: 注册缺失的 8 项预设因子与 adj_open 基准
+  API->>FS: 唤醒调度器（复用在途或重试失败任务）
+  API-->>UI: 202 返回待发布任务列表
+  loop 轮询直至发布完成
+    UI->>API: GET /api/factors/jobs/{job}
+    FS->>FDB: 分片计算并原子发布新版本
+    API-->>UI: 任务状态与实时进度
+  end
+  UI->>API: POST /api/factors/diagnosis/stock/{symbol}
+  API->>BT: 获取 ReaderGate 共享读许可与诊断串行锁
+  BT->>FDB: 一次读取 adj_open 与目标因子面板（最多 1260 交易日）
+  BT->>BT: 五分组回测（1/5/10 日）与截面 Spearman 相关性
+  BT->>FDB: 事务写入 diagnosis_results / exposures / correlations
+  BT-->>API: 返回更新后的诊断结果与缺失统计
+  API-->>UI: 展示综合信号、星级与分段超额
+```
 
 SQLite 016 在 `factors.db` 增加 `diagnosis_results`（池、因子、发布号、开盘价发布号、成分摘要、分期统计）及 `diagnosis_exposures`（池、因子、证券、值、分位、组别）。每个因子的评价与暴露在同一事务内提交。成员集合、因子发布或开盘价发布变化时旧结果不再匹配，下一次补充重建受影响因子的窗口。重复补充跳过匹配项，回收发布时级联清理。基础因子的日更独立运行，诊断由用户点击补充。
 
