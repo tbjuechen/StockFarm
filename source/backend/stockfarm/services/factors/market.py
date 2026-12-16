@@ -126,7 +126,8 @@ class Market:
         self.fields = sorted({x.removeprefix("adj_") for x in names})
         self.adj = any(x.startswith("adj_") for x in names)
         self.qlib = os.getenv("STOCKFARM_FACTOR_SOURCE") == "qlib"
-        if self.qlib:
+        self.single = symbol is not None
+        if not self.single:
             db.execute("PRAGMA main.mmap_size=4294967296")
         if self.qlib and self.adj:
             # Same first positive factor anchor for every window, including previews.
@@ -139,10 +140,12 @@ class Market:
                     ORDER BY q.trade_date LIMIT 1) FROM qlib_imports i""")
                 if anchor
             }
-        self.single = symbol is not None
         self.bounds = {
             s.pk: (s.first, s.stop, self.slots[s.security]) for s in self.items
         }
+        self._codes = {s.symbol for s in self.items}
+        self._days_set = set(self.days)
+        self._sorted_bounds = sorted(self.bounds.items())
         limit = max(self.bounds) + 1
         self.pk_slot = np.full(limit, -1, dtype=np.intp)
         self.pk_first = np.zeros(limit, dtype=np.int64)
@@ -156,9 +159,12 @@ class Market:
             for pk in self.bounds:
                 if pk in self.anchors:
                     self.anchor_lookup[pk] = self.anchors[pk]
-        self.multiplier = np.ones(self.width)
-        self.invalid = np.zeros(self.width, dtype=bool)
-        self.previous = None
+        self._adj_ready = False
+        self._adj_events: list[tuple[int, int, float]] = []
+        self._adj_pos = 0
+        self._adj_mult = np.ones(self.width)
+        self._adj_prev_first: int | None = None
+        self._earliest_unverified = np.full(self.width, 99999999, dtype=np.int64)
 
     def select(self, table, cols, start, end, extra="", day="trade_date"):
         # Only internal constants and validated base field names are used as identifiers.
@@ -169,60 +175,120 @@ class Market:
             sql += " AND instrument_id IN (" + ",".join("?" for _ in self.bounds) + ")"
         return self.db.execute(sql, args)
 
+    def _fetch_bars_clustered(self, table: str, cols: str, first: int, last: int):
+        """Scan bars_1d along its clustered (instrument_id, trade_date) PK in batches."""
+        active_pks = [
+            pk for pk, (a, b, _) in self._sorted_bounds if a <= last and b > first
+        ]
+        if not active_pks:
+            return []
+        fetched = []
+        batch_size = 256
+        for idx in range(0, len(active_pks), batch_size):
+            chunk = active_pks[idx : idx + batch_size]
+            placeholders = ",".join("?" for _ in chunk)
+            sql = (
+                f"SELECT b.instrument_id,b.trade_date,{cols} FROM {table} "
+                f"WHERE b.instrument_id IN ({placeholders}) "
+                "AND b.trade_date BETWEEN ? AND ? "
+                "AND b.is_final=1 AND b.adjust_flag=3"
+            )
+            fetched.extend(self.db.execute(sql, (*chunk, first, last)).fetchall())
+        return fetched
+
+    def _init_adj_state(self) -> None:
+        self._adj_ready = True
+        earliest = self.db.execute(
+            "SELECT min(trade_date) FROM meta.trading_calendar WHERE exchange='SH' AND is_open=1"
+        ).fetchone()[0]
+        if self.days[0] > earliest:
+            for item in self.items:
+                if item.first < self.days[0]:
+                    self._earliest_unverified[self.slots[item.security]] = 0
+
+        d0, d1 = self.days[0], self.days[-1]
+        for table, where in (
+            ("bars_1d", "AND factors_checked=0 AND is_final=1 AND adjust_flag=3"),
+            ("daily_suspensions", "AND factors_checked=0"),
+        ):
+            for pk, d, _ in self.select(table, "1", d0, d1, where):
+                spec = self.bounds.get(pk)
+                if spec and spec[0] <= d < spec[1] and d in self._days_set:
+                    j = spec[2]
+                    self._earliest_unverified[j] = min(
+                        int(self._earliest_unverified[j]), d
+                    )
+
+        # A status-only suspension has no checked adjustment record. Use set
+        # difference (EXCEPT) rather than a correlated NOT EXISTS subquery.
+        if self.single:
+            pks = list(self.bounds)
+            placeholders = ",".join("?" for _ in pks)
+            gap_sql = (
+                "SELECT instrument_id,trade_date FROM meta.instrument_status "
+                f"WHERE is_trading=0 AND trade_date BETWEEN ? AND ? AND instrument_id IN ({placeholders}) "
+                "EXCEPT "
+                "SELECT instrument_id,trade_date FROM daily_suspensions "
+                f"WHERE trade_date BETWEEN ? AND ? AND instrument_id IN ({placeholders})"
+            )
+            gap_args = [d0, d1, *pks, d0, d1, *pks]
+        else:
+            gap_sql = (
+                "SELECT instrument_id,trade_date FROM meta.instrument_status "
+                "WHERE is_trading=0 AND trade_date BETWEEN ? AND ? "
+                "EXCEPT "
+                "SELECT instrument_id,trade_date FROM daily_suspensions "
+                "WHERE trade_date BETWEEN ? AND ?"
+            )
+            gap_args = [d0, d1, d0, d1]
+        for pk, d in self.db.execute(gap_sql, gap_args):
+            spec = self.bounds.get(pk)
+            if spec and spec[0] <= d < spec[1] and d in self._days_set:
+                j = spec[2]
+                self._earliest_unverified[j] = min(int(self._earliest_unverified[j]), d)
+
+        events: list[tuple[int, int, float]] = []
+        for pk, d, value in self.select(
+            "adjustment_factors", "back_adjust_factor", 0, d1, day="ex_date"
+        ):
+            spec = self.bounds.get(pk)
+            if spec and spec[0] <= d < spec[1]:
+                events.append((d, spec[2], value))
+        events.sort(key=lambda item: item[0])
+        self._adj_events = events
+
     def multiply(self, days, verified):
-        first = days[0]
-        if self.previous is None:
-            # A configured late start cannot silently reset an older price basis.
-            earliest = self.db.execute(
-                "SELECT min(trade_date) FROM meta.trading_calendar WHERE exchange='SH' AND is_open=1"
-            ).fetchone()[0]
-            if self.days[0] > earliest:
-                for item in self.items:
-                    if item.first < self.days[0]:
-                        self.invalid[self.slots[item.security]] = True
-            # A status-only suspension has no checked adjustment record. Preserve
-            # that gap even when an incremental window starts after the suspension.
-            for table, where in (
-                ("bars_1d", "AND factors_checked=0 AND is_final=1 AND adjust_flag=3"),
-                ("daily_suspensions", "AND factors_checked=0"),
-                (
-                    "meta.instrument_status",
-                    """AND is_trading=0 AND NOT EXISTS (
-                    SELECT 1 FROM daily_suspensions s
-                    WHERE s.instrument_id=instrument_status.instrument_id
-                    AND s.trade_date=instrument_status.trade_date)""",
-                ),
-            ):
-                for pk, d, _ in self.select(table, "1", self.days[0], first - 1, where):
-                    if pk in self.bounds:
-                        a, b, j = self.bounds[pk]
-                        if a <= d < b and d in self.days:
-                            self.invalid[j] = True
+        if not self._adj_ready:
+            self._init_adj_state()
+        first, last = days[0], days[-1]
+        if self._adj_prev_first is not None and first < self._adj_prev_first:
+            self._adj_pos = 0
+            self._adj_mult.fill(1.0)
+        events = self._adj_events
+        total_events = len(events)
+        pos = self._adj_pos
+        while pos < total_events and events[pos][0] <= first:
+            _, j, value = events[pos]
+            self._adj_mult[j] = value
+            pos += 1
+        self._adj_pos = pos
+        self._adj_prev_first = first
+
         m = np.full(verified.shape, np.nan)
-        m[0] = self.multiplier
-        events = self.select(
-            "adjustment_factors",
-            "back_adjust_factor",
-            0 if self.previous is None else self.previous + 1,
-            days[-1],
-            day="ex_date",
-        )
-        for pk, d, value in sorted(events, key=lambda r: r[1]):
-            if pk in self.bounds:
-                a, b, j = self.bounds[pk]
-                if a <= d < b:
-                    m[bisect_left(days, d), j] = value
+        m[0] = self._adj_mult
+        scan = pos
+        while scan < total_events and events[scan][0] <= last:
+            d, j, value = events[scan]
+            m[bisect_left(days, d), j] = value
+            scan += 1
         for i in range(1, len(days)):
             np.copyto(m[i], m[i - 1], where=np.isnan(m[i]))
-        self.multiplier = m[-1].copy()
         # Conflicting cumulative bases must be explicitly reconciled before stitching.
-        codes = {s.symbol for s in self.items}
         for new, (old, change) in PREVIOUS.items():
-            if old in codes and new in codes:
+            if old in self._codes and new in self._codes:
                 verified[bisect_left(days, change) :, self.slots[new]] = False
-        bad = np.logical_or.accumulate(~verified, axis=0) | self.invalid
-        self.invalid = bad[-1].copy()
-        self.previous = days[-1]
+        prior_invalid = self._earliest_unverified < first
+        bad = np.logical_or.accumulate(~verified, axis=0) | prior_invalid
         m[bad] = np.nan
         return m
 
@@ -248,12 +314,15 @@ class Market:
         mult = np.full(shape, np.nan) if self.qlib and self.adj else None
         if self.qlib or set(self.fields).intersection(QLIB_FIELDS):
             table += " LEFT JOIN qlib_daily q USING(instrument_id, trade_date)"
-        cols = ("q.factor,q.factor_base" if self.qlib else "factors_checked") + "".join(
-            "," + column(name) for name in self.fields
-        )
-        fetched = self.select(
-            table, cols, first, last, "AND is_final=1 AND adjust_flag=3"
-        ).fetchall()
+        cols = (
+            "q.factor,q.factor_base" if self.qlib else "b.factors_checked"
+        ) + "".join("," + column(name) for name in self.fields)
+        if len(days) >= 5 or self.single or self.qlib:
+            fetched = self._fetch_bars_clustered(table, cols, first, last)
+        else:
+            fetched = self.select(
+                table, cols, first, last, "AND is_final=1 AND adjust_flag=3"
+            ).fetchall()
         if fetched:
             arr = np.asarray(fetched, dtype=np.float64)
             pks = arr[:, 0].astype(np.intp)
@@ -330,9 +399,14 @@ class Market:
     def read(self, days):
         scaled, mask, mult = self.read_raw(days)
         inputs = {}
+        remaining: dict[str, int] = {}
         for name in self.names:
             field = name.removeprefix("adj_")
-            data = scaled[field].copy()
+            remaining[field] = remaining.get(field, 0) + 1
+        for name in self.names:
+            field = name.removeprefix("adj_")
+            remaining[field] -= 1
+            data = scaled[field].copy() if remaining[field] > 0 else scaled[field]
             why = mask.copy()
             if field in PRICES and name.startswith("adj_"):
                 data *= mult

@@ -544,3 +544,43 @@ def test_sliding_rolling_fast_paths_match_reference_and_edge_cases(monkeypatch):
     # Constant sub-window after spike must produce exact 0.0 STD.
     std_val, _ = calculate.evaluate(parse("STD(close, 10)"), inputs, mask)
     assert np.all(std_val[15:, 1] == 0.0)
+
+
+def test_market_clustered_read_handles_out_of_order_and_backward_jumps(tmp_path):
+    import numpy as np
+
+    from benchmarks.pipeline import sample
+    from stockfarm.services.factors.market import Market, checked_days
+
+    sample(tmp_path, 4, 80)
+    with store(tmp_path) as db:
+        db.execute("BEGIN")
+        days = checked_days(db)
+        # Insert an adjustment factor mid-history to verify multiplier transitions.
+        inst_id = db.execute(
+            "SELECT id FROM meta.instruments WHERE asset_type='STOCK' ORDER BY id LIMIT 1"
+        ).fetchone()[0]
+        ex_day = days[40]
+        db.execute(
+            """INSERT OR REPLACE INTO adjustment_factors
+            (instrument_id,ex_date,fore_adjust_factor,back_adjust_factor,adjust_factor,updated_at)
+            VALUES (?,?,1.0,2.5,2.5,0)""",
+            (inst_id, ex_day),
+        )
+        m_full = Market(db, days, {"adj_close"})
+        full_inputs, full_mask = m_full.read(days)
+
+        # Read late window first, then jump backward to early window, then overlapping middle.
+        m_jump = Market(db, days, {"adj_close"})
+        for lo, hi in ((50, 80), (0, 30), (25, 60)):
+            sub_days = days[lo:hi]
+            sub_in, sub_mask = m_jump.read(sub_days)
+            np.testing.assert_array_equal(sub_mask, full_mask[lo:hi])
+            np.testing.assert_array_equal(
+                sub_in["adj_close"][1], full_inputs["adj_close"][1][lo:hi]
+            )
+            np.testing.assert_allclose(
+                sub_in["adj_close"][0],
+                full_inputs["adj_close"][0][lo:hi],
+                equal_nan=True,
+            )

@@ -200,26 +200,63 @@ class BenchmarkSession:
                 self.out.execute("DELETE FROM tiles")
             self._shards_written = 0
 
+        batch_direct = (
+            self.cached is None
+            and len(target_months) > 1
+            and all(
+                self.month_pos[target_months[i]]
+                == self.month_pos[target_months[i - 1]] + 1
+                for i in range(1, len(target_months))
+            )
+        )
+        shard_inputs = None
+        shard_mask = None
+        offset = 0
+        if batch_direct:
+            first_dates = self.groups[target_months[0]]
+            first = bisect_left(self.days, first_dates[0])
+            prefix = self.days[max(0, first - self.tree.history) : first]
+            shard_days = list(prefix)
+            for m in target_months:
+                shard_days.extend(self.groups[m])
+            t0 = perf_counter()
+            shard_inputs, shard_mask = self.reader.read(shard_days)
+            read_s += perf_counter() - t0
+            stocks = shard_mask.shape[1]
+            offset = len(prefix)
+
         with self.out if self.out is not None else ExitStack():
             for count, month in enumerate(target_months, 1):
                 dates = self.groups[month]
                 pos = self.month_pos[month]
-                continuous = previous_idx is not None and pos == previous_idx + 1
-                chunk = dates
-                if not continuous:
-                    first = bisect_left(self.days, dates[0])
-                    chunk = self.days[max(0, first - self.tree.history) : first] + dates
-
-                t0 = perf_counter()
-                if self.cached is not None:
-                    inputs, mask = self.cached.read(chunk)
+                if batch_direct:
+                    assert shard_inputs is not None and shard_mask is not None
+                    hi = offset + len(dates)
+                    lo = max(0, offset - self.tree.history)
+                    tail_inputs = {
+                        k: (v[lo:hi], w[lo:hi]) for k, (v, w) in shard_inputs.items()
+                    }
+                    tail_mask = shard_mask[lo:hi]
+                    offset = hi
                 else:
-                    inputs, mask = self.reader.read(chunk)
-                tail_inputs, tail_mask = self._panel.push(
-                    inputs, mask, continuous=continuous
-                )
-                read_s += perf_counter() - t0
-                stocks = mask.shape[1]
+                    continuous = previous_idx is not None and pos == previous_idx + 1
+                    chunk = dates
+                    if not continuous:
+                        first = bisect_left(self.days, dates[0])
+                        chunk = (
+                            self.days[max(0, first - self.tree.history) : first] + dates
+                        )
+
+                    t0 = perf_counter()
+                    if self.cached is not None:
+                        inputs, mask = self.cached.read(chunk)
+                    else:
+                        inputs, mask = self.reader.read(chunk)
+                    tail_inputs, tail_mask = self._panel.push(
+                        inputs, mask, continuous=continuous
+                    )
+                    read_s += perf_counter() - t0
+                    stocks = mask.shape[1]
 
                 eval_start = len(tail_mask) - len(dates)
                 t1 = perf_counter()
@@ -236,7 +273,7 @@ class BenchmarkSession:
                 eval_s += perf_counter() - t1
 
                 t2 = perf_counter()
-                stats = tiles.summary(dates, values, why, mask[-len(dates) :])
+                stats = tiles.summary(dates, values, why, tail_mask[-len(dates) :])
                 if self.out is not None:
                     block = registry.uid()
                     tiles.save(

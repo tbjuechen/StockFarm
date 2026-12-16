@@ -798,25 +798,63 @@ class ShardSession:
         on_eval=None,
     ) -> dict[int, tuple[str, dict]]:
         shard_manifest: dict[int, tuple[str, dict]] = {}
-        self._panel.reset()
+        if not target_months:
+            return shard_manifest
+        batch_direct = (
+            self.cached_reader is None
+            and len(target_months) > 1
+            and all(
+                self.month_pos[target_months[i]]
+                == self.month_pos[target_months[i - 1]] + 1
+                for i in range(1, len(target_months))
+            )
+        )
+        shard_inputs = None
+        shard_mask = None
+        offset = 0
+        if batch_direct:
+            first_dates = self.groups[target_months[0]]
+            first = bisect_left(self.days, first_dates[0])
+            prefix = self.days[max(0, first - self.tree.history) : first]
+            shard_days = list(prefix)
+            for m in target_months:
+                shard_days.extend(self.groups[m])
+            shard_inputs, shard_mask = self.direct_reader.read(shard_days)
+            for key, (conn, parts) in self.sources.items():
+                shard_inputs[key] = load_upstream(
+                    conn, parts, shard_days, shard_mask.shape[1]
+                )
+            offset = len(prefix)
+        else:
+            self._panel.reset()
         previous_idx: int | None = None
         for month in target_months:
             dates = self.groups[month]
             pos = self.month_pos[month]
-            continuous = previous_idx is not None and pos == previous_idx + 1
-            chunk = dates
-            if not continuous:
-                first = bisect_left(self.days, dates[0])
-                chunk = self.days[max(0, first - self.tree.history) : first] + dates
-            if self.cached_reader is not None:
-                inputs, mask = self.cached_reader.read(chunk)
+            if batch_direct:
+                assert shard_inputs is not None and shard_mask is not None
+                hi = offset + len(dates)
+                lo = max(0, offset - self.tree.history)
+                tail_inputs = {
+                    k: (v[lo:hi], w[lo:hi]) for k, (v, w) in shard_inputs.items()
+                }
+                tail_mask = shard_mask[lo:hi]
+                offset = hi
             else:
-                inputs, mask = self.direct_reader.read(chunk)
-            for key, (conn, parts) in self.sources.items():
-                inputs[key] = load_upstream(conn, parts, chunk, mask.shape[1])
-            tail_inputs, tail_mask = self._panel.push(
-                inputs, mask, continuous=continuous
-            )
+                continuous = previous_idx is not None and pos == previous_idx + 1
+                chunk = dates
+                if not continuous:
+                    first = bisect_left(self.days, dates[0])
+                    chunk = self.days[max(0, first - self.tree.history) : first] + dates
+                if self.cached_reader is not None:
+                    inputs, mask = self.cached_reader.read(chunk)
+                else:
+                    inputs, mask = self.direct_reader.read(chunk)
+                for key, (conn, parts) in self.sources.items():
+                    inputs[key] = load_upstream(conn, parts, chunk, mask.shape[1])
+                tail_inputs, tail_mask = self._panel.push(
+                    inputs, mask, continuous=continuous
+                )
             eval_start = len(tail_mask) - len(dates)
             eval_cb = (
                 (lambda label, sd, st, _m=month: on_eval(_m, label, sd, st))
@@ -831,7 +869,7 @@ class ShardSession:
                 trim=True,
                 progress=eval_cb,
             )
-            stats = tiles.summary(dates, values, why, mask[-len(dates) :])
+            stats = tiles.summary(dates, values, why, tail_mask[-len(dates) :])
             block = registry.uid()
             tiles.save(
                 self.out,
