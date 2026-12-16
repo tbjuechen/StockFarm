@@ -22,7 +22,23 @@ def correlation(a, b):
     return float(np.corrcoef(RANK(x), RANK(y))[0, 1]), n
 
 
-def load_pairs(db, pool, releases):
+def load_pairs(db, pool, releases, digest=None, price_id=None):
+    if digest is not None:
+        rows = db.execute(
+            """
+            SELECT c.lhs,c.rhs,c.rho,c.samples,l.release_id,r.release_id
+            FROM factor_correlations c
+            JOIN diagnosis_results l ON l.pool=c.pool AND l.key=c.lhs
+            JOIN diagnosis_results r ON r.pool=c.pool AND r.key=c.rhs
+            WHERE c.pool=? AND l.members_hash=? AND r.members_hash=?
+              AND l.price_id IS ? AND r.price_id IS ?""",
+            (pool, digest, digest, price_id, price_id),
+        )
+        return {
+            (a, b): (rho, n)
+            for a, b, rho, n, lr, rr in rows
+            if releases.get(a) == lr and releases.get(b) == rr
+        }
     return {
         (a, b): (rho, n)
         for a, b, rho, n in db.execute(
@@ -46,10 +62,10 @@ def update_pairs(root, pool, releases, digest, price_id):
 
     with registry.catalog(root) as db:
         check(db)
-        existing = load_pairs(db, pool, releases)
+        existing = load_pairs(db, pool, releases, digest, price_id)
         pending = [p for p in combinations(sorted(releases), 2) if p not in existing]
         if not pending:
-            return
+            return 0
         needed = {k for pair in pending for k in pair}
         slots = {}
         values = {k: [] for k in needed}
@@ -71,6 +87,7 @@ def update_pairs(root, pool, releases, digest, price_id):
         db.executemany(
             "INSERT OR IGNORE INTO factor_correlations VALUES(?,?,?,?,?)", rows
         )
+    return len(rows)
 
 
 def composite(rows, pairs):

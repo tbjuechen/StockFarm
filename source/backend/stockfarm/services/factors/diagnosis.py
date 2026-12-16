@@ -18,52 +18,26 @@ from .portfolio import composite, load_pairs, update_pairs
 INDEX_COVERAGE = 0.95
 
 
-def recommended_pool(root, market, day, mapping, symbol):
-    if symbol not in mapping:
-        return "all"
-    with connection(root / "user.db") as db:
-        indices = [
-            (SIZES[code], 0, str(gid))
-            for gid, code in db.execute(
-                "SELECT id,index_code FROM watchlist_groups WHERE index_code IS NOT NULL"
-            )
-            if code in SIZES
-        ]
-    candidates = indices + [(n, 1, f"top{n}") for n in (500, 1000, 2000)]
-    for size, kind, pool in sorted(candidates):
-        _, _, members = universe(root, market, pool, day, mapping)
-        minimum = ceil(size * INDEX_COVERAGE) if kind == 0 else size
-        if len(members) >= minimum and symbol in members:
-            return pool
-    return "all"
-
-
-def universe(root, market, pool, day, mapping):
-    with connection(root / "user.db") as db:
-        db.execute("BEGIN")
-        choices = [{"id": "all", "name": "沪深全 A"}] + [
-            {"id": str(gid), "name": name}
-            for gid, name in db.execute(
-                "SELECT id,name FROM watchlist_groups ORDER BY sort_order,id"
-            )
-        ]
-        stamp = None
-        members = set(mapping)
-        if pool in {c["id"] for c in choices[1:]}:
-            stamp, snapshot = watchlists.latest(db, int(pool), day)
-            if (
-                stamp is None
-                and db.execute(
-                    "SELECT index_code FROM watchlist_groups WHERE id=?", (int(pool),)
-                ).fetchone()[0]
-            ):
-                stamp, snapshot = watchlists.latest(db, int(pool), watchlists.today())
-            members &= {identity(s) for s in snapshot}
-    choices.extend(
-        {"id": f"top{n}", "name": f"总市值 TOP{n}"} for n in (500, 1000, 2000)
+def _choices(db):
+    groups = list(
+        db.execute(
+            "SELECT id,name,index_code FROM watchlist_groups ORDER BY sort_order,id"
+        )
     )
+    choices = (
+        [{"id": "all", "name": "沪深全 A"}]
+        + [{"id": str(gid), "name": name} for gid, name, _ in groups]
+        + [{"id": f"top{n}", "name": f"总市值 TOP{n}"} for n in (500, 1000, 2000)]
+    )
+    index_codes = {str(gid): code for gid, _, code in groups}
+    return choices, index_codes
+
+
+def _members(db, market, pool, day, mapping, choices, index_codes):
     if pool not in {c["id"] for c in choices}:
         raise ValueError("股票池不存在")
+    if pool == "all":
+        return None, sorted(mapping)
     if pool.startswith("top"):
         n = int(pool[3:])
         # Use only same-day capitalization for eligible SH/SZ stocks, never carry stale values forward.
@@ -82,8 +56,45 @@ def universe(root, market, pool, day, mapping):
                     break
         if len(members) < n:
             members.clear()
-        stamp = day
-    return choices, stamp, sorted(members)
+        return day, sorted(members)
+    stamp, snapshot = watchlists.latest(db, int(pool), day)
+    if stamp is None and index_codes.get(pool):
+        stamp, snapshot = watchlists.latest(db, int(pool), watchlists.today())
+    return stamp, sorted(set(mapping) & {identity(s) for s in snapshot})
+
+
+def _resolve_pool(db, market, day, mapping, symbol, choices, index_codes):
+    if symbol not in mapping:
+        return "all", None, sorted(mapping)
+    indices = [
+        (SIZES[code], 0, gid)
+        for gid, code in index_codes.items()
+        if code and code in SIZES
+    ]
+    candidates = indices + [(n, 1, f"top{n}") for n in (500, 1000, 2000)]
+    for size, kind, pool in sorted(candidates):
+        stamp, members = _members(db, market, pool, day, mapping, choices, index_codes)
+        minimum = ceil(size * INDEX_COVERAGE) if kind == 0 else size
+        if len(members) >= minimum and symbol in members:
+            return pool, stamp, members
+    return "all", None, sorted(mapping)
+
+
+def recommended_pool(root, market, day, mapping, symbol):
+    if symbol not in mapping:
+        return "all"
+    with connection(root / "user.db") as db:
+        db.execute("BEGIN")
+        choices, index_codes = _choices(db)
+        return _resolve_pool(db, market, day, mapping, symbol, choices, index_codes)[0]
+
+
+def universe(root, market, pool, day, mapping):
+    with connection(root / "user.db") as db:
+        db.execute("BEGIN")
+        choices, index_codes = _choices(db)
+        stamp, members = _members(db, market, pool, day, mapping, choices, index_codes)
+    return choices, stamp, members
 
 
 def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
@@ -111,15 +122,21 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
         price = next((v for v in published if formula(v) == "adj_open"), None)
         factors = [v for v in published if formula(v) != "adj_open"]
         mapping = dict(db.execute("SELECT security_id,slot_id FROM security_slots"))
-        if pool == "auto":
-            pool = (
-                recommended_pool(root, market, days[-1], mapping, symbol)
-                if days
-                else "all"
-            )
-        choices, stamp, members = universe(
-            root, market, pool, days[-1] if days else watchlists.today(), mapping
-        )
+        day = days[-1] if days else watchlists.today()
+        with connection(root / "user.db") as user_db:
+            user_db.execute("BEGIN")
+            choices, index_codes = _choices(user_db)
+            if pool == "auto":
+                if days:
+                    pool, stamp, members = _resolve_pool(
+                        user_db, market, day, mapping, symbol, choices, index_codes
+                    )
+                else:
+                    pool, stamp, members = "all", None, sorted(mapping)
+            else:
+                stamp, members = _members(
+                    user_db, market, pool, day, mapping, choices, index_codes
+                )
         price_id = price and price["current_release"]
         response = {
             "pool": pool,
@@ -128,6 +145,7 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
             "source": status["source"],
             "count": len(members),
             "total": len(factors),
+            "cached": 0,
             "skipped": len(active) - len(published),
             "pending": [
                 {"key": v["key"], "version_id": v["id"]}
@@ -144,6 +162,7 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
             "missing": 0,
             "missing_pairs": 0,
             "filled": 0,
+            "filled_pairs": 0,
             "summary": None,
         }
         if not status["ready"] or not factors or not members:
@@ -166,7 +185,7 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
             )
         }
         releases = {v["key"]: v["current_release"] for v in factors}
-        pairs = load_pairs(db, pool, releases)
+        pairs = load_pairs(db, pool, releases, digest, price_id)
     missing = [
         v
         for v in factors
@@ -178,9 +197,10 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
     if fill and (missing or pair_gap):
         if missing:
             supplement(root, pool, days, members, mapping, digest, missing, price)
-        update_pairs(root, pool, releases, digest, price_id)
+        filled_pairs = update_pairs(root, pool, releases, digest, price_id)
         result = diagnosis(root, symbol, pool, horizon, page)
         result["filled"] = len(missing)
+        result["filled_pairs"] = filled_pairs
         return result
     response["missing"] = len(missing)
     notes = []
@@ -223,5 +243,6 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
         and symbol in members
     ):
         response["summary"] = composite(rows, pairs)
+    response["cached"] = len(rows)
     response["items"] = rows[page * 12 : (page + 1) * 12]
     return response

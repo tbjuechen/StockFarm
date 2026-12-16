@@ -256,7 +256,8 @@ def test_saved_pairs(tmp_path, monkeypatch):
     def report(fill=False):
         return diagnosis.diagnosis(tmp_path, "600000.SH", "all", 5, 0, fill=fill)
 
-    assert report(True)["filled"] == 2
+    first = report(True)
+    assert first["filled"] == 2 and first["filled_pairs"] == 1 and first["cached"] == 2
     with reg.catalog(tmp_path, True) as db:
         assert db.execute("select count(*) from factor_correlations").fetchone()[0] == 1
         db.execute("delete from factor_correlations")
@@ -266,9 +267,18 @@ def test_saved_pairs(tmp_path, monkeypatch):
         raise AssertionError("unnecessary computation")
 
     monkeypatch.setattr(backtest, "panel", forbidden)
-    assert report(True)["missing_pairs"] == 0
+    pairs_only = report(True)
+    assert (
+        pairs_only["missing_pairs"] == 0
+        and pairs_only["filled"] == 0
+        and pairs_only["filled_pairs"] == 1
+    )
     monkeypatch.setattr(portfolio, "correlation", forbidden)
-    assert report(True)["filled"] == 0
+    again = report(True)
+    assert again["filled"] == 0 and again["filled_pairs"] == 0
+    with reg.catalog(tmp_path, True) as db:
+        db.execute("update diagnosis_results set members_hash='stale' where key='move'")
+    assert report()["missing_pairs"] == 1 and report()["cached"] == 1
     with reg.catalog(tmp_path, True) as db:
         db.execute("delete from diagnosis_results where key='move'")
         assert db.execute("select count(*) from factor_correlations").fetchone()[0] == 0
