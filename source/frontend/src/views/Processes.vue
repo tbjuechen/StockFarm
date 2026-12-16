@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import FactorMeter from "../components/FactorMeter.vue";
-import { factorProgress } from "../api/processes";
+import { factorStatus } from "../api/processes";
 import UpdateSchedule from "../components/UpdateSchedule.vue";
 import FinancialBackfill from "../components/FinancialBackfill.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
@@ -501,13 +501,14 @@ onUnmounted(() => {
                 <FactorMeter
                   v-if="
                     r.options?.source === 'factor' &&
-                    (factorProgress(r) != null || r.state === 'running')
+                    (factorStatus(r).percent != null ||
+                      ['starting', 'running', 'committing', 'cancelling'].includes(
+                        r.state,
+                      ))
                   "
-                  :percent="factorProgress(r)"
-                  :stage="
-                    r.state === 'running' ? '计算与校验' : states[r.state]
-                  "
-                  :summary="r.state === 'running' ? r.last : undefined"
+                  :percent="factorStatus(r).percent"
+                  :stage="factorStatus(r).stage"
+                  :summary="factorStatus(r).summary"
                 />
                 <span
                   v-else-if="r.options?.source === 'factor'"

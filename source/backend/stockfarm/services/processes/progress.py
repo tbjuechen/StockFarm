@@ -21,6 +21,7 @@ class TransferMetrics(TypedDict, total=False):
     received_at: int
     finished_at: int
     unit: str
+    phase: str
     range: str
     active: list[str]
     requests: int

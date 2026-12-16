@@ -101,3 +101,55 @@ test("financial summaries fall back to bank operating income and preserve curren
   assert.equal(display(report, "missing", "income"), "—");
   assert.equal(periodName(20260930), "2026 三季报");
 });
+test("factorStatus resolves structured stages, committing and legacy fallback", async () => {
+  const { factorStatus, factorProgress } = await server.ssrLoadModule("/src/api/processes.ts");
+  const { default: FactorMeter } = await server.ssrLoadModule("/src/components/FactorMeter.vue");
+  const base = {
+    id: "r1",
+    name: "因子 · mom",
+    trigger: "因子队列",
+    pid: 123,
+    state: "running",
+    step: 0,
+    stages: ["准备行情缓存", "计算与校验", "发布"],
+    transfers: { 0: { rows: 60, pages: 0, total: 240, unit: "month", started_at: 1 } },
+    last: "同步行情缓存 201206 · 60/240 个月",
+    started_at: 1,
+    finished_at: null,
+  };
+  assert.deepEqual(factorStatus(base), {
+    stage: "准备行情缓存",
+    percent: 25,
+    summary: "同步行情缓存 201206 · 60/240 个月",
+  });
+  const computing = {
+    ...base,
+    step: 1,
+    transfers: { 1: { rows: 3, pages: 0, total: 10, unit: "month", started_at: 1 } },
+    last: "202406 · 计算 CORR(60) (10/22 日) · 3/10 个月",
+  };
+  assert.equal(factorProgress(computing), 30);
+  assert.equal(factorStatus(computing).stage, "计算与校验");
+  const committing = {
+    ...computing,
+    state: "committing",
+    step: 2,
+    last: "已授权提交，等待数据库确认",
+  };
+  assert.deepEqual(factorStatus(committing), {
+    stage: "发布",
+    percent: 100,
+    summary: "已授权提交，等待数据库确认",
+  });
+  const legacy = {
+    ...base,
+    step: 1,
+    stages: ["计算与校验", "发布"],
+    transfers: {},
+    last: "202612 · 已校验 1/4 个月",
+  };
+  assert.equal(factorProgress(legacy), 25);
+  const html = await renderToString(createSSRApp(FactorMeter, factorStatus(base)));
+  assert.match(html, /准备行情缓存/);
+  assert.match(html, /25%/);
+});

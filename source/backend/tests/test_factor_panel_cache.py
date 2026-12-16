@@ -379,3 +379,43 @@ def test_cache_publish_failure_rolls_back_all_staged_rows(tmp_path):
         ).fetchone()
         db.execute("DROP TRIGGER reject_volume")
     warm_cache(tmp_path, {"volume"}, ("full-job",))
+
+
+def test_cache_sync_reports_progress_and_supports_cancellation(tmp_path):
+    sample(tmp_path, 4, 70)
+    events = []
+    warm_cache(
+        tmp_path,
+        {"close"},
+        progress=lambda done, total, month, phase: events.append(
+            (done, total, month, phase)
+        ),
+    )
+    assert events[0][0] == 0 and events[0][2] is None and events[0][3] == "cache"
+    total = events[0][1]
+    assert total >= 3
+    assert events[-1][0] == total and events[-1][1] == total
+    assert len(events) == total + 1
+
+    # Cache hit emits no redundant progress events.
+    events.clear()
+    warm_cache(
+        tmp_path,
+        {"close"},
+        progress=lambda done, total, month, phase: events.append(
+            (done, total, month, phase)
+        ),
+    )
+    assert events == []
+
+    # Cancellation during sync rolls back staged rows without committing new field.
+    seen = []
+    with pytest.raises(panel_cache.CacheCancelledError):
+        warm_cache(
+            tmp_path,
+            {"volume"},
+            progress=lambda done, total, month, phase: seen.append(done),
+            cancelled=lambda: len(seen) >= 2,
+        )
+    with panel_cache._connect(tmp_path) as db:
+        assert not db.execute("SELECT 1 FROM fields WHERE field='volume'").fetchone()

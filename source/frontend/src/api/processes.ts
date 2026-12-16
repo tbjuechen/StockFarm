@@ -61,7 +61,8 @@ export async function request<T>(
 export interface Transfer {
   rows: number;
   pages: number;
-  unit?: "stock" | "bytes";
+  unit?: "stock" | "bytes" | "month";
+  phase?: string;
   release?: string;
   missing?: number;
   active?: string[];
@@ -145,12 +146,54 @@ export function importDaily(
   });
 }
 
+export interface FactorStatus {
+  stage: string;
+  percent?: number;
+  summary?: string;
+}
+
+export function factorStatus(run: Run): FactorStatus {
+  if (run.state === "succeeded") {
+    return { stage: states.succeeded, percent: 100 };
+  }
+  const active =
+    run.state === "running" ||
+    run.state === "starting" ||
+    run.state === "committing" ||
+    run.state === "cancelling";
+  const stage =
+    run.state === "committing"
+      ? (run.stages[run.stages.length - 1] ?? "发布")
+      : active
+        ? (run.stages[run.step] ?? "计算与校验")
+        : states[run.state];
+  const transfer = run.transfers?.[run.step];
+  let percent: number | undefined;
+  if (run.state === "committing") {
+    percent = 100;
+  } else if (transfer?.total) {
+    percent = Math.min(
+      100,
+      Math.floor((transfer.rows * 1000) / transfer.total) / 10,
+    );
+  } else {
+    const match = run.last?.match(
+      /(?:已校验|已完成|同步行情缓存[^·]*·)\s*(\d+)\/(\d+)\s*个月/,
+    );
+    if (match && Number(match[2])) {
+      percent = Math.min(
+        100,
+        Math.floor((Number(match[1]) * 1000) / Number(match[2])) / 10,
+      );
+    }
+  }
+  return {
+    stage,
+    percent,
+    summary: active ? run.last : undefined,
+  };
+}
+
 export function factorProgress(run: Run) {
-  if (run.state === "succeeded") return 100;
-  const match = run.last?.match(/已校验\s*(\d+)\/(\d+)\s*个月/);
-  if (!match || !Number(match[2])) return undefined;
-  return Math.min(
-    100,
-    Math.floor((Number(match[1]) * 1000) / Number(match[2])) / 10,
-  );
+  return factorStatus(run).percent;
 }

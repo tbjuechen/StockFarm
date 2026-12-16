@@ -25,6 +25,10 @@ class CacheFormatError(ValueError):
     """The derived cache has an unsupported format and may be rebuilt."""
 
 
+class CacheCancelledError(RuntimeError):
+    """Raised when an in-progress cache sync is cancelled before commit."""
+
+
 def path(root: Path) -> Path:
     return root / "factors" / "_market.db"
 
@@ -166,6 +170,8 @@ def sync(
     *,
     force: bool = False,
     refresh_ids=(),
+    progress=None,
+    cancelled=None,
 ):
     """Ensure _market.db matches `state` and holds all base fields in `names`."""
     needed_fields = sorted({x.removeprefix("adj_") for x in names})
@@ -306,6 +312,10 @@ def sync(
                     db.rollback()
                     return
                 if work:
+                    total = len(work)
+                    done = 0
+                    if progress is not None:
+                        progress(0, total, None, "cache")
                     compressor = zstd.ZstdCompressor(level=1, threads=0)
                     req_names = list(names)
                     reader = None
@@ -314,6 +324,8 @@ def sync(
                         if m not in work:
                             prev_m = None
                             continue
+                        if cancelled is not None and cancelled():
+                            raise CacheCancelledError("行情缓存同步已取消")
                         if prev_m is None or reader is None:
                             reader = Market(market, days, req_names, slots=mapping)
                         scaled, mask, mult = reader.read_raw(dates)
@@ -360,6 +372,12 @@ def sync(
                                 ),
                             )
                         prev_m = m
+                        done += 1
+                        if progress is not None:
+                            progress(done, total, m, "cache")
+
+                if cancelled is not None and cancelled():
+                    raise CacheCancelledError("行情缓存同步已取消")
 
                 # End the read snapshot before upgrading to the publishing lock.
                 # A concurrent commit invalidates this plan, even at the same cursor.
@@ -446,13 +464,29 @@ def sync(
 
 @contextmanager
 def synced_reader(
-    root, market, days, state, mapping, names, *, force=False, refresh_id=None
+    root,
+    market,
+    days,
+    state,
+    mapping,
+    names,
+    *,
+    force=False,
+    refresh_id=None,
+    progress=None,
+    cancelled=None,
 ):
     """Sync and pin a complete snapshot, retrying if a rebuild overtook the sync."""
     width = max(mapping.values()) + 1
     # Only forced rebuilds need a receipt shared with the batch warm-up.
     # Normal readers must leave a prepared cache unchanged.
-    options = {"refresh_ids": (refresh_id,)} if force and refresh_id else {}
+    options: dict[str, object] = (
+        {"refresh_ids": (refresh_id,)} if force and refresh_id else {}
+    )
+    if progress is not None:
+        options["progress"] = progress
+    if cancelled is not None:
+        options["cancelled"] = cancelled
     for _ in range(3):
         sync(root, market, days, state, mapping, names, force=force, **options)
         force = False

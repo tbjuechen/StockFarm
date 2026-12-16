@@ -6,14 +6,16 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import sys
 from collections import deque
 from contextlib import asynccontextmanager, suppress
 from time import monotonic
 
-from stockfarm.services.factors.engine import warm_cache
+from stockfarm.services.factors.engine import RetryableFactorError, warm_cache
 from stockfarm.services.factors.formula import FIELDS, parse
 from stockfarm.services.factors.market import calendar
+from stockfarm.services.factors.panel_cache import CacheCancelledError
 from stockfarm.services.factors.results import collect
 from stockfarm.services.processes.manager import TERMINAL
 from stockfarm.storage.repositories import factors as reg
@@ -22,6 +24,7 @@ from stockfarm.storage.repositories.changes import cursor
 
 logger = logging.getLogger("uvicorn.error")
 COMMAND = [sys.executable, "-u", "-m", "stockfarm.workers.factors.compute"]
+FACTOR_STAGES = ["准备行情缓存", "计算与校验", "发布"]
 
 
 def default_workers() -> int:
@@ -451,24 +454,27 @@ class FactorWorker:
                             # Pre-sync columnar market cache once before fanning out
                             # concurrent read-only workers, avoiding write-lock contention.
                             if needed_fields and (len(jobs) > 1 or need_force):
-                                await asyncio.to_thread(
-                                    warm_cache,
-                                    self.root,
-                                    needed_fields,
-                                    tuple(
-                                        j["job_id"] for j in jobs if j["mode"] == "full"
-                                    )
-                                    if need_force
-                                    else (),
+                                dispatched = await self._warm_cache(
+                                    jobs, needed_fields, need_force
                                 )
-                            for job in jobs:
+                            else:
+                                dispatched = [(job, None) for job in jobs]
+                            for index, (job, prepared_run) in enumerate(dispatched):
                                 if self.busy():
+                                    for rest_job, rest_run in dispatched[index:]:
+                                        if rest_run is not None:
+                                            await self._abort_prepared(
+                                                rest_job,
+                                                rest_run,
+                                                interrupted=True,
+                                                message="行情正在更新，等待重试",
+                                            )
                                     break
                                 slot = free_slots.popleft()
                                 child = await self._ensure_child(slot)
                                 in_flight.add(job["version_id"])
                                 task = asyncio.create_task(
-                                    self.execute(job, child, slot)
+                                    self.execute(job, child, slot, run=prepared_run)
                                 )
                                 running[task] = (slot, job["version_id"])
                     delayed = [
@@ -505,12 +511,15 @@ class FactorWorker:
                 await self.close_pool()
                 raise
 
-    async def execute(self, job, child, slot: int | None = None):
+    def _start_run(self, job):
         with reg.catalog(self.root, True) as db:
             if reg.job_info(db, job["job_id"])["state"] != "queued":
-                return
+                return None
             run = self.manager.register(
-                "因子 · " + job["key"], "因子队列", ["计算与校验", "发布"], ("factor",)
+                "因子 · " + job["key"],
+                "因子队列",
+                list(FACTOR_STAGES),
+                ("factor",),
             )
             run.options = {"source": "factor", "job_id": job["job_id"]}
             self.active_runs[job["job_id"]] = run
@@ -518,6 +527,219 @@ class FactorWorker:
                 "UPDATE factor_jobs SET run_id=?,state='running' WHERE id=?",
                 (run.id, job["job_id"]),
             )
+            return run
+
+    def _finalize_run(self, job, run, *, interrupted: bool = False):
+        self.active_runs.pop(job["job_id"], None)
+        with reg.catalog(self.root, True) as db:
+            info = reg.job_info(db, job["job_id"])
+            if info["state"] == "succeeded":
+                self.retries.pop(job["job_id"], None)
+                if run.state != "succeeded":
+                    run.finish("succeeded", "已核实因子发布")
+            else:
+                error = run.error_message or (
+                    run.logs[-2]["message"]
+                    if len(run.logs) > 1
+                    else run.logs[-1]["message"]
+                )
+                retryable = run.error_code in (
+                    "STALE_INPUT",
+                    "UPSTREAM_PENDING",
+                    "SQLITE_LOCKED",
+                )
+                state = "failed"
+                if run.stop.is_set():
+                    state = "cancelled"
+                elif interrupted or "offline" in self.scheduler.jobs:
+                    state = "queued"
+                elif retryable:
+                    attempts = self.retries.get(job["job_id"], (0, 0, ""))[0] + 1
+                    if attempts <= 3:
+                        self.retries[job["job_id"]] = (
+                            attempts,
+                            monotonic() + 0.5 * 2 ** (attempts - 1),
+                            job["version_id"],
+                        )
+                        state = "queued"
+                    else:
+                        error = "重试次数已达上限：" + (error or run.error_code)
+                if state != "queued":
+                    self.retries.pop(job["job_id"], None)
+                db.execute(
+                    "UPDATE factor_jobs SET state=?,error=? WHERE run_id=?",
+                    (state, error if state == "failed" else None, run.id),
+                )
+
+    async def _abort_prepared(
+        self, job, run, *, interrupted: bool = False, message: str = "任务已停止"
+    ):
+        try:
+            if run.state not in TERMINAL:
+                if run.stop.is_set():
+                    run.finish("cancelled", "进程已停止，未提交本次数据")
+                else:
+                    run.finish("failed", message)
+            await run.flush_history()
+        finally:
+            run.defer_history = False
+            self._finalize_run(job, run, interrupted=interrupted)
+
+    async def _warm_cache(self, jobs, needed_fields, need_force: bool):
+        prepared = []
+        for job in jobs:
+            run = self._start_run(job)
+            if run is not None:
+                run.defer_history = True
+                run.state = "running"
+                prepared.append((job, run))
+        if not prepared:
+            return []
+
+        loop = asyncio.get_running_loop()
+        cancelled_flag = False
+        last_sent = 0.0
+        flush_task: asyncio.Task | None = None
+        flush_again = False
+
+        async def _flush_all():
+            nonlocal flush_task, flush_again
+            try:
+                while True:
+                    flush_again = False
+                    for _, run in prepared:
+                        with suppress(Exception):
+                            await run.flush_history()
+                    if not flush_again:
+                        return
+            finally:
+                flush_task = None
+
+        def _apply(event: dict[str, object]):
+            nonlocal flush_task, flush_again
+            if cancelled_flag:
+                return
+            for _, run in prepared:
+                if not run.stop.is_set() and run.state not in TERMINAL:
+                    run.progress(event)
+            if flush_task is None or flush_task.done():
+                flush_task = loop.create_task(_flush_all())
+            else:
+                flush_again = True
+
+        def _on_cache_progress(done: int, total: int, month: int | None, phase: str):
+            nonlocal last_sent
+            now = monotonic()
+            force = done in (0, 1, total)
+            if not force and now - last_sent < 0.25:
+                return
+            last_sent = now
+            message = (
+                f"同步行情缓存 · 共 {total} 个月"
+                if month is None
+                else f"同步行情缓存 {month} · {done}/{total} 个月"
+            )
+            transfer: dict[str, object] = {
+                "rows": done,
+                "total": total,
+                "unit": "month",
+                "phase": phase,
+            }
+            if month is not None:
+                transfer["cursor"] = str(month)
+            event: dict[str, object] = {
+                "kind": "progress",
+                "step": 0,
+                "message": message,
+                "transfer": transfer,
+            }
+            if done >= total > 0:
+                event["complete"] = True
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(_apply, event)
+
+        def _is_cancelled() -> bool:
+            return (
+                cancelled_flag
+                or self.busy()
+                or all(run.stop.is_set() for _, run in prepared)
+            )
+
+        full_ids = (
+            tuple(j["job_id"] for j, _ in prepared if j["mode"] == "full")
+            if need_force
+            else ()
+        )
+        try:
+            await asyncio.to_thread(
+                warm_cache,
+                self.root,
+                needed_fields,
+                full_ids,
+                progress=_on_cache_progress,
+                cancelled=_is_cancelled,
+            )
+        except asyncio.CancelledError:
+            cancelled_flag = True
+            if flush_task is not None:
+                await asyncio.gather(flush_task, return_exceptions=True)
+            for job, run in prepared:
+                await self._abort_prepared(
+                    job, run, interrupted=True, message="服务关闭"
+                )
+            raise
+        except CacheCancelledError:
+            cancelled_flag = True
+            if flush_task is not None:
+                await asyncio.gather(flush_task, return_exceptions=True)
+            for job, run in prepared:
+                await self._abort_prepared(
+                    job,
+                    run,
+                    interrupted=not run.stop.is_set(),
+                    message="行情正在更新，等待重试",
+                )
+            return []
+        except Exception as exc:
+            cancelled_flag = True
+            if flush_task is not None:
+                await asyncio.gather(flush_task, return_exceptions=True)
+            code = (
+                exc.code
+                if isinstance(exc, RetryableFactorError)
+                else "SQLITE_LOCKED"
+                if isinstance(exc, sqlite3.OperationalError)
+                else "ERROR"
+            )
+            logger.exception("因子行情缓存预热失败")
+            for job, run in prepared:
+                run.error_code = code
+                run.error_message = str(exc)
+                await self._abort_prepared(
+                    job, run, message=str(exc) or "行情缓存预热失败"
+                )
+            return []
+
+        if flush_task is not None:
+            await asyncio.gather(flush_task, return_exceptions=True)
+
+        ready = []
+        for job, run in prepared:
+            if run.stop.is_set():
+                await self._abort_prepared(job, run)
+            elif self.busy():
+                await self._abort_prepared(
+                    job, run, interrupted=True, message="行情正在更新，等待重试"
+                )
+            else:
+                ready.append((job, run))
+        return ready
+
+    async def execute(self, job, child, slot: int | None = None, *, run=None):
+        if run is None:
+            run = self._start_run(job)
+            if run is None:
+                return
         interrupted = False
         try:
             await self.manager.execute(
@@ -535,45 +757,6 @@ class FactorWorker:
         except Exception:
             logger.exception("因子计算未完成 %s", run.id)
         finally:
-            self.active_runs.pop(job["job_id"], None)
             if slot is not None and child.returncode is not None:
                 self._pool[slot] = None
-            with reg.catalog(self.root, True) as db:
-                info = reg.job_info(db, job["job_id"])
-                if info["state"] == "succeeded":
-                    self.retries.pop(job["job_id"], None)
-                    if run.state != "succeeded":
-                        run.finish("succeeded", "已核实因子发布")
-                else:
-                    error = run.error_message or (
-                        run.logs[-2]["message"]
-                        if len(run.logs) > 1
-                        else run.logs[-1]["message"]
-                    )
-                    retryable = run.error_code in (
-                        "STALE_INPUT",
-                        "UPSTREAM_PENDING",
-                        "SQLITE_LOCKED",
-                    )
-                    state = "failed"
-                    if run.stop.is_set():
-                        state = "cancelled"
-                    elif interrupted or "offline" in self.scheduler.jobs:
-                        state = "queued"
-                    elif retryable:
-                        attempts = self.retries.get(job["job_id"], (0, 0, ""))[0] + 1
-                        if attempts <= 3:
-                            self.retries[job["job_id"]] = (
-                                attempts,
-                                monotonic() + 0.5 * 2 ** (attempts - 1),
-                                job["version_id"],
-                            )
-                            state = "queued"
-                        else:
-                            error = "重试次数已达上限：" + (error or run.error_code)
-                    if state != "queued":
-                        self.retries.pop(job["job_id"], None)
-                    db.execute(
-                        "UPDATE factor_jobs SET state=?,error=? WHERE run_id=?",
-                        (state, error if state == "failed" else None, run.id),
-                    )
+            self._finalize_run(job, run, interrupted=interrupted)

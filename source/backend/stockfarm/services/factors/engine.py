@@ -196,7 +196,7 @@ class BatchPanel:
         return self.inputs.copy(), self.mask
 
 
-def warm_cache(root, names, full_jobs=()):
+def warm_cache(root, names, full_jobs=(), *, progress=None, cancelled=None):
     """Synchronize _market.db once before fanning out multiple read-only workers."""
     with store(root) as market:
         market.execute("PRAGMA cache_size=-131072")
@@ -215,11 +215,24 @@ def warm_cache(root, names, full_jobs=()):
             names,
             force=bool(full_jobs),
             refresh_ids=full_jobs,
+            progress=progress,
+            cancelled=cancelled,
         )
         return state
 
 
-def compute(root, job_id, progress=lambda *_: None, batch=None):
+def compute(root, job_id, progress=lambda *_: None, batch=None, *, on_event=None):
+    def emit(step, message, *, transfer=None, complete=False, force=False):
+        if on_event is not None:
+            on_event(
+                step,
+                message,
+                transfer=transfer,
+                complete=complete,
+                force=force,
+            )
+
+    emit(0, "校验行情快照与依赖", force=True)
     with store(root) as market, ExitStack() as connections:
         market.execute("PRAGMA cache_size=-131072")
         market.execute("PRAGMA mmap_size=268435456")
@@ -319,6 +332,31 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
         previous = None
         cached_reader = None
         if dirty and not share:
+            cache_cb = None
+            if on_event is not None:
+
+                def cache_cb(done, cache_total, month, phase):
+                    message = (
+                        f"同步行情缓存 · 共 {cache_total} 个月"
+                        if month is None
+                        else f"同步行情缓存 {month} · {done}/{cache_total} 个月"
+                    )
+                    transfer = {
+                        "rows": done,
+                        "total": cache_total,
+                        "unit": "month",
+                        "phase": phase,
+                    }
+                    if month is not None:
+                        transfer["cursor"] = str(month)
+                    emit(
+                        0,
+                        message,
+                        transfer=transfer,
+                        complete=done >= cache_total > 0,
+                        force=done in (0, 1, cache_total),
+                    )
+
             cached_reader = connections.enter_context(
                 panel_cache.synced_reader(
                     root,
@@ -329,13 +367,50 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
                     fields,
                     force=bool(old and job["mode"] == "full"),
                     refresh_id=job_id,
+                    progress=cache_cb,
                 )
+            )
+        total = len(dirty)
+        if total:
+            emit(
+                1,
+                f"开始计算 · 共 {total} 个月",
+                transfer={
+                    "rows": 0,
+                    "total": total,
+                    "unit": "month",
+                    "phase": "compute",
+                },
+                force=True,
+            )
+        else:
+            emit(
+                1,
+                "复用历史结果，准备发布",
+                transfer={
+                    "rows": 0,
+                    "total": 0,
+                    "unit": "month",
+                    "phase": "compute",
+                },
+                force=True,
             )
         with tiles.blocks(root, version, True) as out:
             for month, dates in groups.items():
                 if month not in dirty:
                     previous = None
                     continue
+                emit(
+                    1,
+                    f"{month} · 读取行情与上游 ({count}/{total} 个月)",
+                    transfer={
+                        "rows": count,
+                        "total": total,
+                        "unit": "month",
+                        "cursor": str(month),
+                        "phase": "read",
+                    },
+                )
                 chunk = dates
                 if previous is None:
                     first = bisect_left(days, dates[0])
@@ -354,8 +429,35 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
                     inputs[key] = load_upstream(conn, parts, chunk, mask.shape[1])
                 tail = extend(tail, inputs, mask, tree.history)
                 memo = batch.memo if share and not bindings else None
-                values, why = evaluate(tree, *tail, memo=memo)
+                eval_cb = None
+                if on_event is not None:
+
+                    def eval_cb(label, step_done, step_total, *, _m=month, _c=count):
+                        emit(
+                            1,
+                            f"{_m} · 计算 {label} ({step_done}/{step_total} 日) · {_c}/{total} 个月",
+                            transfer={
+                                "rows": _c,
+                                "total": total,
+                                "unit": "month",
+                                "cursor": str(_m),
+                                "phase": "compute",
+                            },
+                        )
+
+                values, why = evaluate(tree, *tail, memo=memo, progress=eval_cb)
                 values, why = values[-len(dates) :], why[-len(dates) :]
+                emit(
+                    1,
+                    f"{month} · 写入并校验分块 ({count}/{total} 个月)",
+                    transfer={
+                        "rows": count,
+                        "total": total,
+                        "unit": "month",
+                        "cursor": str(month),
+                        "phase": "write",
+                    },
+                )
                 stats = tiles.summary(dates, values, why, mask[-len(dates) :])
                 block = registry.uid()
                 tiles.save(out, block, stats, values, why)
@@ -363,7 +465,20 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
                 manifest[month] = (block, stats)
                 previous = month
                 count += 1
-                progress(count, len(dirty), month)
+                progress(count, total, month)
+                emit(
+                    1,
+                    f"{month} · 已完成 {count}/{total} 个月",
+                    transfer={
+                        "rows": count,
+                        "total": total,
+                        "unit": "month",
+                        "cursor": str(month),
+                        "phase": "done",
+                    },
+                    complete=count == total,
+                    force=count in (1, total),
+                )
         coverage = [s for _, stats in manifest.values() for s in stats["coverage"]]
         if not any(s["valid"] for s in coverage) and any(
             s["reasons"][INVALID] for s in coverage

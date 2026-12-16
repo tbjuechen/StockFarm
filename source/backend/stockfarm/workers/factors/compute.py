@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import sys
+from time import monotonic
 
 from stockfarm.services.factors.engine import (
     BatchPanel,
@@ -16,18 +17,43 @@ from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories import factors as reg
 
 
-def progress(done, total, month):
-    print(
-        "SF_EVENT",
-        json.dumps(
-            {
-                "kind": "progress",
-                "step": 1,
-                "message": f"{month} · 已校验 {done}/{total} 个月",
-            }
-        ),
-        flush=True,
-    )
+class ProgressReporter:
+    """Emit throttled structured progress events without flooding SQLite logs."""
+
+    def __init__(self, interval: float = 0.25):
+        self.interval = interval
+        self.last_step: int | None = None
+        self.last_sent = 0.0
+
+    def __call__(
+        self,
+        step: int,
+        message: str,
+        *,
+        transfer: dict[str, object] | None = None,
+        complete: bool = False,
+        force: bool = False,
+    ) -> None:
+        now = monotonic()
+        if (
+            not force
+            and not complete
+            and step == self.last_step
+            and now - self.last_sent < self.interval
+        ):
+            return
+        self.last_step = step
+        self.last_sent = now
+        payload: dict[str, object] = {
+            "kind": "progress",
+            "step": step,
+            "message": message,
+        }
+        if transfer is not None:
+            payload["transfer"] = transfer
+        if complete:
+            payload["complete"] = True
+        print("SF_EVENT", json.dumps(payload, ensure_ascii=False), flush=True)
 
 
 def main():
@@ -44,7 +70,8 @@ def main():
                 "SELECT id FROM factor_jobs WHERE run_id=? AND state='running'",
                 (run,),
             )
-        result = compute(root, job["id"], progress, batch)
+        reporter = ProgressReporter()
+        result = compute(root, job["id"], batch=batch, on_event=reporter)
         if not cursor_matches(root, result[1]):
             raise RetryableFactorError("STALE_INPUT", "行情已变化，等待重算")
         print('SF_EVENT {"kind":"commit"}', flush=True)

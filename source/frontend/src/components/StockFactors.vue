@@ -150,9 +150,11 @@ async function fillSources() {
   for (const job of jobs) {
     progress.value = "正在等待 " + job.key + " 更新完成…";
     while (!disposed) {
-      const state = await factors<{ state: string; error?: string }>(
-        "/jobs/" + job.job_id,
-      );
+      const state = await factors<{
+        state: string;
+        error?: string;
+        progress?: { stage?: string; percent?: number | null; message?: string };
+      }>("/jobs/" + job.job_id);
       if (state.state === "succeeded") break;
       if (
         state.state === "failed" ||
@@ -160,6 +162,14 @@ async function fillSources() {
         (state.state === "blocked" && /失败|取消/.test(state.error || ""))
       )
         throw new Error(state.error || "请到因子研究检查任务状态");
+      if (state.progress) {
+        const pct =
+          state.progress.percent != null ? ` ${state.progress.percent}%` : "";
+        const detail = state.progress.message
+          ? `（${state.progress.message}）`
+          : "";
+        progress.value = `正在处理 ${job.key} · ${state.progress.stage || "计算中"}${pct}${detail}`;
+      }
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }

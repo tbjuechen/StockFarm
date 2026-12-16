@@ -11,7 +11,12 @@ import ReferenceList from "../components/ReferenceList.vue";
 import VersionPicker from "../components/VersionPicker.vue";
 import TopologyGraph from "../components/TopologyGraph.vue";
 import { topology, type Topology } from "../api/factors";
-import { factorProgress, request, type Run } from "../api/processes";
+import {
+  factorStatus,
+  request,
+  type FactorStatus,
+  type Run,
+} from "../api/processes";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   factors,
@@ -345,8 +350,8 @@ const oldTitle = document.title;
 let timer: number,
   debounce: number,
   generation = 0;
-const progress = ref<Record<string, number | undefined>>({});
-function percent(v: Version) {
+const progress = ref<Record<string, FactorStatus>>({});
+function meter(v: Version) {
   return v.run_id && active(v) ? progress.value[v.run_id] : undefined;
 }
 async function refresh() {
@@ -357,10 +362,14 @@ async function refresh() {
   status.value = s;
   versions.value = rows.items;
   if (rows.items.some((v) => active(v) && v.run_id)) {
-    const runs = await request<Run[]>("processes").catch(() => []);
+    const page = await request<{ items: Run[] }>(
+      "processes/history?scope=active&limit=100",
+    ).catch(() => ({ items: [] as Run[] }));
     progress.value = Object.fromEntries(
-      runs.map((r) => [r.id, factorProgress(r)]),
+      page.items.map((r) => [r.id, factorStatus(r)]),
     );
+  } else {
+    progress.value = {};
   }
   if (!day.value) day.value = formatDate(s.latest_available).replace("—", "");
 }
@@ -653,8 +662,11 @@ async function remove(v: Version) {
 }
 let alive = true;
 function schedulePoll() {
-  const interval =
-    versions.value.some(active) || status.value?.busy ? 3000 : 15000;
+  const interval = versions.value.some(active)
+    ? 1000
+    : status.value?.busy
+      ? 3000
+      : 15000;
   timer = window.setTimeout(async () => {
     if (!alive) return;
     if (!document.hidden && !busy.value) {
@@ -879,9 +891,10 @@ onUnmounted(() => {
             }}</span>
           </div>
           <code>{{ v.key }}</code><FactorMeter
-            v-if="percent(v) != null"
-            stage="计算与校验"
-            :percent="percent(v)"
+            v-if="meter(v)"
+            :stage="meter(v)!.stage"
+            :percent="meter(v)!.percent"
+            :summary="meter(v)!.summary"
           />
           <div v-if="v.coverage" class="muted">
             {{ formatDate(v.last_date) }} · 有效 {{ v.coverage.valid }} /
@@ -1023,9 +1036,10 @@ onUnmounted(() => {
               />
             </div>
             <FactorMeter
-              v-if="percent(current) != null"
-              stage="计算与校验"
-              :percent="percent(current)"
+              v-if="meter(current)"
+              :stage="meter(current)!.stage"
+              :percent="meter(current)!.percent"
+              :summary="meter(current)!.summary"
             />
             <p class="muted">
               {{ current.key }} ·

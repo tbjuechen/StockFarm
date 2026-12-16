@@ -114,7 +114,7 @@ class Run:
             else:
                 current = self.transfers[self.step]
                 current.update(metric, received_at=stamp)
-        if event.get("complete"):
+        if event.get("complete") and self.step in self.transfers:
             current = self.transfers[self.step]
             current.update(finished_at=stamp, total=current["rows"])
 
@@ -384,6 +384,8 @@ async def _read(process, run, writes, can_commit=None, commit_lock=None):
                     # No await between checking cancellation and granting the commit.
                     if event["kind"] == "commit":
                         run.state = "committing"
+                        if run.datasets == ("factor",):
+                            run.step = len(run.stages) - 1
                         run.log("已授权提交，等待数据库确认")
                     process.stdin.write(b"COMMIT\n")
                     await process.stdin.drain()

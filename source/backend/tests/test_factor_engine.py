@@ -318,3 +318,61 @@ def test_qlib_change_skips_price_only_factors_and_updates_qlib_factors(tmp_path)
     assert (
         values(tmp_path, "mv", "600000.SH", day=early)["items"][0]["value"] == 5000000
     )
+
+
+def test_compute_emits_structured_phase_events_and_evaluate_progress(
+    tmp_path, monkeypatch
+):
+    from benchmarks.pipeline import sample
+    from stockfarm.services.factors import calculate
+    from stockfarm.services.factors.formula import parse
+
+    sample(tmp_path, 4, 70)
+    with reg.catalog(tmp_path, True) as db:
+        job = reg.register(db, "mom", "动量", "RANK(MA(close, 5))", {})
+        db.execute(
+            "UPDATE factor_jobs SET state='running',run_id=? WHERE id=?",
+            (reg.uid(), job["job_id"]),
+        )
+    events = []
+    publish(
+        tmp_path,
+        compute(
+            tmp_path,
+            job["job_id"],
+            on_event=lambda step, message, **kw: events.append((step, message, kw)),
+        ),
+    )
+    steps = [step for step, _, _ in events]
+    assert 0 in steps and 1 in steps
+    cache_events = [
+        kw["transfer"] for step, _, kw in events if step == 0 and kw.get("transfer")
+    ]
+    assert (
+        cache_events[0]["rows"] == 0
+        and cache_events[-1]["rows"] == cache_events[-1]["total"]
+    )
+    done_events = [
+        kw["transfer"]
+        for step, _, kw in events
+        if step == 1 and kw.get("transfer", {}).get("phase") == "done"
+    ]
+    assert done_events and done_events[-1]["rows"] == done_events[-1]["total"]
+    assert done_events[-1]["unit"] == "month"
+
+    # Verify evaluate() triggers its progress callback on slow rolling/cross loops.
+    ticks = iter([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0])
+    monkeypatch.setattr(calculate, "monotonic", lambda: next(ticks, 10.0))
+    import numpy as np
+
+    x = np.arange(12, dtype=np.float64).reshape(6, 2) + 1.0
+    mask = np.zeros((6, 2), dtype=np.uint8)
+    eval_calls = []
+    calculate.evaluate(
+        parse("RANK(MA(close, 2))"),
+        {"close": (x, mask)},
+        mask,
+        progress=lambda label, done, total: eval_calls.append((label, done, total)),
+    )
+    assert any(label.startswith("MA(2)") for label, _, _ in eval_calls)
+    assert any(label == "RANK" for label, _, _ in eval_calls)

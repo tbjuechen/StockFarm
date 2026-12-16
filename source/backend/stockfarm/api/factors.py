@@ -320,8 +320,33 @@ def topology(request: Request, key: str, version_id: str | None = None):
 
 @router.get("/jobs/{job}")
 def job_info(request: Request, job: str):
-    with reg.catalog(request.app.state.factors.root) as db:
-        return reg.job_info(db, job)
+    worker = request.app.state.factors
+    with reg.catalog(worker.root) as db:
+        info = reg.job_info(db, job)
+    run = worker.manager.runs.get(info.get("run_id"))
+    if run is not None:
+        transfer = run.transfers.get(run.step)
+        percent = None
+        if run.state in ("succeeded", "committing"):
+            percent = 100
+        elif transfer and transfer.get("total"):
+            percent = min(
+                100,
+                int(transfer["rows"] * 1000 // transfer["total"]) / 10,
+            )
+        stage = (
+            run.stages[run.step]
+            if run.step < len(run.stages)
+            else run.stages[-1]
+            if run.stages
+            else ""
+        )
+        info["progress"] = {
+            "stage": stage,
+            "percent": percent,
+            "message": run.logs[-1]["message"] if run.logs else "",
+        }
+    return info
 
 
 @router.post("/jobs/{job}/cancel", status_code=202)

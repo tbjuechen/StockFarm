@@ -352,3 +352,124 @@ def test_retry_is_bounded_and_cancel_has_priority(tmp_path, monkeypatch):
         assert not worker.retries
 
     asyncio.run(exercise())
+
+
+def test_worker_reports_structured_progress_and_job_endpoint(tmp_path, monkeypatch):
+    import asyncio
+
+    from benchmarks.pipeline import sample
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+    from stockfarm.workers.factors.scheduler import FACTOR_STAGES, FactorWorker
+    from stockfarm.workers.metadata.scheduler import MetadataScheduler
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    sample(tmp_path, 4, 70)
+    with reg.catalog(tmp_path, True) as db:
+        a = reg.register(db, "a_mom", "A动量", "MA(close, 5)", {})
+        b = reg.register(db, "b_vol", "B量能", "MA(volume, 5)", {})
+
+    async def run():
+        manager = ProcessManager(History(tmp_path / "system.db"))
+        worker = FactorWorker(MetadataScheduler(manager), workers=2)
+        worker.auto = False
+        try:
+            await asyncio.wait_for(worker.process_queue(), 15)
+            runs = list(manager.runs.values())
+            assert len(runs) == 2
+            for r in runs:
+                assert r.state == "succeeded"
+                assert r.stages == FACTOR_STAGES
+                # Both warm-cache (step 0) and monthly compute (step 1) transfers recorded.
+                assert (
+                    0 in r.transfers
+                    and r.transfers[0]["rows"] == r.transfers[0]["total"]
+                )
+                assert r.transfers[0]["unit"] == "month"
+                assert (
+                    1 in r.transfers
+                    and r.transfers[1]["rows"] == r.transfers[1]["total"]
+                )
+                assert r.transfers[1]["unit"] == "month"
+        finally:
+            await worker.close_pool()
+
+    asyncio.run(run())
+
+    # Verify /api/factors/jobs/{job} exposes live progress when a run is registered.
+    with TestClient(app) as client:
+        with reg.catalog(tmp_path, True) as db:
+            job_id = reg.enqueue(db, a["version_id"], "full")
+            run = app.state.processes.register(
+                "因子 · a_mom", "因子队列", list(FACTOR_STAGES), ("factor",)
+            )
+            run.state = "running"
+            run.progress(
+                {
+                    "step": 0,
+                    "message": "同步行情缓存 202611 · 2/4 个月",
+                    "transfer": {
+                        "rows": 2,
+                        "total": 4,
+                        "unit": "month",
+                        "phase": "cache",
+                    },
+                }
+            )
+            db.execute(
+                "UPDATE factor_jobs SET run_id=?,state='running' WHERE id=?",
+                (run.id, job_id),
+            )
+        resp = client.get(f"/api/factors/jobs/{job_id}").json()
+        assert resp["progress"]["stage"] == "准备行情缓存"
+        assert resp["progress"]["percent"] == 50.0
+        assert "2/4 个月" in resp["progress"]["message"]
+        with reg.catalog(tmp_path, True) as db:
+            db.execute("UPDATE factor_jobs SET state='cancelled' WHERE id=?", (job_id,))
+        run.finish("cancelled", "测试结束")
+        assert b["job_id"]
+
+
+def test_warm_cache_cancellation_cleans_up_prepared_runs(tmp_path, monkeypatch):
+    import asyncio
+
+    from benchmarks.pipeline import sample
+    from stockfarm.services.factors import panel_cache
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+    from stockfarm.workers.factors.scheduler import FactorWorker
+    from stockfarm.workers.metadata.scheduler import MetadataScheduler
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    sample(tmp_path, 4, 70)
+    with reg.catalog(tmp_path, True) as db:
+        jobs = [
+            reg.register(db, "c1", "C1", "close", {}),
+            reg.register(db, "c2", "C2", "volume", {}),
+        ]
+
+    async def run():
+        manager = ProcessManager(History(tmp_path / "system.db"))
+        worker = FactorWorker(MetadataScheduler(manager), workers=2)
+        worker.auto = False
+        orig_sync = panel_cache.sync
+
+        def cancel_mid_sync(*args, **kwargs):
+            for active_run in list(worker.active_runs.values()):
+                active_run.cancel()
+            return orig_sync(*args, **kwargs)
+
+        monkeypatch.setattr(panel_cache, "sync", cancel_mid_sync)
+        try:
+            await asyncio.wait_for(worker.process_queue(), 15)
+            assert not worker.active_runs
+            runs = list(manager.runs.values())
+            assert len(runs) == 2
+            assert all(r.state == "cancelled" for r in runs)
+            with reg.catalog(tmp_path) as db:
+                for item in jobs:
+                    assert reg.job_info(db, item["job_id"])["state"] == "cancelled"
+        finally:
+            await worker.close_pool()
+
+    asyncio.run(run())

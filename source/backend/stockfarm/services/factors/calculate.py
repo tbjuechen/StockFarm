@@ -1,5 +1,7 @@
 """Dense (open day, permanent slot) matrices. NaN always has a reason."""
 
+from time import monotonic
+
 import numpy as np
 
 from .builtin import NUMPY, REGISTRY
@@ -17,9 +19,17 @@ REASONS = (
 )
 
 
-def evaluate(tree, inputs, mask, memo=None):
+def evaluate(tree, inputs, mask, memo=None, progress=None):
     """Inputs map names to (float64, uint8) pairs. Never mutate an upstream result."""
     shape = mask.shape
+    tick = monotonic() if progress is not None else 0.0
+
+    def pulse(label, done, total):
+        nonlocal tick
+        now = monotonic()
+        if now - tick >= 0.35:
+            tick = now
+            progress(label, done, total)
 
     def compute(n):
         if memo is None or n.op not in WINDOW + CROSS:
@@ -57,9 +67,10 @@ def evaluate(tree, inputs, mask, memo=None):
             for i, row in enumerate(x):
                 keep = np.isfinite(row)
                 values = row[keep]
-                if not len(values):
-                    continue
-                result[i, keep] = REGISTRY[op].fn(values)
+                if len(values):
+                    result[i, keep] = REGISTRY[op].fn(values)
+                if progress is not None:
+                    pulse(op.upper(), i + 1, shape[0])
         elif op in WINDOW:
             t = int(n.value)
             result = np.full(shape, np.nan)
@@ -76,6 +87,7 @@ def evaluate(tree, inputs, mask, memo=None):
                 if op in PAIR:
                     y, other = compute(n.args[1])
                     reason = np.where(reason, reason, other)
+                total_steps = max(1, len(x) - (t - 1))
                 for i in range(t - 1, len(x)):
                     window = slice(i - t + 1, i + 1)
                     result[i] = (
@@ -84,6 +96,8 @@ def evaluate(tree, inputs, mask, memo=None):
                         else kernel.fn(x[window])
                     )
                     why[i] = reason[window].max(axis=0)
+                    if progress is not None:
+                        pulse(f"{op.upper()}({t})", i - t + 2, total_steps)
         elif op in REGISTRY:
             result = REGISTRY[op].fn(x)
         else:
