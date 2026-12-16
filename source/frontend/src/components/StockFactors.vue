@@ -147,7 +147,7 @@ async function load(fill = false) {
     if (fill) {
       await fillSources();
       if (disposed) return;
-      progress.value = "正在补充当前股票池的 5 种持有期，已完成因子会保留…";
+      progress.value = "正在补充当前股票池的 3 种持有期，已完成因子会保留…";
     }
     const query = new URLSearchParams({
       pool: pool.value,
@@ -272,7 +272,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
         <div class="tabs">
           <small>持有期</small
           ><button
-            v-for="n in [1, 5, 10, 20, 60]"
+            v-for="n in [1, 5, 10]"
             :key="n"
             :disabled="busy"
             :aria-pressed="horizon === n"
@@ -286,10 +286,10 @@ watch([pool, horizon, page], () => load(), { immediate: true });
       <p v-else-if="error" role="alert">{{ error }}</p>
       <template v-else-if="report">
         <p v-if="report.missing">
-          补充将保存所选池内全部股票的 1、5、10、20、60 日结果，跳过已有项。
+          补充将保存所选池内全部股票的 1、5、10 日结果，跳过已有项。
         </p>
         <p v-else-if="summary && !notice">
-          已保存 5 种持有期 · 切换个股直接读取
+          已保存 3 种持有期 · 切换个股直接读取
         </p>
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="report.message">

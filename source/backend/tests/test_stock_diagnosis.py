@@ -85,6 +85,8 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
         assert partial["missing"] == 1 and partial["summary"] is None
         assert c.post(url).json()["filled"] == 1
         assert c.get(url + "?horizon=0").status_code == 409
+        assert c.get(url + "?horizon=20").status_code == 409
+        assert c.get(url + "?horizon=60").status_code == 409
 
         with reg.catalog(tmp_path, True) as db:
             db.execute("UPDATE factors SET archived=1 WHERE key='entry'")
