@@ -277,6 +277,13 @@ onUnmounted(() => {
         </button>
         <button
           class="primary backfill"
+          :disabled="!online || busy || !ready.daily || busySources.includes('baostock')"
+          @click="submitTask('daily/sync-benchmarks', '增量同步全部七只宽基指数？首次同步将下载历史日 K。')"
+        >
+          同步宽基指数
+        </button>
+        <button
+          class="primary backfill"
           aria-haspopup="dialog"
           :disabled="!online || busy || !ready.financial || financialBusy"
           @click="modal = 'financial'"

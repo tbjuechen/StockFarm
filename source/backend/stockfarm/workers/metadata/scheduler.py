@@ -262,6 +262,14 @@ class MetadataScheduler:
         )
         return self.launch(run)
 
+    def request_benchmarks(self, symbols, end, mode="incremental"):
+        if self.blocked("baostock"):
+            return False
+        options = DailyBackfill(
+            start="1990-12-19", end=end, mode=mode, strategy="stock"
+        )
+        return self.request_daily(options, symbol=",".join(symbols))
+
     async def status(self):
         return {
             "running": self.running or self.requested.is_set(),

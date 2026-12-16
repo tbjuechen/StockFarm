@@ -6,8 +6,10 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel
 
 from stockfarm.services.backfill.options import DailyBackfill as Backfill
+from stockfarm.services.market.benchmarks import BENCHMARK_INDICES, list_benchmarks
 from stockfarm.storage.repositories.bars.daily import (
     chart_data,
     plan,
@@ -25,6 +27,36 @@ router = APIRouter(prefix="/api/daily", tags=["daily"])
 def cutoff():
     now = datetime.now(SHANGHAI)
     return now.date() - timedelta(days=int(now.hour < 18))
+
+
+class BenchmarkSync(BaseModel, extra="forbid"):
+    symbols: list[str] | None = None
+    mode: Literal["incremental", "full"] = "incremental"
+
+
+@router.get("/benchmarks")
+def benchmarks(request: Request):
+    return list_benchmarks(request.app.state.metadata.path.parent)
+
+
+@router.post("/sync-benchmarks", status_code=202)
+async def sync_benchmarks(request: Request, body: BenchmarkSync | None = None):
+    body = body or BenchmarkSync()
+    symbols = list(
+        dict.fromkeys(body.symbols if body.symbols is not None else BENCHMARK_INDICES)
+    )
+    if not symbols or set(symbols) - BENCHMARK_INDICES.keys():
+        raise HTTPException(422, "请选择有效的宽基指数")
+    scheduler = request.app.state.metadata
+    with store(scheduler.path.parent) as db:
+        if not db.execute(
+            "SELECT 1 FROM meta.trading_calendar WHERE exchange='SH' AND is_open=1 LIMIT 1"
+        ).fetchone():
+            raise HTTPException(409, "请先同步交易日历")
+    run_id = scheduler.request_benchmarks(symbols, cutoff().isoformat(), body.mode)
+    if not run_id:
+        raise HTTPException(409, "同一数据源或互斥任务正在执行")
+    return {"id": run_id, "symbols": symbols}
 
 
 @router.get("/bounds")

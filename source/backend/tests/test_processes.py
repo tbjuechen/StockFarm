@@ -64,7 +64,9 @@ def test_cancel_blocking_worker_rolls_back(tmp_path, monkeypatch):
         assert client.post("/api/processes/123/cancel").status_code == 404
         with connection(tmp_path / "metadata.db") as db:
             db.execute("BEGIN IMMEDIATE")
-            assert not db.execute("SELECT code FROM data_sources").fetchall()
+            assert db.execute("SELECT code FROM data_sources").fetchall() == [
+                ("baostock",)
+            ]
 
 
 def test_commit_authorization_wins(tmp_path, monkeypatch):
@@ -75,7 +77,10 @@ def test_commit_authorization_wins(tmp_path, monkeypatch):
         assert client.post("/api/processes/" + run["id"] + "/cancel").status_code == 409
         wait_state(client, "succeeded")
         with connection(tmp_path / "metadata.db") as db:
-            assert db.execute("SELECT code FROM data_sources").fetchall() == [("test",)]
+            assert db.execute("SELECT code FROM data_sources").fetchall() == [
+                ("baostock",),
+                ("test",),
+            ]
 
 
 def test_cancel_download_preserves_last_page(tmp_path, monkeypatch):
@@ -153,7 +158,10 @@ def test_shutdown_waits_for_authorized_commit(tmp_path, monkeypatch):
         client.post("/api/metadata/refresh")
         run = wait_state(client, "committing")
     with connection(tmp_path / "metadata.db") as db:
-        assert db.execute("SELECT code FROM data_sources").fetchall() == [("test",)]
+        assert db.execute("SELECT code FROM data_sources").fetchall() == [
+            ("baostock",),
+            ("test",),
+        ]
     result = app.state.processes.history.detail(run["id"])
     assert result["state"] == "succeeded"
 

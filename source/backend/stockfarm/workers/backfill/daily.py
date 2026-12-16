@@ -16,6 +16,7 @@ from stockfarm.services.backfill.daily import (
     normalize_stock,
 )
 from stockfarm.services.backfill.factors import FactorSet, normalize_factors
+from stockfarm.services.market.benchmarks import BENCHMARK_INDICES
 from stockfarm.services.metadata.snapshot import day_number
 from stockfarm.services.processes.progress import (
     DIRECT_DONE,
@@ -223,10 +224,17 @@ def by_stock(
     verify(summary)
 
 
-def sync_index(db: Connection, start: str, end: str) -> None:
-    stock = target_stock(db, INDEX_SYMBOL)
+def sync_index(
+    db: Connection,
+    start: str,
+    end: str,
+    symbol: str = INDEX_SYMBOL,
+    *,
+    full: bool = False,
+) -> None:
+    stock = target_stock(db, symbol)
     if not stock:
-        raise ValueError("未找到上证指数")
+        raise ValueError(f"未找到宽基指数 {symbol}")
     code, pk = stock.source_symbol, stock.instrument_id
     dates = open_dates(db, day_number(start), day_number(end))
     if not dates:
@@ -235,7 +243,13 @@ def sync_index(db: Connection, start: str, end: str) -> None:
     metrics.pop("factors")
     metrics.update(unit="stock", batch_size=1, range=f"{start} 至 {end}")
     for _, (rows, _) in download([DownloadJob(code, start, end)], 1, metrics):
-        bars, skipped = normalize_index(pk, rows, dates)
+        bars, skipped = normalize_index(pk, rows, dates, code=code, full=full)
+        missing = dates - {day_number(row[0]) for row in rows}
+        if missing:
+            years = sorted({d // 10000 for d in missing})
+            progress(
+                DOWNLOAD, f"{symbol} 上游历史缺失 {len(missing)} 天 · 年份 {years}"
+            )
         if skipped:
             progress(
                 DOWNLOAD,
@@ -251,9 +265,48 @@ def sync_index(db: Connection, start: str, end: str) -> None:
             skipped=len(skipped),
             bars=len(bars),
             write_ms=round((monotonic() - began) * 1000),
-            message=f"上证指数已入库 · {len(bars):,} 条",
+            message=f"{symbol} 已入库 · {len(bars):,} 条",
         )
     verify(metrics)
+
+
+def sync_benchmarks(
+    db, symbols, start, end, mode="incremental", *, tolerate_errors=False
+):
+    if mode not in ("incremental", "full") or set(symbols) - BENCHMARK_INDICES.keys():
+        raise ValueError("宽基代码或同步模式无效")
+    for symbol in symbols:
+        try:
+            stock = target_stock(db, symbol)
+            if stock is None:
+                raise ValueError(f"未注册宽基 {symbol}")
+            latest = db.execute(
+                "SELECT max(trade_date) FROM bars_1d WHERE instrument_id=?",
+                (stock.instrument_id,),
+            ).fetchone()[0]
+            first = max(day_number(start), stock.list_date)
+            full = mode == "full" or latest is None
+            if not full:
+                first = max(first, latest + 1)
+            dates = open_dates(db, first, day_number(end))
+            if dates:
+                sync_index(db, iso(min(dates)), iso(max(dates)), symbol, full=full)
+        except Exception as exc:
+            if not tolerate_errors:
+                raise
+            progress(DOWNLOAD, f"宽基 {symbol} 更新告警 · {exc}")
+
+
+def refresh_benchmarks(db, end):
+    symbols = [
+        s
+        for s in BENCHMARK_INDICES
+        if db.execute(
+            "SELECT 1 FROM bars_1d b JOIN meta.instruments i ON i.id=b.instrument_id WHERE i.symbol=? LIMIT 1",
+            (s,),
+        ).fetchone()
+    ]
+    sync_benchmarks(db, symbols, "1990-12-19", end, tolerate_errors=True)
 
 
 def main(start, end, mode, strategy, workers, symbol=None):
@@ -262,9 +315,9 @@ def main(start, end, mode, strategy, workers, symbol=None):
     if not 1 <= workers <= 8:
         raise ValueError("BaoStock 下载并发必须为 1 到 8")
     with store(root) as db:
-        if symbol == INDEX_SYMBOL:
-            sync_index(db, start, end)
-            progress(DIRECT_DONE, "上证指数已同步")
+        if symbol and all(s in BENCHMARK_INDICES for s in symbol.split(",")):
+            sync_benchmarks(db, symbol.split(","), start, end, mode)
+            progress(DIRECT_DONE, "宽基指数已同步")
             return
         days, _ = plan(db, day_number(start), day_number(end), mode == "full")
         if symbol:
@@ -277,6 +330,8 @@ def main(start, end, mode, strategy, workers, symbol=None):
         stocks = universe(db)
         if strategy == "stock":
             by_stock(db, mode == "full", days, stocks, workers)
+            if mode == "incremental":
+                refresh_benchmarks(db, end)
             progress(RECONCILED_DONE, "已完成全部交易日")
         else:
             metrics = stats(len(days))
@@ -286,6 +341,8 @@ def main(start, end, mode, strategy, workers, symbol=None):
             ):
                 metrics["message"] = publish(db, day_number(dt), rows, stocks, metrics)
             verify(metrics)
+            if mode == "incremental":
+                refresh_benchmarks(db, end)
             progress(DIRECT_DONE, "已完成全部交易日")
 
 
