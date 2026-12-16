@@ -1,6 +1,7 @@
 """Task-local F10 writer. Only batch descriptors cross the pipe."""
 
 import json
+import sqlite3
 import sys
 import zlib
 from pathlib import Path
@@ -12,8 +13,9 @@ from stockfarm.storage.repositories.financial import publish
 
 
 def clear(cache, year, table):
-    for path in cache.glob(f"{year}-{table}-*.z"):
-        path.unlink()
+    for suffix in ("z", "tmp"):
+        for path in cache.glob(f"{year}-{table}-*.{suffix}"):
+            path.unlink(missing_ok=True)
 
 
 def authorize():
@@ -29,10 +31,10 @@ def write_batch(db, cache, symbols, fingerprint, run_id, year, table, size):
             for i in range(1, size + 1)
         ]
         count, rows = normalize(year, table, pages, symbols)
-    except (KeyError, TypeError, ValueError, zlib.error):
+        changed = publish(db, year, table, fingerprint, count, rows, run_id, authorize)
+    except (KeyError, TypeError, ValueError, zlib.error, sqlite3.IntegrityError):
         clear(cache, year, table)
         raise
-    changed = publish(db, year, table, fingerprint, count, rows, run_id, authorize)
     clear(cache, year, table)
     return count, len(rows), changed
 

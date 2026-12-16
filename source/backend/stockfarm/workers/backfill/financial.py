@@ -158,7 +158,10 @@ def sync(root, start, end, full, qps, workers, run_id):
                     with output:
                         authorize()
                     print("COMMIT", file=child.stdin, flush=True)
-                    count, matched, changed = json.loads(child.stdout.readline())
+                    receipt = child.stdout.readline()
+                    if not receipt:
+                        raise RuntimeError(f"{year} {table} 财务写进程未返回提交回执")
+                    count, matched, changed = json.loads(receipt)
                     with output:
                         metrics["rows"] += 1
                         metrics["records"] += matched
