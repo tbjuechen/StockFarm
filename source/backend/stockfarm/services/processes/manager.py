@@ -6,6 +6,7 @@ import os
 import signal
 import time
 from collections import deque
+from copy import deepcopy
 from uuid import uuid4
 
 from stockfarm.storage.backends.sqlite import activity
@@ -49,12 +50,41 @@ class Run:
         self.error_code = None
         self.error_message = None
         self.stop = asyncio.Event()
+        self.defer_history = False
+        self.pending_history = []
+        self.history_lock = asyncio.Lock()
         self.log("任务已创建")
 
     def log(self, message, level="info", stamp=None):
         self.logs.append({"time": stamp or now(), "level": level, "message": message})
         if self.history:
-            self.history.record(self.summary(), self.logs[-1])
+            if self.defer_history:
+                self.pending_history.append((deepcopy(self.summary()), self.logs[-1]))
+            else:
+                self.history.record(self.summary(), self.logs[-1])
+
+    async def flush_history(self):
+        async with self.history_lock:
+            if not self.pending_history:
+                return
+            records, self.pending_history = self.pending_history, []
+            write = asyncio.create_task(
+                asyncio.to_thread(self.history.record_many, records)
+            )
+            cancelled = None
+            # Keep ordering and ownership until the transaction has actually ended.
+            while not write.done():
+                try:
+                    await asyncio.wait({write})
+                except asyncio.CancelledError as exc:
+                    cancelled = exc
+            try:
+                write.result()
+            except Exception:
+                self.pending_history[:0] = records
+                raise
+            if cancelled is not None:
+                raise cancelled
 
     def summary(self):
         return {
@@ -111,7 +141,7 @@ class ProcessManager:
     def __init__(self, history):
         self.history = history
         self.runs = {}
-        self.performance = Performance()
+        self.performance = Performance(history.path.parent)
         self.writes = WriteQueue()
 
     def register(self, name, trigger, stages, datasets=()):
@@ -123,9 +153,21 @@ class ProcessManager:
         return run
 
     async def execute(
-        self, run, command, env, timeout=600, *, session=None, can_commit=None
+        self,
+        run,
+        command,
+        env,
+        timeout=600,
+        *,
+        session=None,
+        can_commit=None,
+        commit_lock=None,
     ):
         process = session
+        diagnostics = None
+        watching = None
+        deferred_cancel = None
+        run.defer_history = True
         try:
             if session is not None:
                 process.stdin.write((run.id + "\n").encode())
@@ -137,15 +179,26 @@ class ProcessManager:
                     start_new_session=os.name == "posix",
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
+                    stderr=asyncio.subprocess.PIPE,
                 )
+            if session is None:
+                diagnostics = asyncio.create_task(_diagnostics(process, run))
             run.pid = process.pid
             if not run.stop.is_set():
                 run.state = "running"
             run.log(f"进程已启动 · PID {run.pid}")
-            completed = await asyncio.wait_for(
-                _watch(process, run, self.writes, can_commit), timeout
+            await run.flush_history()
+            watching = asyncio.create_task(
+                _watch(process, run, self.writes, can_commit, commit_lock)
             )
+            try:
+                completed = await asyncio.wait_for(asyncio.shield(watching), timeout)
+            except asyncio.CancelledError as exc:
+                if run.state != "committing":
+                    raise
+                # Keep consuming the authorized receipt during application shutdown.
+                completed = await asyncio.wait_for(asyncio.shield(watching), 5)
+                deferred_cancel = exc
             if session is not None and not run.stop.is_set() and completed != run.id:
                 raise RuntimeError("子进程未确认任务结果")
             daily = run.datasets == ("bars_1d",)
@@ -215,6 +268,9 @@ class ProcessManager:
             else:
                 run.finish("succeeded", "事务已提交")
         except (Exception, asyncio.CancelledError) as exc:
+            if watching is not None and not watching.done():
+                watching.cancel()
+                await asyncio.gather(watching, return_exceptions=True)
             if process and process.returncode is None:
                 await _terminate(process)
             if run.state == "committing":
@@ -228,6 +284,24 @@ class ProcessManager:
                 )
             raise
 
+        finally:
+            if diagnostics is not None:
+                diagnostics.cancel()
+                await asyncio.gather(diagnostics, return_exceptions=True)
+            try:
+                await run.flush_history()
+            finally:
+                run.defer_history = False
+        if deferred_cancel is not None:
+            raise deferred_cancel
+
+
+async def _diagnostics(process, run):
+    async for raw in process.stderr:
+        if message := raw.decode(errors="replace").strip():
+            run.log(message)
+            await run.flush_history()
+
 
 async def _terminate(process):
     if process.returncode is None:
@@ -238,11 +312,14 @@ async def _terminate(process):
                 process.kill()
         except ProcessLookupError:
             pass
-    await process.communicate()
+    if process.stdin:
+        process.stdin.close()
+    await process.stdout.read()
+    await process.wait()
 
 
-async def _watch(process, run, writes, can_commit=None):
-    reader = asyncio.create_task(_read(process, run, writes, can_commit))
+async def _watch(process, run, writes, can_commit=None, commit_lock=None):
+    reader = asyncio.create_task(_read(process, run, writes, can_commit, commit_lock))
     cancel = asyncio.create_task(run.stop.wait())
     try:
         await asyncio.wait([reader, cancel], return_when=asyncio.FIRST_COMPLETED)
@@ -258,51 +335,67 @@ async def _watch(process, run, writes, can_commit=None):
         await asyncio.gather(reader, cancel, return_exceptions=True)
 
 
-async def _read(process, run, writes, can_commit=None):
+async def _read(process, run, writes, can_commit=None, commit_lock=None):
     reads = changes = 0
-    async for raw in process.stdout:
-        text = raw.decode(errors="replace").strip()
-        if not text.startswith("SF_EVENT "):
-            if text:
-                run.log(text)
-            continue
-        event = json.loads(text.removeprefix("SF_EVENT "))
-        if run.stop.is_set():
-            continue
-        if event["kind"] == "published":
-            if run.state != "committing" or event.get("run_id") != run.id:
-                raise RuntimeError("无效的发布确认")
-            return run.id
-        if event["kind"] == "error":
-            run.error_code = event.get("code")
-            run.error_message = event.get("message")
-            run.log(run.error_message or "执行失败", "error")
-            continue
-        if event["kind"] == "financial_writer":
-            run.writer_pid = event["pid"]
-        elif event["kind"] == "write":
-            await writes.relay(run, process, event["size"])
-        elif event["kind"] in ("commit", "day_commit"):
-            if run.state != "running":
-                raise RuntimeError("Invalid commit request")
-            if (
-                event["kind"] == "commit"
-                and can_commit is not None
-                and not can_commit()
-            ):
-                process.stdin.write(b"RETRY\n")
-                await process.stdin.drain()
-                continue
-            # No await between checking cancellation and granting the commit.
-            if event["kind"] == "commit":
-                run.state = "committing"
-                run.log("已授权提交，等待数据库确认")
-            process.stdin.write(b"COMMIT\n")
-            await process.stdin.drain()
-        else:
-            if "sqlite" in event:
-                r, w = event["sqlite"]
-                activity.add(r - reads, w - changes)
-                reads, changes = r, w
-            run.progress(event)
-    await process.wait()
+    locked = False
+    try:
+        async for raw in process.stdout:
+            try:
+                text = raw.decode(errors="replace").strip()
+                if not text.startswith("SF_EVENT "):
+                    if text:
+                        run.log(text)
+                    continue
+                event = json.loads(text.removeprefix("SF_EVENT "))
+                if run.stop.is_set():
+                    continue
+                if event["kind"] == "published":
+                    if run.state != "committing" or event.get("run_id") != run.id:
+                        raise RuntimeError("无效的发布确认")
+                    return run.id
+                if event["kind"] == "error":
+                    run.error_code = event.get("code")
+                    run.error_message = event.get("message")
+                    run.log(run.error_message or "执行失败", "error")
+                    continue
+                if event["kind"] == "financial_writer":
+                    run.writer_pid = event["pid"]
+                elif event["kind"] == "write":
+                    await writes.relay(run, process, event["size"])
+                elif event["kind"] in ("commit", "day_commit"):
+                    if run.state != "running":
+                        raise RuntimeError("Invalid commit request")
+                    if event["kind"] == "commit" and commit_lock is not None:
+                        await commit_lock.acquire()
+                        locked = True
+                        if run.stop.is_set():
+                            continue
+                    if (
+                        event["kind"] == "commit"
+                        and can_commit is not None
+                        and not can_commit()
+                    ):
+                        process.stdin.write(b"RETRY\n")
+                        await process.stdin.drain()
+                        if locked:
+                            commit_lock.release()
+                            locked = False
+                        continue
+                    # No await between checking cancellation and granting the commit.
+                    if event["kind"] == "commit":
+                        run.state = "committing"
+                        run.log("已授权提交，等待数据库确认")
+                    process.stdin.write(b"COMMIT\n")
+                    await process.stdin.drain()
+                else:
+                    if "sqlite" in event:
+                        r, w = event["sqlite"]
+                        activity.add(r - reads, w - changes)
+                        reads, changes = r, w
+                    run.progress(event)
+            finally:
+                await run.flush_history()
+        await process.wait()
+    finally:
+        if locked:
+            commit_lock.release()

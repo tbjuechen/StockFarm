@@ -129,11 +129,11 @@ const current = computed(() => {
         quote: {
           price: b.close,
           change,
-          pct: (change * 100) / b.prev_close,
+          pct: b.prev_close > 0 ? (change * 100) / b.prev_close : null,
           amount: b.turnover,
           rate: b.turnover_rate == null ? null : b.turnover_rate * 100,
           volume: b.volume,
-          amplitude: ((b.high - b.low) * 100) / b.prev_close,
+          amplitude: b.prev_close > 0 ? ((b.high - b.low) * 100) / b.prev_close : null,
           open: b.open,
           high: b.high,
           low: b.low,

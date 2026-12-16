@@ -25,10 +25,15 @@ and mark the quote as stale so the dashboard can show the gap.
 
 按改动范围执行以下检查，命令从仓库根目录运行。首次安装依赖见[快速开始](README.md#快速开始)。
 
+本地验证和常规 CI 使用 Python 3.12。其他 Python 版本仅在需要核对兼容性时验证。
+
+CI 仅在推送 `v*` 标签时运行，统一执行前后端检查和打包。分支推送、PR 和 Release 发布事件均不触发 CI，日常改动按范围完成本地验证。
+
 ```sh
 uv run --locked --directory source/backend pytest -q
 uv run --locked --directory source/backend ruff check stockfarm tests
 uv run --locked --directory source/backend ruff format --check stockfarm tests
+npm test --prefix source/frontend
 npm run build --prefix source/frontend
 git diff --check
 ```

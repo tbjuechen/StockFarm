@@ -12,20 +12,28 @@ from pathlib import Path
 
 from stockfarm.storage.backends.sqlite import (
     CHANGE_TABLES,
+    MIGRATIONS,
     TABLES,
     VERSION,
+    _apply,
     data_directory,
     initialize_databases,
 )
 from stockfarm.storage.writers.offline import initialize_market
 
 FORMAT = "StockFarm/SFK1"
+DISK_RESERVE = 1024**3
+MAX_ARCHIVE_BYTES = 64 * 1024**3
 FILES = {"main": "daily.db", "meta": "metadata.db"}
 
 
-def copy_digest(source, destination):
+def copy_digest(source, destination, *, limit=None):
     digest = hashlib.sha256()
+    size = 0
     while chunk := source.read(1024 * 1024):
+        size += len(chunk)
+        if limit is not None and size > limit:
+            raise ValueError("离线包成员超过声明大小")
         digest.update(chunk)
         destination.write(chunk)
     return digest.hexdigest()
@@ -76,6 +84,8 @@ def restore(source: Path, target: Path):
     if target.exists():
         raise FileExistsError(target)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if source.stat().st_size > MAX_ARCHIVE_BYTES:
+        raise ValueError("离线包超过大小上限")
     with tempfile.TemporaryDirectory(dir=target.parent) as temp:
         work = Path(temp) / "data"
         work.mkdir()
@@ -85,27 +95,43 @@ def restore(source: Path, target: Path):
             if package.getinfo("manifest.json").file_size > 4096:
                 raise ValueError("清单过大")
             manifest = json.loads(package.read("manifest.json"))
-            if manifest["format"] != FORMAT or manifest["schema"] not in (
-                8,
-                9,
-                10,
-                11,
-                12,
-                13,
-                14,
-                VERSION,
+            if manifest["format"] != FORMAT or manifest["schema"] not in range(
+                8, VERSION + 1
             ):
                 raise ValueError("离线包版本不匹配")
             required = sum(package.getinfo(name).file_size for name in FILES.values())
-            if required >= shutil.disk_usage(work).free:
+            if required * 3 + DISK_RESERVE >= shutil.disk_usage(work).free:
                 raise OSError("磁盘空间不足以解压离线包")
             for name in FILES.values():
                 path = work / name
                 with package.open(name) as src, path.open("xb") as dest:
-                    if copy_digest(src, dest) != manifest["sha256"][name]:
+                    if (
+                        copy_digest(src, dest, limit=package.getinfo(name).file_size)
+                        != manifest["sha256"][name]
+                    ):
                         raise ValueError(f"{name} SHA-256 不匹配")
                 with closing(sqlite3.connect(path)) as db:
                     db.execute("PRAGMA trusted_schema=OFF")
+                    with closing(sqlite3.connect(":memory:")) as reference:
+                        for version in range(1, manifest["schema"] + 1):
+                            _apply(
+                                reference,
+                                MIGRATIONS
+                                / f"{version:03d}"
+                                / name.replace(".db", ".sql"),
+                            )
+                        allowed = set(
+                            reference.execute(
+                                "SELECT type,name,sql FROM sqlite_schema WHERE type IN ('trigger','view')"
+                            )
+                        )
+                    objects = set(
+                        db.execute(
+                            "SELECT type,name,sql FROM sqlite_schema WHERE type IN ('trigger','view')"
+                        )
+                    )
+                    if objects != allowed:
+                        raise ValueError(f"{name} 包含不允许的触发器或视图")
                     tables = {
                         row[0]
                         for row in db.execute(
@@ -125,6 +151,7 @@ def restore(source: Path, target: Path):
         initialize_databases(work)
         for name in FILES.values():
             with closing(sqlite3.connect(work / name)) as db, db:
+                db.execute("PRAGMA trusted_schema=OFF")
                 db.execute("UPDATE input_state SET instance=lower(hex(randomblob(16)))")
                 db.execute("DELETE FROM change_log")
         work.rename(target)

@@ -6,6 +6,7 @@ from pathlib import Path
 from stockfarm.storage.repositories import factors as registry
 from stockfarm.storage.repositories import tiles
 
+from . import panel_cache
 from .calculate import OUTSIDE
 from .engine import point
 from .identity import identity
@@ -140,6 +141,16 @@ def collect(root, execute=False):
                     result.executemany("DELETE FROM tiles WHERE block=?", unused)
                 result.execute("PRAGMA incremental_vacuum")
             freed += reclaimable
+    if not versions:
+        cache_path = panel_cache.path(root)
+        if cache_path.exists():
+            if execute:
+                freed += panel_cache.remove_files(root)
+            else:
+                for suffix in ("", "-wal", "-shm"):
+                    f = Path(str(cache_path) + suffix)
+                    if f.exists():
+                        freed += f.stat().st_size
     return {
         "bytes": freed,
         "releases": len(expired),

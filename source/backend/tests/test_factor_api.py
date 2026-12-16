@@ -56,6 +56,19 @@ def test_api(tmp_path, monkeypatch):
             == 202
         )
         wait_for(tmp_path, "score")
+        graph = c.get(URL + "/score/topology").json()
+        dependency = next(n for n in graph["nodes"] if n.get("key") == "momentum")
+        assert dependency["label"] == "动量"
+        assert dependency["version_id"] == first["id"]
+        assert dependency["status"] == "normal"
+        assert not any(n["type"] == "field" for n in graph["nodes"])
+        assert all("reference_count" not in n for n in graph["nodes"])
+        ids = {n["id"] for n in graph["nodes"]}
+        assert all(e["source"] in ids and e["target"] in ids for e in graph["edges"])
+        catalog = c.get(URL + "/catalog").json()
+        assert catalog["operator_references"]["rank"] == ["score"]
+        assert catalog["references"]["close"] == ["momentum"]
+        assert c.get(URL + "/momentum").json()["references"][0]["key"] == "score"
         assert c.delete(URL + "/momentum").status_code == 409
         assert (
             c.post(
@@ -238,3 +251,87 @@ def test_numpy_operator(tmp_path, monkeypatch):
             json={"symbol": "600000.SH", "formula": "signed_log(np.clip(-close,-5,5))"},
         ).json()
         assert math.isclose(result["items"][-1]["value"], -math.log1p(5))
+        # Small float constants unparse to scientific notation (e.g. 1e-05).
+        assert (
+            c.post(
+                path,
+                json={
+                    "label": "防除零",
+                    "source": "def safe_div(x, y): return x / (y + 0.00001)",
+                },
+            ).status_code
+            == 200
+        )
+        assert (
+            c.post(
+                URL + "/validate", json={"formula": "safe_div(close, open)"}
+            ).status_code
+            == 200
+        )
+        # Reserved name np cannot be used as custom operator or factor key.
+        assert (
+            c.post(
+                path,
+                json={"label": "冲突", "source": "def np(x): return x"},
+            ).status_code
+            == 422
+        )
+        assert (
+            c.post(
+                URL + "/validate", json={"key": "np", "formula": "close"}
+            ).status_code
+            == 422
+        )
+        # Deep nested operator expansion hits global node bound.
+        assert (
+            c.post(
+                path,
+                json={
+                    "label": "膨胀",
+                    "source": "def quad(x): return x + x + x + x",
+                },
+            ).status_code
+            == 200
+        )
+        assert (
+            c.post(
+                URL + "/validate",
+                json={"formula": "quad(quad(quad(quad(quad(close)))))"},
+            ).status_code
+            == 422
+        )
+        # Delete custom operator cleanly.
+        assert c.delete(path + "/safe_div").status_code == 200
+        assert c.delete(path + "/safe_div").status_code == 404
+
+
+def test_short_operator_name_can_be_removed_after_publication(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    populate(tmp_path)
+    with TestClient(app) as client:
+        path = URL + "/catalog/operators"
+        assert (
+            client.post(
+                path, json={"label": "标识", "source": "def c(x): return x"}
+            ).status_code
+            == 200
+        )
+        for key in ("one", "two"):
+            response = client.post(
+                URL,
+                json={"key": key, "name": key, "formula": "c(close)"},
+                headers={"Idempotency-Key": key},
+            )
+            assert response.status_code == 202
+            wait_for(tmp_path, key)
+        assert client.delete(path + "/c").status_code == 200
+        assert (
+            client.get(URL + "/one/values?symbol=600000.SH").json()["items"][-1][
+                "value"
+            ]
+            == 10
+        )
+        assert (
+            client.post(URL + "/validate", json={"formula": "c(close)"}).status_code
+            == 422
+        )

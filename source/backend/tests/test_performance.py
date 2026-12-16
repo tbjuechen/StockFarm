@@ -88,6 +88,27 @@ def test_factor_result_bytes(tmp_path):
     assert factor_result_bytes(directory) == 8
 
 
+def test_factor_result_bytes_ignores_vanished_file(tmp_path, monkeypatch):
+    from stockfarm.services.processes import performance
+
+    directory = tmp_path / "factors"
+    directory.mkdir()
+    keep = directory / "keep.db"
+    gone = directory / "gone.db"
+    keep.write_bytes(b"1234")
+    gone.write_bytes(b"56")
+    real = performance.database_bytes
+
+    def flaky(path):
+        if path == gone:
+            gone.unlink()
+            return real(path)
+        return real(path)
+
+    monkeypatch.setattr(performance, "database_bytes", flaky)
+    assert factor_result_bytes(directory) == 4
+
+
 def test_metrics_opt_in_and_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
     with TestClient(app) as client:
@@ -97,3 +118,15 @@ def test_metrics_opt_in_and_cache(tmp_path, monkeypatch):
         assert first["database_bytes"]["system"] > 0
         assert first["processes"] >= 1 and first["rss"] > 0
         assert first == client.get(url + "?performance=true").json()["performance"]
+
+
+def test_metrics_follow_manager_history_directory(tmp_path, monkeypatch):
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path / "other"))
+    root = tmp_path / "isolated"
+    root.mkdir()
+    (root / "daily.db").write_bytes(b"isolated")
+    manager = ProcessManager(History(root / "system.db"))
+    assert manager.performance.snapshot()["database_bytes"]["daily"] == 8

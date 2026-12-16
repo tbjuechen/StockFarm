@@ -12,25 +12,24 @@ from stockfarm.storage.repositories import tiles
 from stockfarm.storage.repositories.bars.daily import store
 from stockfarm.storage.repositories.changes import changes_since, cursor
 
+from . import panel_cache
 from .calculate import INVALID, OUTSIDE, REASONS, evaluate
+from .errors import RetryableFactorError
 from .formula import FIELDS, parse
 from .identity import code_at, identity, listings
 from .market import Market, checked_days
 
 
-class RetryableFactorError(ValueError):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
-
-
 def cursor_matches(root, state) -> bool:
     with store(root) as market:
+        market.execute("BEGIN")
         return state == cursor(market)
 
 
 def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None):
     with store(root) as market, registry.catalog(root) as db:
+        market.execute("PRAGMA cache_size=-131072")
+        market.execute("PRAGMA mmap_size=268435456")
         market.execute("BEGIN")
         days = checked_days(market)
         info = registry.describe(db, formula, key)
@@ -60,15 +59,32 @@ def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None
             plans[v] = (tree, bindings)
 
         visit(None, formula, info["bindings"])
-        source = Market(market, days, fields, None if info["cross"] else symbol)
-        inputs, mask = source.read(sample)
+        state = cursor(market)
+        use_cache = False
+        slots_map = None
+        if info["cross"] or not symbol:
+            slots_map = dict(
+                db.execute("SELECT security_id,slot_id FROM security_slots")
+            )
+            active_sec = {s.security for s in listings(market)}
+            if slots_map and active_sec.issubset(slots_map):
+                with panel_cache.preview_reader(
+                    root, state, days, max(slots_map.values()) + 1, fields
+                ) as cached:
+                    if cached is not None:
+                        inputs, mask = cached.read(sample)
+                        selected = slots_map
+                        use_cache = True
+        if not use_cache:
+            source = Market(market, days, fields, None if info["cross"] else symbol)
+            inputs, mask = source.read(sample)
+            selected = source.slots
         results = {}
         for v, (tree, bindings) in plans.items():
             results[v] = evaluate(
                 tree, inputs | {k: results[d] for k, d in bindings.items()}, mask
             )
         values, why = results[None]
-        selected = source.slots
         if symbol:
             if identity(symbol) not in selected:
                 raise ValueError("证券不存在")
@@ -89,7 +105,7 @@ def preview(root, formula, symbol=None, start=None, end=None, day=None, key=None
             items=items,
             coverage=stats,
             read_start=sample[0],
-            input_cursor=cursor(market),
+            input_cursor=state,
             **info,
         )
 
@@ -111,7 +127,7 @@ def months(days):
     return result
 
 
-def affected(days, prior, changes, history, adjusted):
+def affected(days, prior, changes, history, adjusted, uses_qlib=True):
     groups = months(days)
     if changes is None:
         return set(groups)
@@ -121,6 +137,8 @@ def affected(days, prior, changes, history, adjusted):
         if m not in prior or prior[m][1]["days"] != dates
     }
     for kind, a, b in changes:
+        if kind == "qlib" and not uses_qlib:
+            continue
         left = bisect_left(days, a)
         right = bisect_right(days, b) + history
         if adjusted and kind in ("daily", "status", "prices"):
@@ -178,8 +196,33 @@ class BatchPanel:
         return self.inputs.copy(), self.mask
 
 
+def warm_cache(root, names, full_jobs=()):
+    """Synchronize _market.db once before fanning out multiple read-only workers."""
+    with store(root) as market:
+        market.execute("PRAGMA cache_size=-131072")
+        market.execute("PRAGMA mmap_size=268435456")
+        market.execute("BEGIN")
+        days = checked_days(market)
+        state = cursor(market)
+        with registry.catalog(root, True) as db:
+            mapping = registry.slots(db, {s.security for s in listings(market)})
+        panel_cache.sync(
+            root,
+            market,
+            days,
+            state,
+            mapping,
+            names,
+            force=bool(full_jobs),
+            refresh_ids=full_jobs,
+        )
+        return state
+
+
 def compute(root, job_id, progress=lambda *_: None, batch=None):
     with store(root) as market, ExitStack() as connections:
+        market.execute("PRAGMA cache_size=-131072")
+        market.execute("PRAGMA mmap_size=268435456")
         market.execute("BEGIN")
         days = checked_days(market)
         state = cursor(market)
@@ -261,6 +304,7 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
             changes,
             full["history"],
             bool(bindings) or any(f.startswith("adj_") for f in fields),
+            full["qlib"],
         )
         share = (
             batch is not None
@@ -273,6 +317,20 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
         count = 0
         tail = None
         previous = None
+        cached_reader = None
+        if dirty and not share:
+            cached_reader = connections.enter_context(
+                panel_cache.synced_reader(
+                    root,
+                    market,
+                    days,
+                    state,
+                    mapping,
+                    fields,
+                    force=bool(old and job["mode"] == "full"),
+                    refresh_id=job_id,
+                )
+            )
         with tiles.blocks(root, version, True) as out:
             for month, dates in groups.items():
                 if month not in dirty:
@@ -285,15 +343,13 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
                     if share:
                         history = next(t for t in (20, 60, 125) if t >= history)
                     chunk = days[max(0, first - history) : first] + dates
-                    if not share:
-                        reader = Market(market, days, fields, slots=mapping)
                     tail = None
                 if share:
                     inputs, mask = batch.read(
                         market, days, chunk, state, mapping, fields
                     )
                 else:
-                    inputs, mask = reader.read(chunk)
+                    inputs, mask = cached_reader.read(chunk)
                 for key, (conn, parts) in sources.items():
                     inputs[key] = load_upstream(conn, parts, chunk, mask.shape[1])
                 tail = extend(tail, inputs, mask, tree.history)
@@ -303,7 +359,7 @@ def compute(root, job_id, progress=lambda *_: None, batch=None):
                 stats = tiles.summary(dates, values, why, mask[-len(dates) :])
                 block = registry.uid()
                 tiles.save(out, block, stats, values, why)
-                tiles.read(out, block, stats)
+                tiles.verify(out, block, stats)
                 manifest[month] = (block, stats)
                 previous = month
                 count += 1

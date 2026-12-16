@@ -77,7 +77,7 @@ async def cancel(request: Request, run_id: str):
     manager = request.app.state.processes
     run = manager.runs.get(run_id)
     if run is None:
-        if manager.history.detail(run_id):
+        if await asyncio.to_thread(manager.history.detail, run_id):
             raise HTTPException(409, "历史任务已结束")
         raise HTTPException(404, "任务不存在")
     if not run.cancel():

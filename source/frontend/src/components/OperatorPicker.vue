@@ -76,7 +76,7 @@ function blur(e: FocusEvent) {
         <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" />
       </svg>
     </button>
-    <div v-if="open" class="popup" @mousedown.prevent>
+    <div v-if="open" class="popup" @mousedown="($event.target as HTMLElement).tagName !== 'INPUT' && $event.preventDefault()">
       <input
         ref="search"
         v-model="query"

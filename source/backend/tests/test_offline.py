@@ -9,6 +9,7 @@ from stockfarm.offline import export, restore
 from stockfarm.providers.baostock.daily import COLUMNS, FACTOR_FIELDS
 from stockfarm.services.backfill import offline
 from stockfarm.services.backfill.daily import normalize
+from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories.bars.daily import plan, save_day, store, universe
 
 
@@ -223,8 +224,127 @@ def test_initialize_replace_and_rollback(tmp_path, monkeypatch):
         ]
 
 
-def test_import_api(tmp_path, monkeypatch):
+def test_latest_metadata_uses_index_seeks(tmp_path):
+    from stockfarm.services.metadata.selection import ALL
+    from stockfarm.storage.writers.offline import latest_versions
+
+    seed(tmp_path)
+    with connection(tmp_path / "metadata.db") as db, db:
+        db.executemany(
+            """INSERT INTO metadata_versions
+                (dataset,source,version,record_count,effective_date,last_sync_at)
+                VALUES(?,'baostock',?,1,20261214,1000)""",
+            ((dataset, version) for dataset in ALL for version in range(2, 102)),
+        )
+        statements = []
+        db.set_trace_callback(statements.append)
+        versions = latest_versions(db, "main")
+        db.set_trace_callback(None)
+        assert len(versions) == len(statements) == 4
+        for statement in statements:
+            plan = db.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
+            assert all("SCAN" not in row[-1] for row in plan)
+            assert any("USING PRIMARY KEY" in row[-1] for row in plan)
+
+
+@pytest.mark.parametrize(
+    "preserved",
+    [
+        (),
+        ("trading_calendar",),
+        ("instruments",),
+        ("industries",),
+        ("instrument_status",),
+        ("trading_calendar", "instruments", "industries", "instrument_status"),
+    ],
+)
+def test_import_compares_each_metadata_dataset(tmp_path, preserved):
+    from stockfarm.offline import import_market
+    from stockfarm.storage.repositories.instruments.metadata import current
+
+    src, dst, package = tmp_path / "src", tmp_path / "dst", tmp_path / "test.sfk"
+    seed(src)
+    seed(dst)
+    with connection(src / "metadata.db") as db, db:
+        db.execute("UPDATE metadata_versions SET last_sync_at=2000")
+    with connection(dst / "metadata.db") as db, db:
+        db.execute(
+            "UPDATE metadata_versions SET effective_date=20261210,last_sync_at=1000"
+        )
+        for dataset in preserved:
+            db.execute(
+                """INSERT INTO metadata_versions
+                    (dataset,source,version,record_count,effective_date,last_sync_at)
+                    SELECT dataset,source,2,record_count,20261214,3000
+                    FROM metadata_versions WHERE dataset=?""",
+                (dataset,),
+            )
+        db.execute(
+            "UPDATE instruments SET name='local',industry='local' WHERE symbol='600000.SH'"
+        )
+        db.execute("UPDATE trading_calendar SET is_open=1 WHERE trade_date=20261212")
+        db.execute(
+            "INSERT INTO trading_calendar(exchange,trade_date,is_open) VALUES('SH',20261214,1)"
+        )
+        db.execute("UPDATE instrument_status SET is_trading=0")
+        db.execute(
+            """INSERT INTO instrument_status(instrument_id,trade_date,is_trading)
+                SELECT id,20261214,0 FROM instruments WHERE symbol='600000.SH'"""
+        )
+    export(src, package)
+    count = None
+    for _ in range(2):
+        import_market(package, dst)
+        with connection(dst / "metadata.db") as db:
+            assert db.execute(
+                "SELECT name,industry FROM instruments WHERE symbol='600000.SH'"
+            ).fetchone() == (
+                "local" if "instruments" in preserved else "甲",
+                "local" if "industries" in preserved else "银行",
+            )
+            assert db.execute(
+                "SELECT is_open FROM trading_calendar WHERE exchange='SH' AND trade_date=20261212"
+            ).fetchone() == (int("trading_calendar" in preserved),)
+            assert db.execute(
+                "SELECT count(*) FROM trading_calendar WHERE trade_date=20261214"
+            ).fetchone() == (int("trading_calendar" in preserved),)
+            assert db.execute(
+                """SELECT is_trading FROM instrument_status JOIN instruments ON id=instrument_id
+                    WHERE symbol='600000.SH' AND trade_date=20261211"""
+            ).fetchone() == (1,)
+            assert db.execute(
+                "SELECT count(*) FROM instrument_status WHERE trade_date=20261214"
+            ).fetchone() == (int("instrument_status" in preserved),)
+            versions = db.execute("SELECT count(*) FROM metadata_versions").fetchone()
+            if count is not None:
+                assert versions == count
+            count = versions
+        summary = current(dst / "metadata.db")
+        assert summary["trade_date"] == (
+            20261214 if "instrument_status" in preserved else 20261211
+        )
+        assert summary["full_sync_at"] == (
+            3000 if len(preserved) == 4 else 1000 if preserved else 2000
+        )
+
+
+@pytest.mark.parametrize("collecting", [False, True])
+def test_import_api(tmp_path, monkeypatch, collecting):
+    import asyncio
     import time
+
+    from stockfarm.services.realtime.process import MarketProcess
+
+    if collecting:
+        monkeypatch.setenv("STOCKFARM_MARKET_AUTO", "1")
+
+        async def supervise(self):
+            # Keep the same metadata connection alive as a resident collector.
+            with connection(dst / "metadata.db") as db:
+                db.execute("SELECT count(*) FROM instruments").fetchone()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(MarketProcess, "_supervise", supervise)
 
     from fastapi.testclient import TestClient
     from test_processes import wait_state
@@ -304,8 +424,8 @@ def test_import_api(tmp_path, monkeypatch):
         )
 
 
-@pytest.mark.parametrize("schema", [8, 9, 10, 11, 12, 13, 14])
-def test_pre_factor_snapshot(tmp_path, monkeypatch, schema):
+@pytest.mark.parametrize("schema", range(8, 16))
+def test_older_snapshot_migrates(tmp_path, monkeypatch, schema):
     from stockfarm import offline as transfer
     from stockfarm.storage.backends import sqlite
 
@@ -322,3 +442,21 @@ def test_pre_factor_snapshot(tmp_path, monkeypatch, schema):
         assert db.execute("pragma user_version").fetchone() == (sqlite.VERSION,)
         assert db.execute("select instance from input_state").fetchone()
         assert not db.execute("select * from meta.change_log").fetchall()
+
+
+@pytest.mark.parametrize("kind", ["trigger", "view"])
+def test_restore_rejects_executable_schema(tmp_path, kind):
+    src = tmp_path / "src"
+    seed(src)
+    with connection(src / "daily.db") as db:
+        if kind == "trigger":
+            db.execute("""CREATE TRIGGER injected AFTER UPDATE ON input_state
+                BEGIN DELETE FROM bars_1d; END""")
+        else:
+            db.execute("CREATE VIEW injected AS SELECT * FROM bars_1d")
+    package = tmp_path / "bad.sfk"
+    export(src, package)
+    target = tmp_path / "restored"
+    with pytest.raises(ValueError, match="触发器或视图"):
+        restore(package, target)
+    assert not target.exists()

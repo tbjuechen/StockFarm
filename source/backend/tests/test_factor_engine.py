@@ -285,3 +285,36 @@ def test_gc_does_not_hide_corrupt_result_db(tmp_path):
     p.write_bytes(b"not a sqlite database")
     with pytest.raises(sqlite3.DatabaseError):
         collect(tmp_path, False)
+
+
+def test_qlib_change_skips_price_only_factors_and_updates_qlib_factors(tmp_path):
+    from benchmarks.pipeline import sample
+
+    days = sample(tmp_path, 3, 60)
+    with reg.catalog(tmp_path, True) as db:
+        price_job = reg.register(db, "price_only", "纯量价", "close", {})
+        qlib_job = reg.register(db, "mv", "总市值", "total_mv", {})
+    price_plan = start(tmp_path, price_job["job_id"])
+    qlib_plan = start(tmp_path, qlib_job["job_id"])
+    publish(tmp_path, price_plan)
+    publish(tmp_path, qlib_plan)
+    early = days[5]
+    with store(tmp_path) as db, db:
+        db.execute(
+            "INSERT INTO qlib_daily(instrument_id,trade_date,total_mv,factor_base) VALUES(1,?,5000000,20261201)",
+            (early,),
+        )
+        changed(db, "qlib", early, days[-2])
+    with reg.catalog(tmp_path, True) as db:
+        p_inc = reg.enqueue(db, price_job["version_id"], "incremental")
+        q_inc = reg.enqueue(db, qlib_job["version_id"], "incremental")
+    p_next = start(tmp_path, p_inc)
+    q_next = start(tmp_path, q_inc)
+    # Price-only factor reuses every existing month block unchanged.
+    assert p_next[3] == price_plan[3]
+    # Qlib factor recomputes affected months and reflects updated total_mv.
+    assert q_next[3][early // 100][0] != qlib_plan[3][early // 100][0]
+    publish(tmp_path, q_next)
+    assert (
+        values(tmp_path, "mv", "600000.SH", day=early)["items"][0]["value"] == 5000000
+    )

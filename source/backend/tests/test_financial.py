@@ -230,3 +230,85 @@ def test_cross_year_downloads_publish_ready_batches_first(monkeypatch, tmp_path)
     assert metrics["pages"] == 4
     assert len(threads) == 1
     assert [p for y, t, p in seen if (y, t) == fast] == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    "value,minimum,maximum",
+    [
+        ("120", 120, 120),
+        ("broken", 60, 60),
+        ("NaN", 60, 60),
+        ("Wed, 16 Dec 2099 04:00:00 GMT", 3600, 3600),
+        ("Wed, 16 Dec 2009 04:00:00 GMT", 60, 60),
+    ],
+)
+def test_retry_after_supports_dates_and_invalid_values(value, minimum, maximum):
+    from stockfarm.providers.eastmoney.f10 import retry_delay
+
+    assert minimum <= retry_delay(value) <= maximum
+
+
+def test_f10_throttle_sleeps_without_lock(monkeypatch):
+    from stockfarm.providers.eastmoney import f10
+
+    now = [0.0]
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, json={"code": 9201, "message": "返回数据为空"}
+            )
+        )
+    ) as http:
+        client = Client(http, 5)
+        client.ready = 2
+
+        def sleep(delay):
+            assert client.lock.acquire(blocking=False)
+            client.lock.release()
+            now[0] += delay
+
+        monkeypatch.setattr(f10.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(f10.time, "sleep", sleep)
+        assert client.fetch("GINCOME", 2020, 1)["count"] == 0
+        assert client.requests == 1
+
+
+def test_financial_invalid_publish_clears_pages_but_cancel_preserves_them(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+
+    from stockfarm.workers.backfill import financial_writer as writer
+
+    path = page_file(tmp_path, "GINCOME", 2020, 1)
+    temporary = path.with_suffix(".tmp")
+
+    def fail(*_):
+        raise sqlite3.IntegrityError("invalid row")
+
+    monkeypatch.setattr(writer, "publish", fail)
+    monkeypatch.setattr(writer, "normalize", lambda *_: (1, [ROW]))
+    path.write_bytes(zlib.compress(json.dumps(page(ROW)).encode()))
+    temporary.write_bytes(b"partial")
+    with pytest.raises(sqlite3.IntegrityError):
+        writer.write_batch(None, tmp_path, set(), "fp", "run", 2020, "GINCOME", 1)
+    assert not path.exists() and not temporary.exists()
+    path.write_bytes(zlib.compress(json.dumps(page(ROW)).encode()))
+
+    def cancel(*_):
+        raise RuntimeError("cancel")
+
+    monkeypatch.setattr(writer, "publish", cancel)
+    with pytest.raises(RuntimeError):
+        writer.write_batch(None, tmp_path, set(), "fp", "run", 2020, "GINCOME", 1)
+    assert path.exists()
+
+
+def test_financial_period_index_is_used(tmp_path):
+    seed(tmp_path)
+    with connection(tmp_path / "financial.db") as db:
+        plan = db.execute(
+            "EXPLAIN QUERY PLAN SELECT DISTINCT symbol FROM financial_reports INDEXED BY financial_by_period WHERE is_current=1 AND report_date=? ORDER BY symbol",
+            (20200930,),
+        ).fetchall()
+    assert any("SEARCH" in row[3] and "financial_by_period" in row[3] for row in plan)

@@ -1,8 +1,10 @@
+import logging
 import sqlite3
 from datetime import date
 from time import time_ns
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from stockfarm.providers import csindex
@@ -47,15 +49,18 @@ def refresh(request: Request, gid: int):
         ).fetchone()
         if not row or row[0] not in csindex.SIZES:
             raise HTTPException(400, "请选择指数分组")
-        try:
-            day, members = csindex.fetch(row[0])
-            if day > today():
-                raise ValueError("日期异常")
-        except Exception as exc:
-            raise HTTPException(502, "指数成分读取失败，已有快照保留") from exc
-        with db:
-            save(db, gid, day, members)
-        return {"day": day, "count": len(members)}
+    try:
+        day, members = csindex.fetch(row[0])
+        if day > today():
+            raise ValueError("日期异常")
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "Index constituent refresh failed", exc_info=True
+        )
+        raise HTTPException(502, "指数成分读取失败，已有快照保留") from exc
+    with connection(root(request) / "user.db") as db, db:
+        save(db, gid, day, members)
+    return {"day": day, "count": len(members)}
 
 
 @router.put("/{gid}/items/{symbol}")
@@ -69,7 +74,11 @@ def change(request: Request, gid: int, symbol: str):
 
 
 @router.post("/quotes")
-def cached_quotes(request: Request, symbols: list[str]):
+def cached_quotes(
+    request: Request, symbols: Annotated[list[str], Body(max_length=2000)]
+):
     from stockfarm.storage.repositories import minutes
 
-    return minutes.latest(root(request) / "intraday.db", symbols)
+    return minutes.latest(
+        root(request) / "intraday.db", list(dict.fromkeys(s.upper() for s in symbols))
+    )

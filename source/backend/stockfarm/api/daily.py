@@ -129,21 +129,36 @@ async def sync_stock(request: Request, symbol: str):
 async def import_daily(request: Request, replace: bool = False):
     """Upload one raw SFK file. Set replace=true only for full replacement."""
     if (
-        request.headers.get("content-type", "").split(";")[0]
+        request.headers.get("content-type", "").split(";")[0].strip().lower()
         != "application/octet-stream"
     ):
         raise HTTPException(415, "请使用 application/octet-stream 上传 SFK 二进制文件")
     scheduler = request.app.state.metadata
     if scheduler.blocked("offline"):
         raise HTTPException(409, "已有互斥任务正在执行")
+    scheduler.uploading = True
+    try:
+        return await receive_import(request, scheduler, replace)
+    finally:
+        scheduler.uploading = False
+
+
+async def receive_import(request, scheduler, replace):
+    from stockfarm.offline import DISK_RESERVE, MAX_ARCHIVE_BYTES
+
     folder = Path(tempfile.mkdtemp(prefix="sfk-", dir=scheduler.path.parent))
     upload = folder / "upload.sfk"
     submitted = False
     try:
-        free = shutil.disk_usage(folder).free
+        free = shutil.disk_usage(folder).free - DISK_RESERVE
+        size = 0
         with upload.open("xb") as stream:
             async for chunk in request.stream():
                 if chunk:
+                    size += len(chunk)
+                    if size > MAX_ARCHIVE_BYTES:
+                        raise HTTPException(413, "离线包超过大小上限")
+                    free = min(free, shutil.disk_usage(folder).free - DISK_RESERVE)
                     free -= len(chunk)
                     if free <= 0:
                         raise HTTPException(507, "离线包超过可用磁盘空间")
@@ -151,6 +166,7 @@ async def import_daily(request: Request, replace: bool = False):
         with upload.open("rb") as source:
             if source.read(4) != b"PK\x03\x04":
                 raise HTTPException(422, "无效的 SFK 文件")
+        scheduler.uploading = False
         run_id = scheduler.request_import(upload, replace)
         if not run_id:
             raise HTTPException(409, "已有互斥任务正在执行")

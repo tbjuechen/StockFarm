@@ -1,3 +1,4 @@
+import { jsonRequest } from "./http";
 export interface Version {
   id: string;
   key: string;
@@ -51,25 +52,42 @@ export async function factors<T>(
   body?: unknown,
   token?: string,
 ): Promise<T> {
-  const response = await fetch("/api/factors" + path, {
+  return jsonRequest<T>("/api/factors" + path, {
     method,
     headers: {
       "Content-Type": "application/json",
       ...(token ? { "Idempotency-Key": token } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    const detail = data.detail;
-    throw new Error(
-      typeof detail === "string"
-        ? detail
-        : detail?.message
-          ? detail.message +
-            (detail.end ? "（第 " + (detail.start + 1) + " 字符）" : "")
-          : (detail?.[0]?.msg ?? "请求失败"),
-    );
-  }
-  return data;
+  }, 30000);
+}
+
+export interface TopologyNode {
+  id: string;
+  type: "factor" | "field" | "operator" | "constant";
+  label: string;
+  key?: string;
+  operator?: string;
+  version_id?: string;
+  revision?: number | null;
+  status?: "normal" | "stale" | "unavailable";
+}
+export interface Topology {
+  root: TopologyNode;
+  nodes: TopologyNode[];
+  edges: { source: string; target: string }[];
+}
+export function topology(key: string, versionId?: string) {
+  return factors<Topology>(
+    `/${encodeURIComponent(key)}/topology${versionId ? `?version_id=${encodeURIComponent(versionId)}` : ""}`,
+  );
+}
+export interface FactorDetail {
+  versions: Version[];
+  dependents: Version[];
+  references: Version[];
+}
+export interface FactorCatalog {
+  references: Record<string, string[]>;
+  operator_references: Record<string, string[]>;
 }

@@ -31,6 +31,8 @@ def factor_result_bytes(directory: Path) -> int | None:
             if path.suffix == ".db" and path.is_file():
                 size = database_bytes(path)
                 if size is None:
+                    if not path.exists():
+                        continue
                     return None
                 total += size
     except FileNotFoundError:
@@ -115,7 +117,8 @@ def summarize(now, prior):
 
 
 class Performance:
-    def __init__(self):
+    def __init__(self, root: Path | None = None):
+        self.root = root if root is not None else data_directory()
         self.lock = Lock()
         self.previous = None
         self.latest = None
@@ -130,7 +133,7 @@ class Performance:
                 if previous and current["time"] - previous["time"] > 5:
                     previous = None
                 self.latest = summarize(current, previous)
-                root = data_directory()
+                root = self.root
                 self.latest["database_bytes"] = {
                     name: database_bytes(root / f"{name}.db") for name in TABLES
                 }

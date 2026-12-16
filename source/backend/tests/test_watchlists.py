@@ -71,3 +71,59 @@ def test_quote_cutoff(tmp_path):
         [11],
     )
     assert "quote" not in items[1]
+
+
+def test_individual_index_sync_keeps_watchlist_day(tmp_path):
+    from stockfarm.storage.backends.sqlite import connection
+    from stockfarm.storage.repositories.watchlists import quotes
+
+    seed(tmp_path)
+    with connection(tmp_path / "metadata.db") as meta:
+        iid = meta.execute(
+            "SELECT id FROM instruments WHERE symbol='600000.SH'"
+        ).fetchone()[0]
+    with connection(tmp_path / "daily.db") as db, db:
+        for security, day in [(iid, 20260105), (999999, 20260106)]:
+            db.execute(
+                """INSERT INTO bars_1d(instrument_id,trade_date,open,high,low,close,
+                volume,is_final,source,available_at,updated_at)
+                VALUES(?,?,100000,100000,100000,100000,100,1,'baostock',1,1)""",
+                (security, day),
+            )
+        db.commit()
+        items = [{"symbol": "600000.SH"}]
+        assert quotes(tmp_path, items, 20260106) == 20260105
+        assert items[0]["quote"]["price"] == 10
+        db.execute(
+            "INSERT INTO daily_imports(trade_date,run_id,bar_count,suspended,updated_at) VALUES(20260105,'test',1,0,1)"
+        )
+        db.execute(
+            """INSERT INTO bars_1d(instrument_id,trade_date,open,high,low,close,
+                volume,is_final,source,available_at,updated_at)
+                VALUES(?,20260106,110000,110000,110000,110000,100,1,'baostock',1,1)""",
+            (iid,),
+        )
+    # Partially updated members continue showing the last complete market session.
+    assert quotes(tmp_path, items, 20260106) == 20260105
+    assert items[0]["quote"]["line"] == [10]
+
+
+def test_constituent_fetch_rejects_unknown_codes_and_large_files(monkeypatch):
+    import httpx
+
+    from stockfarm.providers import csindex
+
+    with pytest.raises(ValueError, match="不支持"):
+        csindex.fetch("../../unexpected")
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, content=b"x" * (16 * 1024 * 1024 + 1))
+        )
+    ) as client:
+        monkeypatch.setattr(
+            csindex.httpx,
+            "stream",
+            lambda method, url, timeout: client.stream(method, url, timeout=timeout),
+        )
+        with pytest.raises(ValueError, match="16 MiB"):
+            csindex.fetch("000300")

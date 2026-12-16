@@ -143,6 +143,19 @@ class Market:
         self.bounds = {
             s.pk: (s.first, s.stop, self.slots[s.security]) for s in self.items
         }
+        limit = max(self.bounds) + 1
+        self.pk_slot = np.full(limit, -1, dtype=np.intp)
+        self.pk_first = np.zeros(limit, dtype=np.int64)
+        self.pk_stop = np.zeros(limit, dtype=np.int64)
+        for pk, (a, b, j) in self.bounds.items():
+            self.pk_first[pk] = a
+            self.pk_stop[pk] = b
+            self.pk_slot[pk] = j
+        if self.qlib and self.adj:
+            self.anchor_lookup = np.full((len(self.pk_slot), 2), np.nan)
+            for pk in self.bounds:
+                if pk in self.anchors:
+                    self.anchor_lookup[pk] = self.anchors[pk]
         self.multiplier = np.ones(self.width)
         self.invalid = np.zeros(self.width, dtype=bool)
         self.previous = None
@@ -170,7 +183,7 @@ class Market:
             # A status-only suspension has no checked adjustment record. Preserve
             # that gap even when an incremental window starts after the suspension.
             for table, where in (
-                ("bars_1d", "AND factors_checked=0"),
+                ("bars_1d", "AND factors_checked=0 AND is_final=1 AND adjust_flag=3"),
                 ("daily_suspensions", "AND factors_checked=0"),
                 (
                     "meta.instrument_status",
@@ -183,7 +196,7 @@ class Market:
                 for pk, d, _ in self.select(table, "1", self.days[0], first - 1, where):
                     if pk in self.bounds:
                         a, b, j = self.bounds[pk]
-                        if a <= d < b:
+                        if a <= d < b and d in self.days:
                             self.invalid[j] = True
         m = np.full(verified.shape, np.nan)
         m[0] = self.multiplier
@@ -213,7 +226,7 @@ class Market:
         m[bad] = np.nan
         return m
 
-    def read(self, days):
+    def read_raw(self, days):
         shape = len(days), self.width
         mask = np.full(shape, OUTSIDE, dtype=np.uint8)
         verified = np.ones(shape, dtype=bool)
@@ -232,33 +245,55 @@ class Market:
         first, last = days[0], days[-1]
         raw = np.full((*shape, len(self.fields)), np.nan)
         table = "bars_1d b"
-        if self.qlib:
-            mult = np.full(shape, np.nan)
+        mult = np.full(shape, np.nan) if self.qlib and self.adj else None
         if self.qlib or set(self.fields).intersection(QLIB_FIELDS):
             table += " LEFT JOIN qlib_daily q USING(instrument_id, trade_date)"
         cols = ("q.factor,q.factor_base" if self.qlib else "factors_checked") + "".join(
             "," + column(name) for name in self.fields
         )
-        for pk, d, ok, *values in self.select(
+        fetched = self.select(
             table, cols, first, last, "AND is_final=1 AND adjust_flag=3"
-        ):
-            pos = index(pk, d)
-            if pos:
-                mask[pos] = VALID
-                if self.qlib:
-                    base = values.pop(0)
-                    if (
-                        self.adj
-                        and ok is not None
-                        and ok > 0
-                        and pk in self.anchors
-                        and self.anchors[pk][0] == base
-                    ):
-                        mult[pos] = ok / self.anchors[pk][1]
-                else:
-                    verified[pos] = ok
-                if values:
-                    raw[pos] = values
+        ).fetchall()
+        if fetched:
+            arr = np.asarray(fetched, dtype=np.float64)
+            pks = arr[:, 0].astype(np.intp)
+            ds = arr[:, 1].astype(np.int64)
+            days_arr = np.asarray(days, dtype=np.int64)
+            idx = np.flatnonzero((pks >= 0) & (pks < len(self.pk_slot)))
+            if len(idx):
+                p = pks[idx]
+                d = ds[idx]
+                s_idx = self.pk_slot[p]
+                ri = np.searchsorted(days_arr, d)
+                keep = (
+                    (s_idx >= 0)
+                    & (d >= self.pk_first[p])
+                    & (d < self.pk_stop[p])
+                    & (ri < len(days_arr))
+                )
+                if keep.any():
+                    idx = idx[keep]
+                    ri = ri[keep]
+                    s_idx = s_idx[keep]
+                    d = d[keep]
+                    match = days_arr[ri] == d
+                    if match.any():
+                        idx = idx[match]
+                        ri = ri[match]
+                        s_idx = s_idx[match]
+                        mask[ri, s_idx] = VALID
+                        if self.qlib:
+                            if self.adj:
+                                base, anchor = self.anchor_lookup[pks[idx]].T
+                                factor = arr[idx, 2]
+                                valid = (base == arr[idx, 3]) & (factor > 0)
+                                mult[ri[valid], s_idx[valid]] = (
+                                    factor[valid] / anchor[valid]
+                                )
+                        else:
+                            verified[ri, s_idx] = arr[idx, 2] != 0
+                        if self.fields:
+                            raw[ri, s_idx] = arr[idx, (4 if self.qlib else 3) :]
         for table, col, where in (
             ("meta.instrument_status", "is_trading", "AND is_trading=0"),
             ("daily_suspensions", "factors_checked", ""),
@@ -281,16 +316,23 @@ class Market:
             for new, (old, change) in PREVIOUS.items():
                 if old in codes and new in codes:
                     mult[bisect_left(days, change) :, self.slots[new]] = np.nan
-        inputs = {}
-        for name in self.names:
-            field = name.removeprefix("adj_")
-            data = raw[:, :, self.fields.index(field)] / (
+        scaled = {}
+        for i, field in enumerate(self.fields):
+            scaled[field] = raw[:, :, i] / (
                 10000
                 if field in (*PRICES, "prev_close")
                 else 100
                 if field == "amount"
                 else 1
             )
+        return scaled, mask, mult
+
+    def read(self, days):
+        scaled, mask, mult = self.read_raw(days)
+        inputs = {}
+        for name in self.names:
+            field = name.removeprefix("adj_")
+            data = scaled[field].copy()
             why = mask.copy()
             if field in PRICES and name.startswith("adj_"):
                 data *= mult

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { requestKey } from "../api/http";
 import OperatorPicker from "../components/OperatorPicker.vue";
 import { defineAsyncComponent } from "vue";
 const PythonEditor = defineAsyncComponent(
@@ -6,6 +7,10 @@ const PythonEditor = defineAsyncComponent(
 );
 
 import FactorMeter from "../components/FactorMeter.vue";
+import ReferenceList from "../components/ReferenceList.vue";
+import VersionPicker from "../components/VersionPicker.vue";
+import TopologyGraph from "../components/TopologyGraph.vue";
+import { topology, type Topology } from "../api/factors";
 import { factorProgress, request, type Run } from "../api/processes";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
@@ -14,6 +19,8 @@ import {
   type Readiness,
   type Validation,
   type FactorResult,
+  type FactorCatalog,
+  type FactorDetail,
 } from "../api/factors";
 
 import { examples } from "../api/diagnosis";
@@ -74,6 +81,7 @@ const mode = ref<"market" | "series">("market"),
   start = ref(""),
   end = ref("");
 const result = ref<FactorResult>(),
+  graph = ref<Topology>(),
   offset = ref(0),
   textarea = ref<HTMLTextAreaElement>();
 const pageSize = 50;
@@ -159,6 +167,25 @@ function applyTemplate(event: Event) {
 type Rule = { source: string; params: string[]; label: string };
 const custom = ref<Record<string, Rule>>({});
 const builtins = ref<Record<string, Rule & { kind: string }>>({});
+const referenceCatalog = ref<FactorCatalog>({
+  references: {},
+  operator_references: {},
+});
+const factorReferences = ref<Version[]>([]);
+const selectedSymbol = ref("");
+const symbolDialog = ref<HTMLDialogElement>();
+const referenceFactors = computed(() => [
+  ...new Map(factorReferences.value.map((v) => [v.key, v])).values(),
+]);
+const symbolReferences = computed(
+  () => referenceCatalog.value.references?.[selectedSymbol.value] ?? [],
+);
+const selectedOperatorReferences = computed(
+  () =>
+    referenceCatalog.value.operator_references?.[
+      selectedOp.value.toLowerCase()
+    ] ?? [],
+);
 const ops = computed(() =>
   Object.fromEntries(
     Object.entries(builtins.value).map(([id, r]) => [
@@ -200,10 +227,18 @@ async function loadOps() {
     custom?: Record<string, Rule>;
     system: typeof builtins.value;
     numpy: Record<string, number>;
+    references: Record<string, string[]>;
+    operator_references: Record<string, string[]>;
   }>("/catalog");
   custom.value = data.custom ?? {};
   builtins.value = data.system;
   numpy.value = data.numpy ?? {};
+  referenceCatalog.value = data;
+}
+async function loadFactorReferences(key: string) {
+  const data = await factors<FactorDetail>(`/${encodeURIComponent(key)}`);
+  if (current.value?.key === key)
+    factorReferences.value = data.references ?? data.dependents ?? [];
 }
 function selectOp(id: string) {
   selectedOp.value = id;
@@ -237,7 +272,10 @@ async function openOps() {
   selectOp("MA");
   manager.value?.showModal();
 }
+const savingOp = ref(false);
 async function saveOp() {
+  if (savingOp.value) return;
+  savingOp.value = true;
   try {
     const id = await factors<string>("/catalog/operators", "POST", {
       source: code.value,
@@ -249,6 +287,8 @@ async function saveOp() {
     message.value = "已保存，可在算子目录插入";
   } catch (e) {
     message.value = (e as Error).message;
+  } finally {
+    savingOp.value = false;
   }
 }
 const directory = ref<"字段" | "衍生字段" | "算子" | "因子">("字段");
@@ -451,7 +491,13 @@ async function query(next = 0, paging = false) {
   result.value = response;
   offset.value = next;
 }
-async function show(v: Version) {
+async function show(v: Version | undefined) {
+  if (!v) return;
+  graph.value = undefined;
+  factorReferences.value = [];
+  void loadFactorReferences(v.key).catch((e) => {
+    error.value = String(e);
+  });
   libraryField.value = derived.value = isField(v.key);
   editing.value = false;
   selected.value = v.id;
@@ -459,6 +505,63 @@ async function show(v: Version) {
   offset.value = 0;
   error.value = "";
   if (v.current_release) await query();
+}
+async function loadTopology() {
+  const v = current.value;
+  if (!v) return;
+  const data = await topology(v.key, v.id);
+  if (current.value?.id === v.id) graph.value = data;
+}
+async function navigateTopology(key: string, id?: string) {
+  const v =
+    versions.value.find((v) => v.id === id) ??
+    versions.value.find((v) => v.key === key);
+  if (!v) throw new Error("依赖版本不存在，请刷新列表");
+  await show(v);
+  await loadTopology();
+}
+function referenceItems(keys: string[]) {
+  return keys.map((key) => {
+    const v = latest.value.find((v) => v.key === key);
+    return {
+      key,
+      name: v?.name ?? key,
+      kind: isField(key) ? "衍生字段" : "因子",
+    };
+  });
+}
+const symbolLabel = computed(
+  () =>
+    Object.values(groups).find((group) => selectedSymbol.value in group)?.[
+      selectedSymbol.value
+    ] ?? selectedSymbol.value,
+);
+function closeSymbolBackdrop(event: MouseEvent) {
+  if (event.target !== symbolDialog.value) return;
+  const box = symbolDialog.value.getBoundingClientRect();
+  if (
+    event.clientX < box.left ||
+    event.clientX > box.right ||
+    event.clientY < box.top ||
+    event.clientY > box.bottom
+  )
+    symbolDialog.value.close();
+}
+function inspectSymbol(kind: string, key: string) {
+  if (kind === "operator") {
+    selectOp(key.toUpperCase());
+    manager.value?.showModal();
+  } else {
+    selectedSymbol.value = key;
+    symbolDialog.value?.showModal();
+  }
+}
+function openReference(key: string) {
+  const v = latest.value.find((v) => v.key === key);
+  if (!v) return;
+  manager.value?.close();
+  symbolDialog.value?.close();
+  void run(() => show(v));
 }
 async function tryFormula() {
   if (!(await validate())) return;
@@ -492,7 +595,7 @@ async function save() {
   const serialized = JSON.stringify(payload);
   if (serialized !== submitted) {
     submitted = serialized;
-    token = crypto.randomUUID();
+    token = requestKey();
   }
   const job = await factors<{ version_id: string }>(
     v ? "/" + v.key + "/versions" : "",
@@ -556,8 +659,10 @@ function schedulePoll() {
       const before = current.value?.current_release;
       try {
         await refresh();
+        if (!alive) return;
         if (
           !editing.value &&
+          (mode.value !== "series" || ticker.value.trim()) &&
           current.value?.current_release &&
           before !== current.value.current_release
         )
@@ -587,6 +692,31 @@ onUnmounted(() => {
 </script>
 <template>
   <main class="wrap research">
+    <dialog
+      ref="symbolDialog"
+      class="symbol-dialog"
+      @click="closeSymbolBackdrop"
+    >
+      <div class="symbol-heading">
+        <span class="symbol-icon" aria-hidden="true">F</span>
+        <div>
+          <span class="symbol-eyebrow">行情字段</span>
+          <h2>{{ symbolLabel }}</h2>
+        </div>
+        <button
+          class="dialog-close"
+          aria-label="关闭字段详情"
+          @click="symbolDialog?.close()"
+        >
+          ×
+        </button>
+      </div>
+      <code class="symbol-key">{{ selectedSymbol }}</code>
+      <ReferenceList
+        :items="referenceItems(symbolReferences)"
+        @select="openReference"
+      />
+    </dialog>
     <dialog ref="manager" class="op-manager">
       <div class="row between">
         <h2>算子管理</h2>
@@ -630,6 +760,16 @@ onUnmounted(() => {
         函数，最后一行用 return 返回结果。已注册版本保留展开结果。
       </p>
       <button v-else @click="copyOp">复制为自定义算子</button>
+      <ReferenceList
+        v-if="selectedOp"
+        :items="referenceItems(selectedOperatorReferences)"
+        :unavailable="
+          readonlyOp
+            ? undefined
+            : '历史版本只保存了自定义算子的展开结果，暂无独立调用记录。'
+        "
+        @select="openReference"
+      />
       <p role="status">{{ message }}</p>
       <button v-if="!readonlyOp" class="primary" @click="saveOp">
         保存算子
@@ -872,29 +1012,13 @@ onUnmounted(() => {
                   labels[current.state]
                 }}</span>
               </h2>
-              <select
-                aria-label="版本"
-                :value="current.id"
-                @change="
-                  run(() =>
-                    show(
-                      versions.find(
-                        (v) =>
-                          v.id === ($event.target as HTMLSelectElement).value,
-                      )!,
-                    ),
-                  )
+              <VersionPicker
+                :model-value="current.id"
+                :items="versions.filter((v) => v.key === current?.key)"
+                @update:model-value="
+                  (id) => run(() => show(versions.find((v) => v.id === id)))
                 "
-              >
-                <option
-                  v-for="v in versions.filter((x) => x.key === current?.key)"
-                  :key="v.id"
-                  :value="v.id"
-                >
-                  v{{ v.revision }}
-                  {{ v.id === v.default_version_id ? "· 默认" : "" }}
-                </option>
-              </select>
+              />
             </div>
             <FactorMeter
               v-if="percent(current) != null"
@@ -910,13 +1034,33 @@ onUnmounted(() => {
                   : "尚无发布"
               }}
             </p>
+            <button
+              v-if="!graph"
+              class="topology-open"
+              @click="run(loadTopology)"
+            >
+              <span aria-hidden="true">◇</span> 查看依赖拓扑
+              <span aria-hidden="true">↗</span>
+            </button>
+            <TopologyGraph
+              v-if="graph"
+              :key="graph.root.version_id"
+              :graph="graph"
+              @select="(k, v) => run(() => navigateTopology(k, v))"
+              @inspect="inspectSymbol"
+              @close="graph = undefined"
+            />
             <pre>{{ current.formula }}</pre>
+            <ReferenceList
+              :items="referenceItems(referenceFactors.map((v) => v.key))"
+              @select="openReference"
+            />
             <div class="row" v-if="Object.keys(current.bindings).length">
               引用
               <button
                 v-for="(id, k) in current.bindings"
                 :key="id"
-                @click="run(() => show(versions.find((v) => v.id === id)!))"
+                @click="run(() => show(versions.find((v) => v.id === id)))"
               >
                 {{ k }} · v{{ versions.find((v) => v.id === id)?.revision }}
               </button>
@@ -1292,6 +1436,93 @@ pre {
 .tabs .chosen {
   color: #08775f;
   border-color: currentColor;
+}
+.symbol-dialog {
+  width: min(480px, calc(100vw - 32px));
+  box-sizing: border-box;
+  max-height: min(640px, 85dvh);
+  overflow: auto;
+  border: 1px solid #e0e8e3;
+  border-radius: 16px;
+  padding: 24px;
+  color: #273e36;
+  background: #fff;
+  box-shadow:
+    0 24px 80px #153b2926,
+    0 4px 20px #153b2912;
+}
+.symbol-dialog::backdrop {
+  background: #182d253b;
+  backdrop-filter: blur(3px);
+}
+.symbol-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.symbol-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: #ecf5ef;
+  border: 1px solid #d9eade;
+  color: #4f8069;
+  font:
+    22px Georgia,
+    serif;
+}
+.symbol-eyebrow {
+  display: block;
+  color: #8b9b92;
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+.symbol-heading h2 {
+  font-size: 18px;
+  font-weight: 600;
+}
+.symbol-key {
+  display: inline-block;
+  margin-top: 16px;
+  color: #698075;
+  font-size: 12px;
+  padding: 5px 8px;
+  background: #f5f8f6;
+  border: 1px solid #eaf0ec;
+  border-radius: 5px;
+}
+.dialog-close {
+  margin-left: auto;
+  align-self: flex-start;
+  border-radius: 7px;
+  width: 30px;
+  height: 30px;
+  font-size: 22px;
+  line-height: 1;
+  color: #899b91;
+  padding: 0;
+}
+.dialog-close:hover {
+  background: #f0f5f2;
+  color: #315e48;
+}
+.topology-open {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 11px;
+  border: 1px solid #dce7e1;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  background: #f8fbf9;
+  margin: 0 0 4px;
+}
+.topology-open:hover {
+  border-color: #a9c7b6;
+  background: #f0f7f3;
 }
 .op-manager {
   width: min(720px, 94vw);

@@ -113,12 +113,16 @@ async function submit() {
   busy.value = true;
   try {
     await request("daily/backfill", "POST", payload());
-    localStorage.setItem(
-      key,
-      [form.start, form.end, form.workers, form.strategy, form.source].join(
-        ",",
-      ),
-    );
+    try {
+      localStorage.setItem(
+        key,
+        [form.start, form.end, form.workers, form.strategy, form.source].join(
+          ",",
+        ),
+      );
+    } catch {
+      // The submitted task remains valid when browser storage is unavailable.
+    }
     emit("started");
   } catch (e) {
     error.value = (e as Error).message;

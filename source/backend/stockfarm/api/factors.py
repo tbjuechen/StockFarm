@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from stockfarm.services.factors import builtin, operators
+from stockfarm.services.factors import builtin, operators, panel_cache
 from stockfarm.services.factors.diagnosis import HORIZONS, diagnosis
 from stockfarm.services.factors.formula import (
     CROSS,
@@ -14,10 +14,10 @@ from stockfarm.services.factors.formula import (
     POINT,
     WINDOW,
     FormulaError,
+    parse,
 )
 from stockfarm.services.factors.market import calendar
 from stockfarm.services.factors.results import collect, values
-from stockfarm.services.processes.manager import TERMINAL
 from stockfarm.storage.repositories import factors as reg
 from stockfarm.storage.repositories.bars.daily import store
 
@@ -81,6 +81,7 @@ def readiness(request: Request):
 
 def check_ready(worker):
     with store(worker.root) as db:
+        db.execute("BEGIN")
         status = calendar(db)[1]
         if not status["ready"]:
             raise ValueError(status["message"])
@@ -97,9 +98,30 @@ def save_operator(request: Request, body: Operator):
     return operators.save(request.app.state.factors.root, **body.model_dump())
 
 
+@router.delete("/catalog/operators/{key}")
+def remove_operator(request: Request, key: str):
+    rules = operators.read(request.app.state.factors.root)
+    if key not in rules:
+        raise KeyError(key)
+    # Published versions persist expanded formulas and remain independent of the catalog.
+    operators.remove(request.app.state.factors.root, key)
+    return {"key": key}
+
+
 @router.get("/catalog")
 def catalog(request: Request):
     with reg.catalog(request.app.state.factors.root) as db:
+        references = {}
+        operator_references = {}
+        for row in db.execute("SELECT v.key,v.id,v.formula FROM factor_versions v"):
+            try:
+                tree = parse(row["formula"], reg.dependencies(db, row["id"]))
+            except FormulaError:
+                continue
+            for operator in {n.op for n in tree.walk()} - {"name", "number"}:
+                operator_references.setdefault(operator, set()).add(row["key"])
+            for identifier in tree.names:
+                references.setdefault(identifier, set()).add(row["key"])
         return {
             "fields": FIELDS,
             "system": builtin.catalog(),
@@ -108,6 +130,10 @@ def catalog(request: Request):
             "signatures": {k: operators.signature(k) for k in operators.SYSTEM},
             "operators": POINT + CROSS + WINDOW,
             "factors": reg.defaults(db),
+            "references": {key: sorted(value) for key, value in references.items()},
+            "operator_references": {
+                key: sorted(value) for key, value in operator_references.items()
+            },
         }
 
 
@@ -130,7 +156,8 @@ async def preview(request: Request, body: Preview):
         raise HTTPException(429, "试算繁忙")
     body.formula = operators.expand(body.formula, operators.read(worker.root))
     validate(request, body)
-    return await worker.preview(body.model_dump())
+    async with worker.readers:
+        return await worker.preview(body.model_dump())
 
 
 @router.get("")
@@ -184,6 +211,109 @@ async def version(
     if body.key != key or not body.base:
         raise ValueError("请指定原版本")
     return await create(request, body, idempotency_key)
+
+
+@router.get("/{key}/topology")
+def topology(request: Request, key: str, version_id: str | None = None):
+    """Return the direct formula topology for one factor version.
+
+    Factor references remain leaf nodes. Clients can navigate to their own
+    topology endpoint instead of receiving a recursively expanded graph.
+    """
+    with reg.catalog(request.app.state.factors.root) as db:
+        row = db.execute(
+            "SELECT v.*, f.name FROM factor_versions v JOIN factors f USING(key) "
+            "WHERE v.key=? AND (? IS NULL OR v.id=?) ORDER BY v.revision DESC LIMIT 1",
+            (key, version_id, version_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError("因子或版本不存在")
+        version = dict(row)
+        bindings = reg.dependencies(db, version["id"])
+        tree = parse(version["formula"], bindings)
+        versions = {v["id"]: v for v in reg.versions(db)}
+        with store(request.app.state.factors.root) as market:
+            stale_ids = reg.stale_versions(list(versions.values()), calendar(market)[1])
+
+        def health(ident):
+            v = versions.get(ident)
+            if (
+                not v
+                or not v.get("current_release")
+                or v.get("state") == "failed"
+                or v.get("archived")
+            ):
+                return "unavailable"
+            return "stale" if ident in stale_ids else "normal"
+
+        status = health(version["id"])
+        nodes = [
+            {
+                "id": "factor:" + key,
+                "type": "factor",
+                "label": version["name"],
+                "key": key,
+                "version_id": version["id"],
+                "revision": version["revision"],
+                "status": status,
+            }
+        ]
+        edges = []
+        seen = {nodes[0]["id"]}
+        seq = 0
+
+        def add(node, parent):
+            nonlocal seq
+            if node.op == "name":
+                if node.value in FIELDS:
+                    ident = "field:" + node.value
+                    item = {
+                        "id": ident,
+                        "type": "field",
+                        "label": node.value,
+                        "key": node.value,
+                    }
+                elif node.value in bindings:
+                    dep = db.execute(
+                        "SELECT v.key,f.name,v.revision FROM factor_versions v JOIN factors f USING(key) WHERE v.id=?",
+                        (bindings[node.value],),
+                    ).fetchone()
+                    ident = "factor:" + node.value + ":" + bindings[node.value]
+                    item = {
+                        "id": ident,
+                        "type": "factor",
+                        "label": dep["name"] if dep else node.value,
+                        "key": node.value,
+                        "version_id": bindings[node.value],
+                        "revision": dep["revision"] if dep else None,
+                        "status": health(bindings[node.value]),
+                    }
+                else:
+                    return
+            elif node.op == "number":
+                seq += 1
+                ident = f"constant:{seq}"
+                item = {"id": ident, "type": "constant", "label": str(node.value)}
+            else:
+                seq += 1
+                ident = f"operator:{seq}"
+                item = {
+                    "id": ident,
+                    "type": "operator",
+                    "label": node.op.upper()
+                    + (f"({node.value})" if node.value else ""),
+                    "operator": node.op,
+                }
+            if ident not in seen:
+                seen.add(ident)
+                nodes.append(item)
+            edges.append({"source": ident, "target": parent})
+            if item["type"] == "operator":
+                for child in node.args:
+                    add(child, ident)
+
+        add(tree, "factor:" + key)
+        return {"root": nodes[0], "nodes": nodes, "edges": edges}
 
 
 @router.get("/jobs/{job}")
@@ -241,7 +371,7 @@ async def enqueue(request: Request, key: str, body: Job):
 @router.post("/maintenance/gc")
 async def gc(request: Request, execute: bool = False):
     worker = request.app.state.factors
-    if worker.current and worker.current.state not in TERMINAL:
+    if worker.has_active():
         raise ValueError("计算中，暂不能回收")
     async with worker.lock, worker.readers:
         return await asyncio.to_thread(collect, worker.root, execute)
@@ -251,11 +381,23 @@ async def gc(request: Request, execute: bool = False):
 async def reconcile(request: Request):
     worker = request.app.state.factors
     await asyncio.to_thread(check_ready, worker)
-    with reg.catalog(worker.root, True) as db:
-        jobs = [
-            reg.enqueue(db, row[0], "full")
-            for row in db.execute("SELECT id FROM factor_versions ORDER BY rowid")
-        ]
+    async with worker.lock, worker.readers:
+        await asyncio.to_thread(panel_cache.remove_files, worker.root)
+        with reg.catalog(worker.root, True) as db:
+            jobs = []
+            for (version,) in db.execute(
+                "SELECT id FROM factor_versions ORDER BY rowid"
+            ):
+                existing = db.execute(
+                    "SELECT id FROM factor_jobs WHERE version_id=? AND state IN ('queued','blocked') ORDER BY rowid DESC LIMIT 1",
+                    (version,),
+                ).fetchone()
+                if existing:
+                    job = existing[0]
+                    db.execute("UPDATE factor_jobs SET mode='full' WHERE id=?", (job,))
+                else:
+                    job = reg.enqueue(db, version, "full")
+                jobs.append(job)
     worker.wake.set()
     return {"jobs": jobs}
 
@@ -319,6 +461,7 @@ def detail(request: Request, key: str):
     return {
         "versions": versions,
         "dependents": [v for v in items if key in v["bindings"]],
+        "references": [v for v in items if key in v["bindings"]],
     }
 
 
@@ -377,7 +520,7 @@ async def upgrade(request: Request, key: str, selected: list[str]):
 @router.delete("/{key}")
 async def remove(request: Request, key: str, version_id: str | None = None):
     worker = request.app.state.factors
-    if worker.current and worker.current.state not in TERMINAL:
+    if worker.has_active():
         raise ValueError("计算中，暂不能删除")
     async with worker.lock, worker.readers:
         with reg.catalog(worker.root, True) as db:

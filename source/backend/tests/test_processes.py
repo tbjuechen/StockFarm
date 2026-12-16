@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 import time
@@ -144,3 +145,110 @@ def test_recovery_checks_commits_in_batches(tmp_path):
     assert after - before == 3
     assert history.detail(runs[-1].id)["state"] == "succeeded"
     assert history.detail(runs[0].id)["state"] == "unknown"
+
+
+def test_shutdown_waits_for_authorized_commit(tmp_path, monkeypatch):
+    launch(monkeypatch, tmp_path, "commit")
+    with TestClient(app) as client:
+        client.post("/api/metadata/refresh")
+        run = wait_state(client, "committing")
+    with connection(tmp_path / "metadata.db") as db:
+        assert db.execute("SELECT code FROM data_sources").fetchall() == [("test",)]
+    result = app.state.processes.history.detail(run["id"])
+    assert result["state"] == "succeeded"
+
+
+def test_deferred_history_keeps_loop_responsive_and_snapshots_stable(
+    tmp_path, monkeypatch
+):
+    from threading import Event, get_ident
+
+    from stockfarm.services.processes.manager import Run
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories.processes import History
+
+    initialize_databases(tmp_path)
+    history = History(tmp_path / "system.db")
+    run = Run("test", "手动", ["下载"], history)
+    run.defer_history = True
+    entered, release = Event(), Event()
+    original = history.record_many
+    threads = []
+    snapshots = []
+
+    def slow(records):
+        threads.append(get_ident())
+        snapshots.extend(summary for summary, _ in records)
+        entered.set()
+        assert release.wait(3)
+        original(records)
+
+    monkeypatch.setattr(history, "record_many", slow)
+
+    async def check():
+        run.progress({"step": 1, "message": "first", "transfer": {"rows": 1}})
+        first = asyncio.create_task(run.flush_history())
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            assert threads[0] != get_ident()
+            run.progress({"step": 1, "message": "second", "transfer": {"rows": 2}})
+            assert snapshots[0]["transfers"][1]["rows"] == 1
+            assert run.pending_history[0][0]["transfers"][1]["rows"] == 2
+            # A cancelled waiter still owns the write until its transaction ends.
+            first.cancel()
+            await asyncio.sleep(0)
+            assert not first.done()
+            second = asyncio.create_task(run.flush_history())
+            await asyncio.sleep(0)
+            assert not second.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        await second
+        saved = history.detail(run.id)
+        assert saved["transfers"]["1"]["rows"] == 2
+        assert [entry["message"] for entry in saved["logs"]] == [
+            "任务已创建",
+            "first",
+            "second",
+        ]
+        assert not run.pending_history
+
+    asyncio.run(check())
+
+
+def test_failed_deferred_history_can_retry_without_duplicates(tmp_path, monkeypatch):
+    from stockfarm.services.processes.manager import Run
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories.processes import History
+
+    initialize_databases(tmp_path)
+    history = History(tmp_path / "system.db")
+    run = Run("test", "手动", ["下载"], history)
+    run.defer_history = True
+    run.log("first")
+    original = history.record_many
+
+    def fail(records):
+        with connection(history.path) as db, db:
+            from stockfarm.storage.repositories.processes import append
+
+            append(db, records[0][0], [records[0][1]])
+            raise OSError("disk unavailable")
+
+    async def check():
+        monkeypatch.setattr(history, "record_many", fail)
+        with pytest.raises(OSError, match="disk unavailable"):
+            await run.flush_history()
+        assert len(run.pending_history) == 1
+        run.log("second")
+        monkeypatch.setattr(history, "record_many", original)
+        await run.flush_history()
+        assert [entry["message"] for entry in history.detail(run.id)["logs"]] == [
+            "任务已创建",
+            "first",
+            "second",
+        ]
+
+    asyncio.run(check())

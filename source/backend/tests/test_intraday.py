@@ -89,10 +89,12 @@ def test_shanghai_sessions_and_calendar_refresh(tmp_path):
         assert not await opened("2026-12-11T01:14:59Z")
         assert await opened("2026-12-11T01:15:00Z")
         assert await opened("2026-12-11T03:29:59Z")
-        assert not await opened("2026-12-11T03:30:00Z")
+        assert await opened("2026-12-11T03:30:05Z")
+        assert not await opened("2026-12-11T03:31:00Z")
         assert not await opened("2026-12-11T04:59:59Z")
         assert await opened("2026-12-11T05:00:00Z")
-        assert not await opened("2026-12-11T07:00:00Z")
+        assert await opened("2026-12-11T07:00:05Z")
+        assert not await opened("2026-12-11T07:02:00Z")
         assert not await opened("2026-12-13T02:00:00Z")
         assert await opened("2026-10-01T02:00:00Z")
         with connection(path) as db, db:
@@ -547,3 +549,207 @@ def test_heartbeat_local_repair_and_expiry(tmp_path, monkeypatch):
         assert app.state.feed.summary()["symbols"] == 0
     with TestClient(app) as client:
         assert client.post(url).json() == data
+
+
+def test_repair_prioritizes_foreground_advances_checked_and_covers_1500(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from stockfarm.services.realtime import repair
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories import minutes
+
+    initialize_databases(tmp_path)
+    path = tmp_path / "intraday.db"
+    monkeypatch.setattr(repair, "today", lambda: 20260105)
+    calls = []
+
+    async def fake_fetch(client, symbol, url):
+        calls.append(symbol)
+        if symbol == "600001.SH":
+            # Source omits 0930 (e.g. no call-auction trade) so 0930 stays absent.
+            return {
+                "bar": {"trade_date": 20260105},
+                "points": [
+                    {"time": "0931", "volume": 100, "price": 10, "turnover": 1000}
+                ],
+            }
+        return {
+            "bar": {"trade_date": 20260105},
+            "points": [
+                {"time": "0930", "volume": 100, "price": 10, "turnover": 1000},
+                {"time": "1500", "volume": 200, "price": 11, "turnover": 3200},
+            ],
+        }
+
+    async def submit(*args):
+        minutes.fill(path, *args)
+
+    monkeypatch.setattr(repair, "fetch", fake_fetch)
+    # Priority collector also enables repair for foreground/watchlist symbols.
+    priority = collector.MarketCollector(
+        tmp_path / "metadata.db", submit_repair=submit, priority=True
+    )
+    assert priority.repair is not None
+
+    job = repair.MinuteRepair(path, submit)
+    job.clock = repair.RequestClock(0.0)
+    batch = {
+        "600001.SH": {
+            "time": "09:32:00",
+            "bar": {
+                "trade_date": 20260105,
+                "volume": 100,
+                "close": 10,
+                "turnover": 1000,
+            },
+        },
+        "600002.SH": {
+            "time": "15:00:03",
+            "bar": {
+                "trade_date": 20260105,
+                "volume": 300,
+                "close": 11,
+                "turnover": 3200,
+            },
+        },
+    }
+    job.enqueue(batch, urgent={"600002.SH"})
+    ctx = SimpleNamespace(paused=False, client=None)
+    # Foreground symbol 600002.SH runs first and fills the 1500 closing minute.
+    asyncio.run(job.step(ctx))
+    assert calls == ["600002.SH"]
+    times = [p["time"] for p in minutes.history(path, "600002.SH", 20260105)["points"]]
+    assert "1500" in times
+    # Second symbol runs and advances checked even though 0930 was not returned.
+    asyncio.run(job.step(ctx))
+    assert calls == ["600002.SH", "600001.SH"]
+    job.retry.clear()
+    job.enqueue(batch)
+    assert not job.pending
+
+
+def test_repair_backfills_previous_session_after_midnight(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from stockfarm.services.realtime import repair
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories import minutes
+
+    initialize_databases(tmp_path)
+    path = tmp_path / "intraday.db"
+    # Local clock is past midnight on 2026-12-16, while closed quotes are from 2026-12-15.
+    monkeypatch.setattr(repair, "today", lambda: 20261216)
+
+    async def fake_fetch(client, symbol, url):
+        return {
+            "bar": {"trade_date": 20261215},
+            "points": [
+                {"time": "0930", "volume": 100, "price": 3615.52, "turnover": 10000},
+                {"time": "1500", "volume": 200, "price": 3627.56, "turnover": 30000},
+            ],
+        }
+
+    async def submit(*args):
+        minutes.fill(path, *args)
+
+    monkeypatch.setattr(repair, "fetch", fake_fetch)
+    job = repair.MinuteRepair(path, submit)
+    job.clock = repair.RequestClock(0.0)
+    closed_batch = {
+        "000001.SH": {
+            "time": "16:14:27",
+            "bar": {
+                "trade_date": 20261215,
+                "volume": 300,
+                "close": 3627.56,
+                "turnover": 30000,
+            },
+        }
+    }
+    job.enqueue(closed_batch, urgent={"000001.SH"})
+    assert list(job.pending.items()) == [("000001.SH", 1501)]
+    asyncio.run(job.step(SimpleNamespace(paused=False, client=None)))
+    times = [p["time"] for p in minutes.history(path, "000001.SH", 20261215)["points"]]
+    assert times == ["0930", "1500"]
+    # Advancing to the next trading session resets state and ignores stale dates.
+    next_batch = {
+        "000001.SH": {
+            "time": "09:31:10",
+            "bar": {
+                "trade_date": 20261216,
+                "volume": 50,
+                "close": 3630.0,
+                "turnover": 5000,
+            },
+        },
+        "600000.SH": {
+            "time": "15:00:00",
+            "bar": {
+                "trade_date": 20261215,
+                "volume": 100,
+                "close": 10.0,
+                "turnover": 1000,
+            },
+        },
+    }
+    job.enqueue(next_batch)
+    assert job.day == 20261216
+    assert list(job.pending.items()) == [("000001.SH", 931)]
+
+
+def test_batch_gbk_name_keeps_field_offsets():
+    from stockfarm.providers.tencent.intraday import fetch_batch
+
+    quote = [""] * 39
+    quote[1] = "硚口"
+    quote[2:7] = ["000001", "10.2", "10", "10.1", "12"]
+    quote[30] = "20260105130100"
+    quote[33:35] = ["10.3", "10"]
+    quote[37:39] = ["1.2", "2"]
+    raw = ('v_sz000001="' + "~".join(quote) + '";').encode("gb18030")
+    assert b"~" in "硚".encode("gb18030")
+
+    async def run():
+        transport = httpx.MockTransport(lambda req: httpx.Response(200, content=raw))
+        async with httpx.AsyncClient(transport=transport) as client:
+            result = await fetch_batch(client, ["000001.SZ"], "qt.gtimg.cn")
+        assert result["000001.SZ"]["bar"]["close"] == 10.2
+
+    asyncio.run(run())
+
+
+def test_repair_source_lag_retries_without_advancing_past_coverage(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from stockfarm.services.realtime import repair
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories import minutes
+
+    initialize_databases(tmp_path)
+    path = tmp_path / "intraday.db"
+    monkeypatch.setattr(repair, "today", lambda: 20260105)
+
+    async def fetch(*args):
+        return {
+            "bar": {"trade_date": 20260105},
+            "points": [{"time": "0930", "volume": 100, "price": 10, "turnover": 1000}],
+        }
+
+    async def submit(*args):
+        minutes.fill(path, *args)
+
+    monkeypatch.setattr(repair, "fetch", fetch)
+    job = repair.MinuteRepair(path, submit)
+    job.clock = repair.RequestClock(0)
+    batch = {"600000.SH": {"time": "09:32:00", "bar": {"trade_date": 20260105}}}
+    job.enqueue(batch)
+    asyncio.run(job.step(SimpleNamespace(paused=False, client=None)))
+    assert job.checked["600000.SH"] == 931
+    assert 0 < job.retry["600000.SH"] - monotonic() <= 5
+    job.retry.clear()
+    job.enqueue(batch)
+    assert job.pending == {"600000.SH": 932}

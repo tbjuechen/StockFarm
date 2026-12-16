@@ -51,9 +51,11 @@ def read(root, gid=None, day=None):
             }
             if gid == key:
                 group["items"] = [{"symbol": s, "name": n} for s, n in members.items()]
-                group["trade_date"] = quotes(root, group["items"], day or today())
             groups.append(group)
-        return groups
+    for group in groups:
+        if "items" in group:
+            group["trade_date"] = quotes(root, group["items"], day or today())
+    return groups
 
 
 def edit(root, gid, symbol, add):
@@ -98,33 +100,54 @@ def quotes(root, items, cutoff):
         )
     with connection(root / "daily.db") as db:
         db.execute("BEGIN")
+        selected = [ids[item["symbol"]] for item in items if item["symbol"] in ids]
+        chunks = [selected[i : i + 400] for i in range(0, len(selected), 400)]
+        # A single-stock/index sync must not advance the shared full-market day.
         day = db.execute(
-            "SELECT max(trade_date) FROM bars_1d WHERE trade_date<=? AND is_final=1",
-            (cutoff,),
+            "SELECT max(trade_date) FROM daily_imports WHERE trade_date<=?", (cutoff,)
         ).fetchone()[0]
         if not day:
+            candidates = [
+                db.execute(
+                    "SELECT max(trade_date) FROM bars_1d WHERE is_final=1 "
+                    "AND trade_date<=? AND instrument_id IN ("
+                    + ",".join("?" for _ in chunk)
+                    + ")",
+                    [cutoff, *chunk],
+                ).fetchone()[0]
+                for chunk in chunks
+            ]
+            day = max((d for d in candidates if d), default=None)
+        if not day:
             return None
+        rows = {}
+        for chunk in chunks:
+            rows.update(
+                (row[0], row[1:])
+                for row in db.execute(
+                    """SELECT b.instrument_id,b.close,b.prev_close,b.high,b.low,b.volume,b.amount,
+                    coalesce(b.turnover_rate,q.turnover_rate),coalesce(b.pe_ttm,q.pe_ttm),
+                    coalesce(b.pb_mrq,q.pb),b.pct_chg,b.open,
+                    (SELECT json_group_array(close) FROM (
+                        SELECT close FROM bars_1d h WHERE h.instrument_id=b.instrument_id
+                        AND h.trade_date<=b.trade_date AND h.is_final=1
+                        AND coalesce(h.trade_status,1)=1 ORDER BY h.trade_date DESC LIMIT 20
+                    ))
+                    FROM bars_1d b LEFT JOIN qlib_daily q USING(instrument_id,trade_date)
+                    WHERE b.trade_date=? AND b.is_final=1 AND coalesce(b.trade_status,1)=1
+                    AND b.instrument_id IN ("""
+                    + ",".join("?" for _ in chunk)
+                    + ")",
+                    [day, *chunk],
+                )
+            )
         for item in items:
-            iid = ids.get(item["symbol"])
-            if iid is None:
-                continue
-            row = db.execute(
-                """SELECT b.close,b.prev_close,b.high,b.low,b.volume,b.amount,
-              coalesce(b.turnover_rate,q.turnover_rate),coalesce(b.pe_ttm,q.pe_ttm),
-              coalesce(b.pb_mrq,q.pb),b.pct_chg,b.open
-              FROM bars_1d b LEFT JOIN qlib_daily q USING(instrument_id,trade_date)
-              WHERE b.instrument_id=? AND b.trade_date=? AND b.is_final=1
-              AND coalesce(b.trade_status,1)=1""",
-                (iid, day),
-            ).fetchone()
+            row = rows.get(ids.get(item["symbol"]))
             if not row:
                 continue
-            close, prev, high, low, volume, amount, rate, pe, pb, pct, opening = row
-            line = db.execute(
-                """SELECT close FROM bars_1d WHERE instrument_id=? AND trade_date<=?
-             AND is_final=1 AND coalesce(trade_status,1)=1 ORDER BY trade_date DESC LIMIT 20""",
-                (iid, day),
-            ).fetchall()
+            close, prev, high, low, volume, amount, rate, pe, pb, pct, opening, line = (
+                row
+            )
             item["quote"] = {
                 "price": close / 10000,
                 "change": (close - prev) / 10000 if prev else None,
@@ -142,7 +165,7 @@ def quotes(root, items, cutoff):
                 "open": opening / 10000,
                 "pe": pe,
                 "pb": pb,
-                "line": [p[0] / 10000 for p in reversed(line)],
+                "line": [p / 10000 for p in reversed(json.loads(line))],
             }
     return day
 

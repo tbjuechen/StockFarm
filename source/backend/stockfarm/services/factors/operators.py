@@ -2,6 +2,7 @@
 
 import ast
 import json
+import re
 from threading import Lock
 
 from .builtin import NUMPY, REGISTRY
@@ -13,7 +14,7 @@ LOCK = Lock()
 
 def read(root):
     path = root / "operators.json"
-    return json.loads(path.read_text()) if path.exists() else {}
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def signature(name):
@@ -150,21 +151,37 @@ def save(root, source, label, base):
             raise ValueError("算子已存在或已修改，请重新加载")
         rules[key] = rule | {"label": label}
         tmp = root / "operators.json.tmp"
-        tmp.write_text(json.dumps(rules, ensure_ascii=False))
+        tmp.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(root / "operators.json")
+    return key
+
+
+def remove(root, name):
+    key = name.lower()
+    with LOCK:
+        rules = read(root)
+        if key not in rules:
+            raise KeyError("自定义算子不存在")
+        del rules[key]
+        tmp = root / "operators.json.tmp"
+        tmp.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
         tmp.replace(root / "operators.json")
     return key
 
 
 def expand(formula, rules):
-    if not rules or not any(k in formula.lower() for k in rules):
+    calls = {name.lower() for name in re.findall(r"\b([A-Za-z_]\w*)\s*\(", formula)}
+    if not rules or not calls.intersection(rules):
         return formula
     try:
         tree = ast.parse(formula.strip(), mode="eval")
-        if len(list(ast.walk(tree))) > 512:
+        total = len(list(ast.walk(tree)))
+        if total > 512:
             raise FormulaError("表达式过长")
 
         class Expand(ast.NodeTransformer):
             def visit_Call(self, call):
+                nonlocal total
                 self.generic_visit(call)
                 if (
                     not isinstance(call.func, ast.Name)
@@ -191,9 +208,11 @@ def expand(formula, rules):
                 replacement = Substitute().visit(
                     ast.parse(rule["expr"], mode="eval").body
                 )
-                for count, _ in enumerate(ast.walk(replacement)):
-                    if count > 512:
+                added = 0
+                for added, _ in enumerate(ast.walk(replacement), 1):
+                    if added > 512 or total + added > 2048:
                         raise FormulaError("展开后表达式过长")
+                total += added
                 return replacement
 
         return ast.unparse(Expand().visit(tree))

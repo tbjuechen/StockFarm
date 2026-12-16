@@ -828,3 +828,34 @@ def test_resume_batches_many_stock_reads(tmp_path):
         assert counts()[0] - before[0] == 3
         assert len(result.jobs) == 513
         assert result.specs["sh.600000"].expected == 2
+
+
+@pytest.mark.parametrize("bad", ["Infinity", "-Infinity", "NaN", "-1", "1e9999"])
+def test_reject_nonfinite_turnover_rate(tmp_path, bad):
+    seed(tmp_path)
+    rows = [list(row) for row in ROWS]
+    rows[0][10] = bad
+    with store(tmp_path) as db, pytest.raises(ValueError):
+        normalize(20261211, rows, universe(db))
+
+
+def test_backfill_resource_limits():
+    from pydantic import ValidationError
+
+    from stockfarm.services.backfill.options import DailyBackfill, FinancialBackfill
+
+    for workers in (0, 9, 10000, True):
+        with pytest.raises(ValidationError):
+            DailyBackfill(start="2000-01-01", end="2026-12-15", workers=workers)
+    for options in ({"workers": 17}, {"qps": 21}, {"qps": float("inf")}):
+        with pytest.raises(ValidationError):
+            FinancialBackfill(end=2026, **options)
+
+
+def test_stock_backfill_empty_plan_does_not_download(monkeypatch):
+    from stockfarm.workers.backfill import daily
+
+    monkeypatch.setattr(
+        daily, "download", lambda *args: pytest.fail("empty plan downloaded")
+    )
+    daily.by_stock(None, False, [], [], 1)

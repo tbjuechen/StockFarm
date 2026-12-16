@@ -71,9 +71,14 @@ def RANK(x):
 
 @operator("截面标准化", "cross")
 def ZSCORE(x):
-    if len(x) < 2 or x.min() == x.max() or (scale := x.std()) <= 0:
+    if len(x) < 2 or not np.isfinite(x).all() or x.min() == x.max():
         return np.nan
-    return (x - x.mean()) / scale
+    scaled = x / np.max(np.abs(x))
+    centered = scaled - scaled.mean()
+    scale = np.sqrt(np.mean(centered * centered))
+    if not np.isfinite(scale) or scale <= 0:
+        return np.nan
+    return centered / scale
 
 
 @operator("前 N 日的值", "ref")
@@ -146,7 +151,12 @@ def MAX(x):
 
 @operator("总体标准差", "rolling")
 def STD(x):
-    return np.std(x, axis=0)
+    magnitude = np.max(np.abs(x), axis=0)
+    safe = np.where(magnitude > 0, magnitude, 1.0)
+    scaled = x / safe
+    centered = scaled - scaled[0]
+    value = np.std(centered, axis=0) * safe
+    return np.where(np.min(x, axis=0) == np.max(x, axis=0), 0.0, value)
 
 
 # Exact arity prevents optional positional output buffers from mutating inputs.

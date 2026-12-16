@@ -91,6 +91,23 @@ def save(db, block, stats, values, why):
             )
 
 
+def verify(db, block, stats):
+    """Verify persisted bucket layout and digests without decompressing payloads."""
+    width = stats["width"]
+    size = stats["columns"]
+    for bucket in range((size + width - 1) // width):
+        row = db.execute(
+            "SELECT cols,digest,data FROM tiles WHERE block=? AND bucket=?",
+            (block, bucket),
+        ).fetchone()
+        if (
+            not row
+            or row[0] != min(width, size - bucket * width)
+            or row[1] != checksum(block, bucket, row[0], stats, row[2])
+        ):
+            raise ValueError("结果分块缺失或校验失败，请全量重建")
+
+
 def read(db, block, stats, slot=None):
     width = stats["width"]
     n = len(stats["days"])

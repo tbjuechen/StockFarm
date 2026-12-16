@@ -24,6 +24,7 @@ from stockfarm.storage.repositories.bars.archive import (
 from stockfarm.storage.repositories.bars.daily import save_batch, save_day, store
 from stockfarm.storage.repositories.bars.qlib import import_group
 from stockfarm.storage.repositories.bars.stocks import Coverage
+from stockfarm.workers.pipe import write_all
 
 _TYPES = {
     (cls.__module__, cls.__name__): cls
@@ -52,8 +53,7 @@ def submit(db, operation, *args, authorize, cache=None, **kwargs):
         return apply(db, operation, args, kwargs, authorize, cache)
     data = pickle.dumps((operation, args, kwargs), protocol=5)
     print("SF_EVENT", json.dumps({"kind": "write", "size": len(data)}), flush=True)
-    sys.stdout.buffer.write(data)
-    sys.stdout.buffer.flush()
+    write_all(sys.stdout.buffer, data)
     reply = json.loads(sys.stdin.readline())
     if "error" in reply:
         if reply.get("integrity"):
@@ -109,7 +109,15 @@ def main():
             reads, writes = counts()
             try:
                 reply = {"result": execute(db, root, raw)}
-            except (sqlite3.Error, RuntimeError, ValueError, ArithmeticError) as exc:
+            except (
+                sqlite3.Error,
+                RuntimeError,
+                ValueError,
+                ArithmeticError,
+                pickle.UnpicklingError,
+                EOFError,
+                KeyError,
+            ) as exc:
                 db.rollback()
                 reply = {
                     "error": str(exc),

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>Intraday regression fixture</title></head>
+<body><div id="app"></div><script type="module">
+import { createApp, h, ref } from 'vue';
+import Intraday from '/src/components/Intraday.vue';
+const empty = { time: '09:15:00', bar: { trade_date: 20261216, prev_close: 10 }, points: [] };
+createApp({ setup() {
+  const snapshot = ref(empty);
+  function populate() { snapshot.value = { ...empty, points: [
+    { time: '0930', price: 10.1, average: 10.1, volume: 100 },
+    { time: '0931', price: 10.2, average: 10.15, volume: 200 },
+  ] }; }
+  return () => h('main', { style: 'container-type:inline-size' }, [
+    h('button', { onClick: populate }, '显示行情'),
+    h('button', { onClick: () => { snapshot.value = empty; } }, '清空行情'),
+    h(Intraday, { snapshot: snapshot.value }),
+  ]);
+} }).mount('#app');
+</script></body></html>

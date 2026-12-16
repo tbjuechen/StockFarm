@@ -62,20 +62,23 @@ def test_batch_recovers_after_cancellation(tmp_path, monkeypatch):
 
     async def run():
         manager = ProcessManager(History(tmp_path / "system.db"))
-        worker = FactorWorker(MetadataScheduler(manager))
-        task = asyncio.create_task(worker.process_queue())
-        while not worker.current and not task.done():
-            await asyncio.sleep(0)
-        assert worker.current.cancel()
-        await asyncio.wait_for(task, 12)
-        cancelled, b, c = manager.runs.values()
-        assert cancelled.state == "cancelled"
-        assert b.state == c.state == "succeeded" and b.pid == c.pid
-        assert cancelled.pid != b.pid
-        with reg.catalog(tmp_path) as db:
-            versions = {v["key"]: v for v in reg.versions(db)}
-            assert not versions["alpha"]["current_release"]
-            assert versions["alpha"]["state"] == "cancelled"
+        worker = FactorWorker(MetadataScheduler(manager), workers=1)
+        try:
+            task = asyncio.create_task(worker.process_queue())
+            while not worker.current and not task.done():
+                await asyncio.sleep(0)
+            assert worker.current.cancel()
+            await asyncio.wait_for(task, 12)
+            cancelled, b, c = manager.runs.values()
+            assert cancelled.state == "cancelled"
+            assert b.state == c.state == "succeeded" and b.pid == c.pid
+            assert cancelled.pid != b.pid
+            with reg.catalog(tmp_path) as db:
+                versions = {v["key"]: v for v in reg.versions(db)}
+                assert not versions["alpha"]["current_release"]
+                assert versions["alpha"]["state"] == "cancelled"
+        finally:
+            await worker.close_pool()
 
     asyncio.run(run())
 
@@ -172,9 +175,180 @@ def test_busy_commit_requeues_without_unknown_state(tmp_path, monkeypatch):
             info = reg.job_info(db, job["job_id"])
             assert info["state"] == "queued" and info["error"] is None
         scheduler.running = False
-        await asyncio.wait_for(worker.process_queue(), 12)
-        with reg.catalog(tmp_path) as db:
-            info = reg.job_info(db, job["job_id"])
-            assert info["state"] == "succeeded"
+        try:
+            await asyncio.wait_for(worker.process_queue(), 12)
+            with reg.catalog(tmp_path) as db:
+                info = reg.job_info(db, job["job_id"])
+                assert info["state"] == "succeeded"
+        finally:
+            await worker.close_pool()
 
     asyncio.run(run())
+
+
+def test_multi_worker_dag_parallel_and_resident_reuse(tmp_path, monkeypatch):
+    import asyncio
+
+    from benchmarks.pipeline import add, sample
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+    from stockfarm.workers.factors.scheduler import FactorWorker
+    from stockfarm.workers.metadata.scheduler import MetadataScheduler
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    days = sample(tmp_path, 4, 40)
+    with reg.catalog(tmp_path, True) as db:
+        up = {}
+        for i in range(4):
+            up[f"u{i}"] = reg.register(db, f"u{i}", f"上{i}", f"close * {i + 1}", {})[
+                "version_id"
+            ]
+
+    async def run():
+        manager = ProcessManager(History(tmp_path / "system.db"))
+        worker = FactorWorker(MetadataScheduler(manager), workers=3)
+        worker.auto = True
+        try:
+            await asyncio.wait_for(worker.process_queue(), 15)
+            first_pids = {r.pid for r in manager.runs.values()}
+            assert len(first_pids) >= 2
+            assert all(r.state == "succeeded" for r in manager.runs.values())
+            # Register two downstream factors depending on distinct upstream pairs.
+            with reg.catalog(tmp_path, True) as db:
+                defs = reg.defaults(db)
+                reg.register(
+                    db, "d0", "下0", "u0 + u1", {"u0": defs["u0"], "u1": defs["u1"]}
+                )
+                reg.register(
+                    db, "d1", "下1", "u2 + u3", {"u2": defs["u2"], "u3": defs["u3"]}
+                )
+            add(tmp_path, days[-1:], 4)
+            before_count = len(manager.runs)
+            await asyncio.wait_for(worker.process_queue(), 15)
+            second_runs = list(manager.runs.values())[before_count:]
+            assert len(second_runs) == 6
+            assert all(r.state == "succeeded" for r in second_runs)
+            # Resident workers are reused across batches without respawning.
+            assert {r.pid for r in second_runs} <= first_pids
+            d0_val = values(tmp_path, "d0", "600000.SH")["items"][-1]["value"]
+            u0_val = values(tmp_path, "u0", "600000.SH")["items"][-1]["value"]
+            assert d0_val == u0_val * 3
+            await worker.drain()
+            assert not worker.active_pids()
+        finally:
+            await worker.close_pool()
+
+    asyncio.run(run())
+
+
+def test_parallel_full_rebuilds_with_distinct_cached_fields(tmp_path, monkeypatch):
+    import asyncio
+
+    from benchmarks.pipeline import sample
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+    from stockfarm.workers.factors.scheduler import FactorWorker
+    from stockfarm.workers.metadata.scheduler import MetadataScheduler
+
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    sample(tmp_path, 4, 70)
+    with reg.catalog(tmp_path, True) as db:
+        factors = [
+            reg.register(db, key, key, formula, {})
+            for key, formula in (
+                ("price", "MA(adj_close,5)"),
+                ("vol", "MA(volume,5)"),
+                ("high_price", "high"),
+            )
+        ]
+
+    async def run():
+        manager = ProcessManager(History(tmp_path / "system.db"))
+        worker = FactorWorker(MetadataScheduler(manager), workers=3)
+        worker.auto = False
+        try:
+            await asyncio.wait_for(worker.process_queue(), 15)
+            expected = {
+                item["key"]: values(tmp_path, item["key"], "600000.SH")["items"]
+                for item in factors
+            }
+            for _ in range(3):
+                with reg.catalog(tmp_path, True) as db:
+                    for item in factors:
+                        reg.enqueue(db, item["version_id"], "full")
+                await asyncio.wait_for(worker.process_queue(), 15)
+                assert all(r.state == "succeeded" for r in manager.runs.values())
+                for key, items in expected.items():
+                    assert values(tmp_path, key, "600000.SH")["items"] == items
+            assert len(manager.runs) == 12
+        finally:
+            await worker.close_pool()
+
+    asyncio.run(run())
+
+
+def test_claim_keeps_latest_job_and_respects_cancellation(tmp_path):
+    from stockfarm.workers.factors.scheduler import claim_jobs
+
+    populate(tmp_path)
+    with reg.catalog(tmp_path, True) as db:
+        item = reg.register(db, "price", "price", "close", {})
+        newer = reg.enqueue(db, item["version_id"], "full")
+    jobs, _, _ = claim_jobs(tmp_path, True)
+    assert [job["job_id"] for job in jobs] == [newer]
+    with reg.catalog(tmp_path, True) as db:
+        assert reg.job_info(db, item["job_id"])["state"] == "cancelled"
+        db.execute(
+            "UPDATE factor_jobs SET state='cancelled',target=NULL WHERE id=?", (newer,)
+        )
+    assert not claim_jobs(tmp_path, True)[0]
+
+
+def test_retry_is_bounded_and_cancel_has_priority(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    import asyncio
+    from types import SimpleNamespace
+
+    from stockfarm.services.processes.manager import ProcessManager
+    from stockfarm.storage.repositories.processes import History
+    from stockfarm.workers.factors.scheduler import FactorWorker, next_job
+    from stockfarm.workers.metadata.scheduler import MetadataScheduler
+
+    populate(tmp_path)
+    with reg.catalog(tmp_path, True) as db:
+        reg.register(db, "price", "price", "close", {})
+
+    async def exercise():
+        manager = ProcessManager(History(tmp_path / "system.db"))
+        worker = FactorWorker(MetadataScheduler(manager), workers=1)
+        child = SimpleNamespace(returncode=1)
+        cancelling = False
+
+        async def fail(run, *args, **kwargs):
+            run.error_code = "STALE_INPUT"
+            if cancelling:
+                run.cancel()
+            run.finish("failed", "stale snapshot")
+
+        monkeypatch.setattr(manager, "execute", fail)
+        job = next_job(tmp_path, False)
+        for attempt in range(4):
+            await worker.execute(job, child)
+            with reg.catalog(tmp_path) as db:
+                assert reg.job_info(db, job["job_id"])["state"] == (
+                    "queued" if attempt < 3 else "failed"
+                )
+            if attempt < 3:
+                assert worker.retries[job["job_id"]][1] > time.monotonic()
+        assert not worker.retries
+        with reg.catalog(tmp_path, True) as db:
+            db.execute(
+                "UPDATE factor_jobs SET state='queued' WHERE id=?", (job["job_id"],)
+            )
+        cancelling = True
+        await worker.execute(job, child)
+        with reg.catalog(tmp_path) as db:
+            assert reg.job_info(db, job["job_id"])["state"] == "cancelled"
+        assert not worker.retries
+
+    asyncio.run(exercise())

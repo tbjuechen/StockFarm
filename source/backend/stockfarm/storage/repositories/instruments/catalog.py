@@ -20,7 +20,12 @@ def trading_status(
         dates = [
             day
             for (day,) in db.execute(
-                "SELECT DISTINCT trade_date FROM instrument_status ORDER BY trade_date DESC"
+                """WITH RECURSIVE dates(day) AS (
+                    SELECT max(trade_date) FROM instrument_status
+                    UNION ALL
+                    SELECT (SELECT max(trade_date) FROM instrument_status WHERE trade_date<dates.day)
+                    FROM dates WHERE day IS NOT NULL
+                ) SELECT day FROM dates WHERE day IS NOT NULL"""
             )
         ]
         day = trade_date or (dates[0] if dates else None)

@@ -150,6 +150,8 @@ def bar_values(pk: int, day: int, row: wire.RawRow) -> DailyBar:
     ) = row
     fen = int((Decimal(amount) * 100).to_integral_value(rounding=ROUND_HALF_UP))
     rate = float(Decimal(turn) / 100) if turn else None
+    if rate is not None and (not isfinite(rate) or rate < 0):
+        raise ValueError("换手率必须是有限非负数")
     return DailyBar(
         pk,
         day,

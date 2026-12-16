@@ -59,6 +59,10 @@ class MetadataScheduler:
     def __init__(self, manager):
         self.manager = manager
         self.factors = None
+        self.collectors = ()
+        self.readers_idle = None
+        self.closing = False
+        self.uploading = False
         self.pending = None
         self.path = data_directory() / "metadata.db"
         self.settings_path = self.path.with_name("schedule.json")
@@ -84,7 +88,7 @@ class MetadataScheduler:
         self.changed.set()
 
     def blocked(self, source: str) -> bool:
-        if self.running or self.requested.is_set():
+        if self.running or self.requested.is_set() or self.uploading:
             return True
         # F10 takes a symbol snapshot and never uses the market writer.
         if source == "f10":
@@ -128,11 +132,16 @@ class MetadataScheduler:
         return run.id
 
     async def import_file(self, run, upload):
+        collectors = [c for c in self.collectors if c.task is not None]
         try:
+            for collector in collectors:
+                await collector.close()
+            if self.readers_idle is not None:
+                await self.readers_idle.wait()
             if self.factors:
                 await self.factors.drain()
             # The resident writer holds both WAL connections even when idle.
-            await self.manager.writes.close()
+            await self.manager.writes.pause()
             await self.manager.execute(
                 run,
                 [
@@ -154,7 +163,10 @@ class MetadataScheduler:
                     shutil.rmtree, upload.parent, ignore_errors=True
                 )
                 await asyncio.to_thread(initialize_databases, self.path.parent)
-                await self.manager.writes.start()
+                if not self.closing:
+                    await self.manager.writes.resume()
+                    for collector in collectors:
+                        await collector.start()
             finally:
                 self.jobs.pop("offline", None)
                 if self.factors:

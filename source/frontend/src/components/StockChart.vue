@@ -277,7 +277,7 @@ onBeforeUnmount(() => {
     <div v-show="!minute && daily.length">
       <div v-if="selected" class="legend">
         <b>{{ dateLabel(selected.trade_date) }}</b>
-        <span class="raw" v-if="selected.trade_date === provisional?.trade_date"
+        <span class="provisional" v-if="selected.trade_date === provisional?.trade_date"
           >分时暂算 · {{ snapshot?.time }}</span
         >
         <span
@@ -360,12 +360,13 @@ button[aria-pressed="true"] {
   color: #08775f;
 }
 .raw,
+.provisional,
 footer,
 .legend {
   font-size: 12px;
   color: #73848f;
 }
-.raw {
+.raw, .provisional {
   margin-left: 10px;
 }
 .tools {

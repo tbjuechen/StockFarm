@@ -34,7 +34,7 @@ npm run dev --prefix source/frontend
 2. 打开[个股看板](http://localhost:5173/#/stock)，通过名称或代码搜索股票，也可以在[证券列表](http://localhost:5173/#/instruments)点击证券代码。
 3. 点击**同步该股**。完成后页面自动加载这只股票上市以来的本地日 K。只想重新读取已保存的数据时，点击“刷新”。
 4. 切换日、周、月、年 K，查看均线和成交量。周、月、年 K 由已有日线聚合，缺失的日线会影响结果。表头优先显示腾讯行情与源时间，休市时请留意交易日期。
-5. 点击**分时**查看分钟价格和成交量，无需先同步日 K。个股另有成交均价线。打开看板后独立按秒获取腾讯分时；暂时取不到时显示本地最近一次分时。午休和收盘后默认暂停的是全市场批采，可在[进程管理](http://localhost:5173/#/processes)顶部临时开启。
+5. 点击**分时**查看分钟价格和成交量，无需先同步日 K。个股另有成交均价线。看板每秒读取本地分时，全市场任务检查并回补当日缺失分钟。午休和收盘后默认暂停的是全市场批采，可在[进程管理](http://localhost:5173/#/processes)顶部临时开启。
 
 个股日 K 支持切换不复权、前复权、后复权。首次升级会保留原行情。旧数据缺少因子时，点击“同步该股”即可补齐一只股票。全市场可在进程管理中选原区间做增量回补，旧版行情需要重新下载。上证指数只显示原始点位。
 
@@ -62,6 +62,8 @@ npm run dev --prefix source/frontend
 - 下载 Worker 默认 1。使用 [BaoStock 公共服务](https://www.baostock.com/blacklist)时保持单连接，注意每日请求额度。自动同步时间、配置和取消行为见[后端指南](source/backend/README.md)。
 
 ## 日频因子
+
+[因子研究使用指南](docs/factor-guide.md)介绍如何从成交均价生成截面排名、编写自定义 Python 算子，并列出 29 个基础字段和 33 个可用的 NumPy 函数。
 
 在[因子研究](http://localhost:5173/#/factors)输入标识 `momentum_20` 和公式 `RET(adj_close, 20)`，先试算，再点「注册并计算」。发布后，可查单股序列、全市场截面，或在下一条公式中输入 `RANK(momentum_20)`。行情未就绪时仍可编辑和校验公式，按页面提示补齐连续的 BaoStock 日 K 后再计算。
 
@@ -142,9 +144,9 @@ uv run --locked --directory source/backend python -m stockfarm.offline export "$
 
 ## 自动打包
 
-[Package StockFarm](.github/workflows/package.yml) 仅在发布 GitHub Release（含预发布版）时分别打包前后端。在 GitHub Actions 对应运行的 Artifacts 区域下载。
+[Check and Package StockFarm](.github/workflows/package.yml) 仅在推送 `v*` 标签时检查并分别打包前后端。两端检查和打包都成功后，自动创建对应 GitHub Release，已有 Release 则补充附件。在 Release 的 Assets 区域下载版本压缩包和 `SHA256SUMS` 校验文件。GitHub Actions 的 Artifacts 区域也保留构建产物。
 
-- `stockfarm-frontend` 包含构建后的静态文件。解压至站点根目录，将同域的 `/api/` 请求原样反向代理到后端。
-- `stockfarm-backend` 包含 Python 源码、数据库迁移和依赖锁文件。安装 uv 后在解压根目录执行 `uv run --locked --no-dev --directory source/backend uvicorn stockfarm.main:app`。首次运行需下载依赖。升级时可用 `STOCKFARM_DATA_DIR` 指定独立的持久化数据目录。
+- `stockfarm-v<版本>-frontend.tar.gz` 包含构建后的静态文件。解压至站点根目录，将同域的 `/api/` 请求原样反向代理到后端。
+- `stockfarm-v<版本>-backend.tar.gz` 包含 Python 源码、数据库迁移和依赖锁文件。安装 Python 3.12 和 uv 后在解压根目录执行 `uv run --locked --no-dev --directory source/backend uvicorn stockfarm.main:app`。首次运行需下载依赖。升级时可用 `STOCKFARM_DATA_DIR` 指定独立的持久化数据目录。
 
 工作流只发布构建产物，不自动部署到服务器。

@@ -69,7 +69,7 @@ class MarketCollector(NodePolicy):
         self.repair_task = None
         self.repair = (
             MinuteRepair(metadata_path.with_name("intraday.db"), submit_repair)
-            if not priority and submit_repair and metadata_path
+            if submit_repair and metadata_path
             else None
         )
 
@@ -167,7 +167,7 @@ class MarketCollector(NodePolicy):
                 try:
                     await self.submit_minutes(data, market.last_success_at)
                     if self.repair:
-                        self.repair.enqueue(data)
+                        self.repair.enqueue(data, urgent=self.foreground)
                 except RuntimeError:
                     market.error = "分时写入失败，本批未保存"
                     logger.exception("Cannot persist market minutes")

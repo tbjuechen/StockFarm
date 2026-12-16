@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, onUnmounted, defineAsyncComponent } from "vue";
+import { version } from "../package.json";
 import MetadataCatalog from "./views/MetadataCatalog.vue";
 import Processes from "./views/Processes.vue";
 import Instruments from "./views/Instruments.vue";
@@ -65,17 +66,19 @@ const pages = [
 ];
 const groupOpen = ref(true);
 const sidebarKey = "stockfarm.sidebar.collapsed";
-const collapsed = ref(localStorage.getItem(sidebarKey) === "true");
+const collapsed = ref(false);
+try { collapsed.value = localStorage.getItem(sidebarKey) === "true"; } catch { /* Session-only preference. */ }
 const toggleLabel = computed(() => (collapsed.value ? "展开侧栏" : "收起侧栏"));
 function toggleSidebar() {
   collapsed.value = !collapsed.value;
-  localStorage.setItem(sidebarKey, String(collapsed.value));
+  try { localStorage.setItem(sidebarKey, String(collapsed.value)); } catch { /* Session-only preference. */ }
 }
 
 function readPath() {
   if (location.hash === "#/coverage")
     history.replaceState(null, "", "#/calendar");
-  return location.hash;
+  const path = location.hash.split("?")[0];
+  try { return decodeURIComponent(path); } catch { return path; }
 }
 const hash = ref(readPath());
 const current = computed(() =>
@@ -108,7 +111,8 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
     <aside>
       <strong
         ><img src="/logo.svg" alt="" width="32" height="32" /><span
-          >StockFarm</span
+          class="brand-text"
+          >StockFarm<small class="version">v{{ version }}</small></span
         ></strong
       >
       <button
@@ -237,6 +241,18 @@ aside {
 }
 strong {
   padding: 0 6px;
+}
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+.version {
+  margin: 3px 0 0;
+  color: #788892;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
 }
 aside nav {
   display: grid;

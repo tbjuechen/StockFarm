@@ -14,6 +14,7 @@ from functools import partial
 from stockfarm.services.realtime.collector import MarketCollector
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.watchlists import priority_symbols
+from stockfarm.workers.pipe import write_all
 
 REPORT_EVERY = 1.0
 
@@ -46,8 +47,7 @@ async def amain():
             raw = pickle.dumps((operation, args, {}), protocol=5)
             # Header and body must not interleave with the status reporter.
             print("MINUTES", len(raw), flush=True)
-            sys.stdout.buffer.write(raw)
-            sys.stdout.buffer.flush()
+            write_all(sys.stdout.buffer, raw)
             reply = await receipts.get()
             if "error" in reply:
                 raise RuntimeError(reply["error"])

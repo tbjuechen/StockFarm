@@ -1,9 +1,12 @@
 """Eastmoney F10 annual windows, paged in a stable order."""
 
 import json
+import math
 import threading
 import time
 import zlib
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import httpx
@@ -13,6 +16,20 @@ TABLES = ("MAINFINADATA",) + tuple(
     prefix + table for prefix in "GBSI" for table in ("BALANCE", "INCOME", "CASHFLOW")
 )
 PAGE_SIZE = 500
+
+
+def retry_delay(value):
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=UTC)
+            seconds = (date - datetime.now(UTC)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            seconds = 60
+    return min(3600, max(60, seconds)) if math.isfinite(seconds) else 60
 
 
 class Client:
@@ -37,10 +54,15 @@ class Client:
             "client": "PC",
         }
         for attempt in range(4):
-            with self.lock:
-                time.sleep(max(0, self.ready - time.monotonic()))
-                self.ready = time.monotonic() + self.interval
-                self.requests += 1
+            while True:
+                with self.lock:
+                    now = time.monotonic()
+                    delay = self.ready - now
+                    if delay <= 0:
+                        self.ready = now + self.interval
+                        self.requests += 1
+                        break
+                time.sleep(delay)
             try:
                 response = self.http.get(URL, params=params)
                 if response.status_code == 429:
@@ -48,7 +70,7 @@ class Client:
                         self.ready = max(
                             self.ready,
                             time.monotonic()
-                            + max(60, int(response.headers.get("Retry-After", "60"))),
+                            + retry_delay(response.headers.get("Retry-After", "60")),
                         )
                 response.raise_for_status()
                 data = response.json()
@@ -90,10 +112,14 @@ def cached_page(client, root, table, year, page):
             path.unlink()
     result = client.fetch(table, year, page)
     tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(
-        zlib.compress(
-            json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode(), 1
+    try:
+        tmp.write_bytes(
+            zlib.compress(
+                json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode(),
+                1,
+            )
         )
-    )
-    tmp.replace(path)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return result
