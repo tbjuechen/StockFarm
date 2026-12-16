@@ -1086,23 +1086,6 @@ onUnmounted(() => {
         函数，最后一行用 return 返回结果。已注册版本保留展开结果。
       </p>
       <button v-else @click="copyOp">复制为自定义算子</button>
-      <ReferenceList
-        v-if="selectedOp"
-        :items="referenceItems(selectedOperatorReferences)"
-        :unavailable="
-          readonlyOp
-            ? undefined
-            : '历史版本只保存了自定义算子的展开结果，暂无独立调用记录。'
-        "
-        @select="openReference"
-      />
-      <p class="muted">来源 · {{ readonlyOp ? operatorSources.system : operatorSources.custom }}</p>
-      <div class="op-actions">
-        <button v-if="!readonlyOp" class="primary" @click="saveOp">
-          保存算子
-        </button>
-        <span v-if="message" class="op-status" role="status">{{ message }}</span>
-      </div>
       <section class="op-debug" aria-label="算子单股调试与吞吐测算">
         <div class="op-debug-head">
           <div>
@@ -1267,6 +1250,23 @@ onUnmounted(() => {
           </div>
         </div>
       </section>
+      <ReferenceList
+        v-if="selectedOp"
+        :items="referenceItems(selectedOperatorReferences)"
+        :unavailable="
+          readonlyOp
+            ? undefined
+            : '历史版本只保存了自定义算子的展开结果，暂无独立调用记录。'
+        "
+        @select="openReference"
+      />
+      <p class="muted">来源 · {{ readonlyOp ? operatorSources.system : operatorSources.custom }}</p>
+      <div class="op-actions">
+        <button v-if="!readonlyOp" class="primary" @click="saveOp">
+          保存算子
+        </button>
+        <span v-if="message" class="op-status" role="status">{{ message }}</span>
+      </div>
     </dialog>
     <FactorBenchmark
       :open="benchmarkOpen"
