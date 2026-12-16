@@ -8,6 +8,7 @@ import {
 } from "../api/factors";
 import { bytes } from "../api/processes";
 import FactorMeter from "./FactorMeter.vue";
+import OptionPicker, { type PickerOption } from "./OptionPicker.vue";
 
 const props = defineProps<{ open: boolean; ready?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
@@ -35,6 +36,30 @@ const busySlots = computed(
 );
 const aliveSlots = computed(() => slots.value.filter((s) => s.alive).length);
 const cachedFieldSet = computed(() => new Set(data.value?.cache.fields ?? []));
+const monthOptions: PickerOption[] = [
+  { value: 12, label: "最近 12 个月" },
+  { value: 36, label: "最近 36 个月" },
+  { value: 60, label: "最近 60 个月" },
+  { value: 0, label: "全部历史", tag: "全量" },
+];
+const poolOptions = computed<PickerOption[]>(() => {
+  const max = Math.max(
+    1,
+    data.value?.pool.max_pool_size ??
+      data.value?.system.cpu_count ??
+      data.value?.pool.pool_size ??
+      4,
+  );
+  const cpu = data.value?.system.cpu_count ?? max;
+  return Array.from({ length: max }, (_, i) => {
+    const n = i + 1;
+    return {
+      value: n,
+      label: `${n} 个 Worker`,
+      tag: n === cpu ? "满核" : undefined,
+    };
+  });
+});
 
 function fmtPct(v?: number | null) {
   return v == null ? "—" : v.toFixed(v > 0 && v < 1 ? 2 : 1) + "%";
@@ -98,8 +123,8 @@ async function poll() {
   }
 }
 
-async function resizePool(event: Event) {
-  const next = Number((event.target as HTMLSelectElement).value);
+async function resizePool(value: string | number) {
+  const next = Number(value);
   if (!next || resizing.value || next === data.value?.pool.pool_size) return;
   resizing.value = true;
   error.value = "";
@@ -302,25 +327,15 @@ onUnmounted(() => {
             {{ Math.round(data?.pool.idle_timeout ?? 120) }}s 自动回收）
           </span>
         </div>
-        <label class="pool-picker">
-          常驻 Worker 池
-          <select
-            :value="data?.pool.pool_size ?? 4"
-            :disabled="resizing || !!active || busySlots > 0"
-            @change="resizePool"
-          >
-            <option
-              v-for="n in Math.max(
-                1,
-                data?.pool.max_pool_size ?? data?.system.cpu_count ?? 4,
-              )"
-              :key="n"
-              :value="n"
-            >
-              {{ n }} 个 Worker
-            </option>
-          </select>
-        </label>
+        <OptionPicker
+          :model-value="data?.pool.pool_size ?? 4"
+          :options="poolOptions"
+          prefix="常驻池"
+          caption="调整常驻 Worker 数"
+          align="right"
+          :disabled="resizing || !!active || busySlots > 0"
+          @update:model-value="resizePool"
+        />
       </div>
       <div class="slot-grid">
         <article
@@ -422,17 +437,16 @@ onUnmounted(() => {
       </div>
 
       <div class="controls">
-        <label class="field">
-          <span>历史范围</span>
-          <select v-model.number="months" :disabled="!!active">
-            <option :value="12">最近 12 个月</option>
-            <option :value="36">最近 36 个月</option>
-            <option :value="60">最近 60 个月</option>
-            <option :value="0">全部历史</option>
-          </select>
-        </label>
+        <OptionPicker
+          :model-value="months"
+          :options="monthOptions"
+          prefix="范围"
+          caption="选择压测历史范围"
+          :disabled="!!active"
+          @update:model-value="months = Number($event) as 0 | 12 | 36 | 60"
+        />
         <div class="field">
-          <span>压测因子数</span>
+          <span>因子数</span>
           <input
             v-model.number="factorCount"
             type="number"
@@ -864,54 +878,46 @@ onUnmounted(() => {
   color: #36525b;
   white-space: nowrap;
 }
-.pool-picker {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: #36525b;
-}
-.pool-picker select,
-.controls select,
 .count-input {
-  height: 32px;
+  height: 34px;
   box-sizing: border-box;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid #c9dcd9;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid #dfe7e2;
   background: #fff;
-  color: #16333b;
-  font-size: 13px;
-}
-.count-input {
-  width: 62px;
+  color: #345448;
+  font-size: 12px;
+  width: 60px;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
 .preset-group {
   display: inline-flex;
-  border: 1px solid #c9dcd9;
-  border-radius: 7px;
+  border: 1px solid #dfe7e2;
+  border-radius: 8px;
   overflow: hidden;
   background: #fff;
 }
 .preset-btn {
-  height: 30px;
-  padding: 0 8px;
+  height: 32px;
+  padding: 0 9px;
   border: none;
-  border-right: 1px solid #e1ecea;
+  border-right: 1px solid #e7eeea;
   background: transparent;
-  color: #46626b;
+  color: #50655a;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
+}
+.preset-btn:hover:not(:disabled) {
+  background: #f3f7f4;
 }
 .preset-btn:last-child {
   border-right: none;
 }
 .preset-btn.active {
-  background: #e3f5ef;
-  color: #08775f;
+  background: #edf5ef;
+  color: #317254;
   font-weight: 600;
 }
 .preset-btn:disabled {
