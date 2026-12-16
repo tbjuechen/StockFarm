@@ -22,7 +22,7 @@ def path(root: Path, version: str):
 
 
 @contextmanager
-def blocks_at(p: Path, write=False):
+def blocks_at(p: Path, write=False, *, ephemeral: bool = False):
     if write:
         p.parent.mkdir(parents=True, exist_ok=True)
     elif not p.exists():
@@ -31,21 +31,42 @@ def blocks_at(p: Path, write=False):
     with closing(sqlite3.connect(uri, uri=True)) as db:
         schema = db.execute("PRAGMA user_version").fetchone()[0]
         if not schema and write:
-            db.executescript("""
-            PRAGMA page_size=32768;
-            PRAGMA auto_vacuum=INCREMENTAL;
-            PRAGMA journal_mode=WAL;
-            PRAGMA synchronous=NORMAL;
-            CREATE TABLE IF NOT EXISTS tiles(
-                block TEXT, bucket INTEGER, cols INTEGER, digest BLOB, data BLOB,
-                PRIMARY KEY(block,bucket)
-            ) WITHOUT ROWID;
-            PRAGMA user_version=1;
-            """)
+            if ephemeral:
+                db.executescript("""
+                PRAGMA page_size=32768;
+                PRAGMA journal_mode=OFF;
+                PRAGMA synchronous=OFF;
+                PRAGMA locking_mode=EXCLUSIVE;
+                PRAGMA temp_store=MEMORY;
+                PRAGMA cache_size=-32768;
+                CREATE TABLE IF NOT EXISTS tiles(
+                    block TEXT, bucket INTEGER, cols INTEGER, digest BLOB, data BLOB,
+                    PRIMARY KEY(block,bucket)
+                ) WITHOUT ROWID;
+                PRAGMA user_version=1;
+                """)
+            else:
+                db.executescript("""
+                PRAGMA page_size=32768;
+                PRAGMA auto_vacuum=INCREMENTAL;
+                PRAGMA journal_mode=WAL;
+                PRAGMA synchronous=NORMAL;
+                CREATE TABLE IF NOT EXISTS tiles(
+                    block TEXT, bucket INTEGER, cols INTEGER, digest BLOB, data BLOB,
+                    PRIMARY KEY(block,bucket)
+                ) WITHOUT ROWID;
+                PRAGMA user_version=1;
+                """)
         elif schema != 1:
             raise ValueError("不支持的结果库版本")
         elif write:
-            db.execute("PRAGMA synchronous=NORMAL")
+            if ephemeral:
+                db.execute("PRAGMA journal_mode=OFF")
+                db.execute("PRAGMA synchronous=OFF")
+                db.execute("PRAGMA locking_mode=EXCLUSIVE")
+                db.execute("PRAGMA cache_size=-32768")
+            else:
+                db.execute("PRAGMA synchronous=NORMAL")
         yield db
 
 

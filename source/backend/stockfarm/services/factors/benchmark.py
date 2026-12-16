@@ -26,7 +26,7 @@ from stockfarm.storage.repositories.changes import cursor
 
 from . import panel_cache
 from .calculate import evaluate
-from .engine import SHARD_MAX_MONTHS, split_month_shards
+from .engine import SHARD_MAX_MONTHS, SlidingPanel, split_month_shards
 from .formula import FIELDS, parse
 from .identity import listings
 from .market import Market, calendar, checked_days
@@ -108,6 +108,7 @@ class BenchmarkSession:
         self.cache_hit = False
         self.out = None
         self.compressor = zstd.ZstdCompressor(level=1, threads=0)
+        self._panel = SlidingPanel(self.tree.history)
         self._shards_written = 0
         try:
             with store(root) as market:
@@ -145,11 +146,17 @@ class BenchmarkSession:
             if self.include_write:
                 if self.shard_path:
                     self.out = self._stack.enter_context(
-                        tiles.blocks_at(Path(str(self.shard_path)), True)
+                        tiles.blocks_at(
+                            Path(str(self.shard_path)), True, ephemeral=True
+                        )
                     )
                 else:
                     self.out = self._stack.enter_context(
-                        tiles.blocks(self.temp_dir, registry.uid(), True)
+                        tiles.blocks_at(
+                            tiles.path(self.temp_dir, registry.uid()),
+                            True,
+                            ephemeral=True,
+                        )
                     )
         except BaseException:
             self._stack.close()
@@ -161,8 +168,6 @@ class BenchmarkSession:
         *,
         emit_month_events: bool = True,
     ) -> dict[str, object]:
-        import numpy as np
-
         total_start = perf_counter()
         read_s = 0.0
         eval_s = 0.0
@@ -170,7 +175,7 @@ class BenchmarkSession:
         total_days = 0
         stocks = 0
         total = len(target_months)
-        tail = None
+        self._panel.reset()
         previous_idx: int | None = None
         last_sent = 0.0
 
@@ -199,50 +204,35 @@ class BenchmarkSession:
             for count, month in enumerate(target_months, 1):
                 dates = self.groups[month]
                 pos = self.month_pos[month]
+                continuous = previous_idx is not None and pos == previous_idx + 1
                 chunk = dates
-                if previous_idx is None or pos != previous_idx + 1:
+                if not continuous:
                     first = bisect_left(self.days, dates[0])
                     chunk = self.days[max(0, first - self.tree.history) : first] + dates
-                    tail = None
 
                 t0 = perf_counter()
                 if self.cached is not None:
                     inputs, mask = self.cached.read(chunk)
                 else:
                     inputs, mask = self.reader.read(chunk)
+                tail_inputs, tail_mask = self._panel.push(
+                    inputs, mask, continuous=continuous
+                )
                 read_s += perf_counter() - t0
                 stocks = mask.shape[1]
 
-                if tail and self.tree.history:
-                    prev_inputs, prev_mask = tail
-                    tail = (
-                        {
-                            k: (
-                                np.concatenate(
-                                    [prev_inputs[k][0][-self.tree.history :], v]
-                                ),
-                                np.concatenate(
-                                    [prev_inputs[k][1][-self.tree.history :], w]
-                                ),
-                            )
-                            for k, (v, w) in inputs.items()
-                        },
-                        np.concatenate([prev_mask[-self.tree.history :], mask]),
-                    )
-                else:
-                    tail = (inputs, mask)
-
-                eval_start = len(tail[1]) - len(dates)
+                eval_start = len(tail_mask) - len(dates)
                 t1 = perf_counter()
                 values, why = evaluate(
                     self.tree,
-                    *tail,
+                    tail_inputs,
+                    tail_mask,
                     start=eval_start,
+                    trim=True,
                     progress=lambda label, sd, st, _c=count - 1, _m=month: (
                         _maybe_report(_c, _m, f"计算 {label} ({sd}/{st})")
                     ),
                 )
-                values, why = values[-len(dates) :], why[-len(dates) :]
                 eval_s += perf_counter() - t1
 
                 t2 = perf_counter()

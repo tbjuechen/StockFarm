@@ -92,8 +92,8 @@ def _access(root: Path, *, exclusive: bool = False):
 
 
 @contextmanager
-def _connect(root: Path, write: bool = False):
-    with _access(root), _open(root, write) as db:
+def _connect(root: Path, write: bool = False, *, mmap: bool = False):
+    with _access(root), _open(root, write, mmap=mmap) as db:
         if not write:
             db.execute("BEGIN")
             # Pin the WAL snapshot before returning the connection to the caller.
@@ -102,7 +102,7 @@ def _connect(root: Path, write: bool = False):
 
 
 @contextmanager
-def _open(root: Path, write: bool = False):
+def _open(root: Path, write: bool = False, *, mmap: bool = False):
     p = path(root)
     if write:
         p.parent.mkdir(exist_ok=True)
@@ -147,6 +147,8 @@ def _open(root: Path, write: bool = False):
             raise CacheFormatError("不支持的行情缓存版本")
         elif write:
             db.execute("PRAGMA synchronous=NORMAL")
+        elif mmap:
+            db.execute("PRAGMA mmap_size=1073741824")
         yield db
 
 
@@ -580,7 +582,7 @@ class CachedMarketReader:
         self._db = None
 
     def __enter__(self):
-        self._cm = _connect(self.root, write=False)
+        self._cm = _connect(self.root, write=False, mmap=True)
         self._db = self._cm.__enter__()
         return self
 

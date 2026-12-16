@@ -635,6 +635,94 @@ def plan_job(root, job_id):
         }
 
 
+class SlidingPanel:
+    """Reusable sliding-window matrix buffer avoiding per-month np.concatenate."""
+
+    def __init__(self, history: int):
+        self.history = history
+        self._cap = 0
+        self._width = 0
+        self._len = 0
+        self._mask: np.ndarray | None = None
+        self._inputs: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+    def reset(self) -> None:
+        self._len = 0
+
+    def _ensure(self, rows: int, width: int, keys) -> None:
+        if (
+            self._mask is not None
+            and rows <= self._cap
+            and width == self._width
+            and set(keys).issubset(self._inputs)
+        ):
+            return
+        prev_width = self._width
+        keep = min(self._len, self.history) if width == prev_width else 0
+        new_cap = max(rows, self.history + 32, self._cap if width == prev_width else 0)
+        new_mask = np.empty((new_cap, width), dtype=np.uint8)
+        new_inputs: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        if self._mask is not None and keep:
+            new_mask[:keep] = self._mask[self._len - keep : self._len]
+        for k in keys:
+            v = np.empty((new_cap, width), dtype=np.float64)
+            w = np.empty((new_cap, width), dtype=np.uint8)
+            if k in self._inputs and keep:
+                pv, pw = self._inputs[k]
+                v[:keep] = pv[self._len - keep : self._len]
+                w[:keep] = pw[self._len - keep : self._len]
+            new_inputs[k] = (v, w)
+        self._cap = new_cap
+        self._width = width
+        self._mask = new_mask
+        self._inputs = new_inputs
+        self._len = keep
+
+    def push(
+        self,
+        inputs: dict[str, tuple[np.ndarray, np.ndarray]],
+        mask: np.ndarray,
+        *,
+        continuous: bool,
+    ) -> tuple[dict[str, tuple[np.ndarray, np.ndarray]], np.ndarray]:
+        n, width = mask.shape
+        if self.history <= 0:
+            return inputs, mask
+        if not continuous or self._len == 0 or width != self._width:
+            self._len = 0
+            self._ensure(n, width, inputs.keys())
+            assert self._mask is not None
+            self._mask[:n] = mask
+            views = {}
+            for k, (v, w) in inputs.items():
+                bv, bw = self._inputs[k]
+                bv[:n] = v
+                bw[:n] = w
+                views[k] = (bv[:n], bw[:n])
+            self._len = n
+            return views, self._mask[:n]
+
+        keep = min(self._len, self.history)
+        total = keep + n
+        self._ensure(total, width, inputs.keys())
+        assert self._mask is not None
+        src_start = self._len - keep
+        if src_start > 0 and keep > 0:
+            self._mask[:keep] = self._mask[src_start : self._len]
+        self._mask[keep:total] = mask
+        views = {}
+        for k, (v, w) in inputs.items():
+            bv, bw = self._inputs[k]
+            if src_start > 0 and keep > 0:
+                bv[:keep] = bv[src_start : self._len]
+                bw[:keep] = bw[src_start : self._len]
+            bv[keep:total] = v
+            bw[keep:total] = w
+            views[k] = (bv[:total], bw[:total])
+        self._len = total
+        return views, self._mask[:total]
+
+
 class ShardSession:
     """Reusable read-only market/cache/upstream handles for one sharded job in a worker."""
 
@@ -652,6 +740,7 @@ class ShardSession:
         self.sources = {}
         self.out = None
         self.compressor = zstd.ZstdCompressor(level=1, threads=0)
+        self._panel = SlidingPanel(self.tree.history)
         try:
             with store(root) as market:
                 market.execute("BEGIN")
@@ -693,7 +782,9 @@ class ShardSession:
                 self.direct_reader = Market(
                     market, self.days, self.fields, slots=mapping or None
                 )
-            self.out = self._stack.enter_context(tiles.blocks_at(shard_path, True))
+            self.out = self._stack.enter_context(
+                tiles.blocks_at(shard_path, True, ephemeral=True)
+            )
             self._stack.enter_context(self.out)
         except BaseException:
             self._stack.close()
@@ -707,31 +798,39 @@ class ShardSession:
         on_eval=None,
     ) -> dict[int, tuple[str, dict]]:
         shard_manifest: dict[int, tuple[str, dict]] = {}
-        tail = None
+        self._panel.reset()
         previous_idx: int | None = None
         for month in target_months:
             dates = self.groups[month]
             pos = self.month_pos[month]
+            continuous = previous_idx is not None and pos == previous_idx + 1
             chunk = dates
-            if previous_idx is None or pos != previous_idx + 1:
+            if not continuous:
                 first = bisect_left(self.days, dates[0])
                 chunk = self.days[max(0, first - self.tree.history) : first] + dates
-                tail = None
             if self.cached_reader is not None:
                 inputs, mask = self.cached_reader.read(chunk)
             else:
                 inputs, mask = self.direct_reader.read(chunk)
             for key, (conn, parts) in self.sources.items():
                 inputs[key] = load_upstream(conn, parts, chunk, mask.shape[1])
-            tail = extend(tail, inputs, mask, self.tree.history)
-            eval_start = len(tail[1]) - len(dates)
+            tail_inputs, tail_mask = self._panel.push(
+                inputs, mask, continuous=continuous
+            )
+            eval_start = len(tail_mask) - len(dates)
             eval_cb = (
                 (lambda label, sd, st, _m=month: on_eval(_m, label, sd, st))
                 if on_eval is not None
                 else None
             )
-            values, why = evaluate(self.tree, *tail, start=eval_start, progress=eval_cb)
-            values, why = values[-len(dates) :], why[-len(dates) :]
+            values, why = evaluate(
+                self.tree,
+                tail_inputs,
+                tail_mask,
+                start=eval_start,
+                trim=True,
+                progress=eval_cb,
+            )
             stats = tiles.summary(dates, values, why, mask[-len(dates) :])
             block = registry.uid()
             tiles.save(
