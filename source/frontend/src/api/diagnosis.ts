@@ -76,6 +76,7 @@ export interface Diagnosis {
     negative: number;
   } | null;
   price_release: string | null;
+  highlights: FactorRow[];
   items: FactorRow[];
   message: string;
 }

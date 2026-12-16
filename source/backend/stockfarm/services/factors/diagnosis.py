@@ -164,6 +164,7 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
             "filled": 0,
             "filled_pairs": 0,
             "summary": None,
+            "highlights": [],
         }
         if not status["ready"] or not factors or not members:
             response["message"] = status["message"] or (
@@ -243,6 +244,16 @@ def diagnosis(root, symbol, pool, horizon, page, *, fill=False):
         and symbol in members
     ):
         response["summary"] = composite(rows, pairs)
+        for signal in ("偏多", "偏空"):
+            candidates = [
+                row
+                for row in rows
+                if row.get("included") and row["test"]["signal"] == signal
+            ]
+            if candidates:
+                response["highlights"].append(
+                    max(candidates, key=lambda row: abs(row["test"]["excess"]))
+                )
     response["cached"] = len(rows)
     response["items"] = rows[page * 12 : (page + 1) * 12]
     return response

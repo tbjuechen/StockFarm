@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { factors, type FactorResult } from "../api/factors";
 import { examples, type Diagnosis, type FactorRow } from "../api/diagnosis";
 
@@ -11,8 +11,8 @@ const report = ref<Diagnosis>(),
   busy = ref(false),
   error = ref("");
 const mode = ref("智能解读"),
-  category = ref("全部"),
-  key = ref("");
+  category = ref("全部");
+const selected = ref<FactorRow>();
 const dialog = ref<HTMLDialogElement>();
 const categories = ["全部", "经典指标", "学术因子", "自研因子"];
 const exposure = ["低", "偏低", "中等", "偏高", "高"];
@@ -29,19 +29,8 @@ const rows = computed(
       (r) => category.value === "全部" || kind(r) === category.value,
     ) ?? [],
 );
-const selected = computed(
-  () => rows.value.find((r) => r.key === key.value) ?? rows.value[0],
-);
 const test = computed(() => selected.value?.test);
-const picks = computed(() => {
-  const list = rows.value
-    .filter((r) => r.included && r.test?.excess != null)
-    .sort((a, b) => b.test!.excess! - a.test!.excess!);
-  return [
-    list.find((r) => r.test?.signal === "偏多"),
-    list.reverse().find((r) => r.test?.signal === "偏空"),
-  ];
-});
+const picks = computed(() => report.value?.highlights ?? []);
 const summary = computed(() => report.value?.summary);
 const cachedCount = computed(
   () => report.value?.cached ?? report.value?.total ?? 0,
@@ -114,11 +103,15 @@ function label(r: FactorRow) {
   if (!r.test) return "样本不足";
   return r.test.signal ?? "无法分组";
 }
+let detailRequest = 0;
 async function show(r: FactorRow) {
-  key.value = r.key;
-  dialog.value?.showModal();
+  const request = ++detailRequest;
+  selected.value = r;
   trendError.value = "";
   series.value = [];
+  await nextTick();
+  if (disposed || request !== detailRequest) return;
+  dialog.value?.showModal();
   const start = report.value?.series_start;
   if (!start || r.value == null) return;
   try {
@@ -128,9 +121,9 @@ async function show(r: FactorRow) {
       start: String(start),
     });
     const data = await factors<FactorResult>("/" + r.key + "/values?" + query);
-    if (key.value === r.key) series.value = data.items.map((x) => x.value);
+    if (!disposed && request === detailRequest) series.value = data.items.map((x) => x.value);
   } catch (e) {
-    if (key.value === r.key) trendError.value = String(e);
+    if (!disposed && request === detailRequest) trendError.value = String(e);
   }
 }
 const progress = ref(""),
@@ -232,22 +225,18 @@ watch([pool, horizon, page], () => load(), { immediate: true });
         >
       </div>
     </section>
-    <template v-if="summary && selected && !busy && !error">
+    <template v-if="summary && !busy && !error">
       <section class="strip">
         <b>{{ horizon }} 日观察</b>
-        <template v-for="(pick, i) in picks" :key="i">
-          <button v-if="pick" @click="show(pick)">
-            <span :data-tone="pick.test?.signal">{{
-              i ? "风险因素" : "有利因素"
-            }}</span>
-            {{ pick.name }}
-            <b :class="i ? 'loss' : 'gain'">{{ percent(pick.test?.excess) }}</b>
-          </button>
-        </template>
-        <span v-if="!picks.some(Boolean)"
-          >本页暂无满足方向和稳定性条件的信号</span
-        >
-        <small>当前筛选各选一项，超额不累加</small>
+        <button v-for="pick in picks" :key="pick.key" @click="show(pick)">
+          <span :data-tone="pick.test?.signal">{{
+            pick.test?.signal === "偏空" ? "风险因素" : "有利因素"
+          }}</span>
+          {{ pick.name }}
+          <b :data-tone="pick.test?.signal">{{ percent(pick.test?.excess) }}</b>
+        </button>
+        <span v-if="!picks.length">暂无满足方向和稳定性条件的信号</span>
+        <small>全池各选一项，超额不累加</small>
       </section>
     </template>
     <section class="diagnostics">
@@ -364,7 +353,7 @@ watch([pool, horizon, page], () => load(), { immediate: true });
               <tr
                 v-for="r in rows"
                 :key="r.key"
-                :class="{ chosen: r === selected }"
+                :class="{ chosen: r.key === selected?.key }"
                 @click="show(r)"
               >
                 <td>

@@ -46,6 +46,7 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
         r = c.get(url)
         assert r.status_code == 200, r.text
         assert r.json()["missing"] == 1 and not r.json()["items"]
+        assert r.json()["highlights"] == []
         report = c.post(url).json()
         assert report["filled"] == 1
 
@@ -62,7 +63,11 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
                 ]["test"]["observations"]
                 == 23
             )
-            assert c.get(url + "?page=1").json()["summary"] == report["summary"]
+            off_page = c.get(url + "?page=1").json()
+            assert off_page["summary"] == report["summary"]
+            assert not off_page["items"]
+            assert off_page["highlights"] == report["highlights"]
+            assert [row["key"] for row in off_page["highlights"]] == ["move"]
 
         assert report["count"] == 32
         assert report["total"] == 1
@@ -83,6 +88,7 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
             db.execute("DELETE FROM diagnosis_results WHERE pool='all' AND key='move'")
         partial = c.get(url).json()
         assert partial["missing"] == 1 and partial["summary"] is None
+        assert not partial["highlights"]
         assert c.post(url).json()["filled"] == 1
         assert c.get(url + "?horizon=0").status_code == 409
         assert c.get(url + "?horizon=20").status_code == 409
@@ -92,6 +98,7 @@ def test_stock_diagnosis(tmp_path, monkeypatch):
             db.execute("UPDATE factors SET archived=1 WHERE key='entry'")
         no_price = c.post(url).json()
         assert "adj_open" in no_price["message"]
+        assert not no_price["highlights"]
         assert no_price["items"][0]["test"] is None
         assert no_price["items"][0]["value"] == move["value"]
         with reg.catalog(tmp_path, True) as db:
