@@ -135,7 +135,7 @@ BaoStock 回补进程按交易日或按股票分配任务，每个下载进程�
 | factors.db | security_slots、factors、factor_versions、factor_dependencies、factor_jobs、factor_releases、coverage_months、release_months、pending_delete、diagnosis_results、diagnosis_exposures、factor_correlations | 永久证券列、依赖、发布、月块引用及诊断缓存 |
 | financial.db | financial_reports、financial_imports | 证券代码、报告期、来源表仅有一条当前版本 |
 | system.db | process_runs、process_logs、sync_tasks、sync_checkpoints、data_gaps、sync_errors | 按来源、证券、数据集和周期区分最新时间与连续完整时间 |
-| user.db | watchlist_groups、watchlist_items | 同一组内证券唯一 |
+| user.db | watchlist_groups、watchlist_items、watchlist_snapshots | 当前自选成员可编辑；按分组和日期持久化历史成员快照 |
 | intraday.db | minute_quotes、latest_quotes | 迁移 011。每只股票按来源交易日、分钟保留该分钟最新采样，另存最近报价供自选页读取 |
 
 结构化行情价格按元放大 10,000 倍存整数，成交量用股，成交额用分；分时缓存的 JSON 则直接沿用 API 单位。交易日期使用上海时区 YYYYMMDD，时间戳使用 Unix 毫秒。
