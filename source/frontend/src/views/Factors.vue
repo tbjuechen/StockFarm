@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { parseLibrary } from "../api/library";
-import { requestKey } from "../api/http";
+import { ApiError, requestKey } from "../api/http";
 import OperatorPicker from "../components/OperatorPicker.vue";
+import OptionPicker, { type PickerOption } from "../components/OptionPicker.vue";
 import FormulaEditor from "../components/FormulaEditor.vue";
-import { ApiError } from "../api/http";
 import { defineAsyncComponent } from "vue";
 const PythonEditor = defineAsyncComponent(
   () => import("../components/PythonEditor.vue"),
@@ -37,11 +37,18 @@ import {
 
 const examples = ref<string[][]>([]);
 
-function fillExample(event: Event) {
-  const select = event.target as HTMLSelectElement;
-  const example = examples.value.find(([id]) => id === select.value);
+const exampleOptions = computed<PickerOption[]>(() =>
+  examples.value.map(([id, title, expr]) => ({
+    value: id,
+    label: title,
+    tag: id === "ma_5" || id === "ma_20" ? "仅研究" : undefined,
+    hint: expr,
+  })),
+);
+
+function fillExample(value: string | number) {
+  const example = examples.value.find(([id]) => id === String(value));
   if (example) [key.value, name.value, formula.value] = example;
-  select.value = "";
 }
 
 const status = ref<Readiness>();
@@ -213,10 +220,23 @@ async function libraryAction(action: "import" | "initialize" | "export" | "defau
   }
 }
 
-function applyTemplate(event: Event) {
-  const select = event.target as HTMLSelectElement;
-  const rule = templates.value.find(([id]) => id === select.value);
-  select.value = "";
+const templateOptions = computed<PickerOption[]>(() =>
+  templates.value.map(([id, title, expr]) => ({
+    value: id,
+    label: title,
+    hint: expr,
+  })),
+);
+
+const sourceOptions = computed<PickerOption[]>(() =>
+  Object.entries(factorSources.value).map(([id, label]) => ({
+    value: id,
+    label,
+  })),
+);
+
+function applyTemplate(value: string | number) {
+  const rule = templates.value.find(([id]) => id === String(value));
   if (!rule) return;
   if (
     (formula.value || name.value || key.value !== "field_") &&
@@ -1034,24 +1054,35 @@ onUnmounted(() => {
                 />行情更新后自动计算</label
               >
             </div>
-            <label v-if="!derived && !current">常用公式
-              <select aria-label="常用公式" @change="fillExample">
-                <option value="">选择后填入编辑器，确认后再注册</option>
-                <option v-for="[id, title] in examples" :key="id" :value="id">{{ title }}{{ id === "ma_5" || id === "ma_20" ? "（仅研究，不参与诊断）" : "" }}</option>
-              </select>
-            </label>
-            <label v-if="derived && !current"
-              >规则模板<select @change="applyTemplate">
-                <option value="">自定义，或选择模板填入公式</option>
-                <option
-                  v-for="[id, title, expr] in templates"
-                  :key="id"
-                  :value="id"
-                >
-                  {{ title }} · {{ expr }}
-                </option>
-              </select></label
-            >
+            <div class="editor-pickers">
+              <OptionPicker
+                v-if="!derived && !current"
+                model-value=""
+                :options="exampleOptions"
+                prefix="常用公式"
+                placeholder="选择后填入编辑器，确认后再注册"
+                caption="填入常用公式"
+                @update:model-value="fillExample"
+              />
+              <OptionPicker
+                v-if="derived && !current"
+                model-value=""
+                :options="templateOptions"
+                prefix="规则模板"
+                placeholder="自定义，或选择模板填入公式"
+                caption="填入衍生字段模板"
+                @update:model-value="applyTemplate"
+              />
+              <OptionPicker
+                :model-value="sourceType"
+                :options="sourceOptions"
+                prefix="来源"
+                caption="选择因子来源"
+                @update:model-value="
+                  sourceType = String($event) as 'academic' | 'classic' | 'custom'
+                "
+              />
+            </div>
             <div class="pair">
               <label
                 >{{ derived ? "字段名称" : "因子名称"
@@ -1070,7 +1101,6 @@ onUnmounted(() => {
                   maxlength="64"
               /></label>
             </div>
-            <label>来源<select v-model="sourceType"><option v-for="(label, id) in factorSources" :key="id" :value="id">{{ label }}</option></select></label>
             <label
               >{{ derived ? "生产规则（发布后可在其他公式中引用）" : "计算公式"
               }}<FormulaEditor
@@ -1537,7 +1567,14 @@ textarea {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 14px;
-  margin: 16px 0;
+  margin: 14px 0 16px;
+}
+.editor-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
 }
 textarea,
 pre {

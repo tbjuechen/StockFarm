@@ -5,6 +5,7 @@ export interface PickerOption {
   value: string | number;
   label: string;
   tag?: string;
+  hint?: string;
 }
 
 const props = withDefaults(
@@ -12,6 +13,7 @@ const props = withDefaults(
     modelValue: string | number;
     options: PickerOption[];
     prefix?: string;
+    placeholder?: string;
     caption?: string;
     align?: "left" | "right";
     disabled?: boolean;
@@ -142,7 +144,10 @@ onUnmounted(() => {
       @click="toggle"
     >
       <span v-if="prefix" class="picker-prefix">{{ prefix }}</span
-      ><span class="picker-value">{{ selected?.label ?? modelValue }}</span
+      ><span
+        class="picker-value"
+        :class="{ placeholder: !selected && placeholder }"
+        >{{ selected?.label ?? placeholder ?? modelValue }}</span
       ><span v-if="selected?.tag" class="option-tag">{{ selected.tag }}</span
       ><svg
         viewBox="0 0 16 16"
@@ -182,6 +187,7 @@ onUnmounted(() => {
       >
         <span class="option-label">{{ item.label }}</span
         ><span v-if="item.tag" class="option-tag">{{ item.tag }}</span
+        ><span v-if="item.hint" class="option-hint">{{ item.hint }}</span
         ><span
           v-if="item.value === modelValue"
           class="check"
@@ -230,6 +236,10 @@ onUnmounted(() => {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
+.picker-value.placeholder {
+  color: #7b9086;
+  font-weight: 400;
+}
 .option-tag {
   color: #698676;
   background: #edf4ef;
@@ -239,6 +249,15 @@ onUnmounted(() => {
   border-radius: 4px;
   font-weight: 400;
   white-space: nowrap;
+}
+.option-hint {
+  margin-left: auto;
+  padding-left: 12px;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #82968d;
+  font: 11px ui-monospace, monospace;
 }
 svg {
   color: #86998e;
