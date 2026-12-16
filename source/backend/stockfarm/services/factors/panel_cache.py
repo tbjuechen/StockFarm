@@ -176,7 +176,15 @@ def sync(
 
     def _run():
         with _open(root, write=True) as db:
-            db.execute("BEGIN IMMEDIATE")
+            # TEMP rows stay private to this connection and may spill to disk.
+            # Scanning and compression only hold a WAL read snapshot of the cache.
+            db.execute("PRAGMA temp_store=FILE")
+            for table in ("months", "fields"):
+                db.execute(
+                    f"CREATE TEMP TABLE staged_{table} AS SELECT * FROM {table} WHERE 0"
+                )
+            version = db.execute("PRAGMA data_version").fetchone()[0]
+            db.execute("BEGIN")
             try:
                 meta = db.execute(
                     "SELECT cursor,first_date,last_date,width FROM meta WHERE singleton=1"
@@ -214,10 +222,9 @@ def sync(
                     else:
                         changes = changes_since(market, json.loads(meta[0]))
 
+                obsolete = set()
+                dirty_qlib = set()
                 if changes is None:
-                    db.execute("DELETE FROM fields")
-                    db.execute("DELETE FROM months")
-                    db.execute("DELETE FROM meta")
                     existing_months: dict[int, tuple[list[int], int, int]] = {}
                     dirty_months = set(groups)
                     mult_dirty = set(groups) if need_adj else set()
@@ -230,12 +237,6 @@ def sync(
                     }
                     obsolete = existing_months.keys() - groups.keys()
                     if obsolete:
-                        db.executemany(
-                            "DELETE FROM fields WHERE month=?", ((m,) for m in obsolete)
-                        )
-                        db.executemany(
-                            "DELETE FROM months WHERE month=?", ((m,) for m in obsolete)
-                        )
                         for m in obsolete:
                             existing_months.pop(m, None)
 
@@ -260,23 +261,7 @@ def sync(
                     if adj_from is not None:
                         left = bisect_left(days, adj_from)
                         mult_dirty.update(d // 100 for d in days[left:])
-                    if dirty_months:
-                        db.executemany(
-                            "DELETE FROM fields WHERE month=?",
-                            ((m,) for m in dirty_months),
-                        )
-                    if dirty_qlib:
-                        marks = ",".join("?" for _ in QLIB_FIELDS)
-                        for m in dirty_qlib:
-                            db.execute(
-                                f"DELETE FROM fields WHERE month=? AND field IN ({marks})",
-                                (m, *QLIB_FIELDS),
-                            )
                     if mult_dirty:
-                        db.executemany(
-                            "UPDATE months SET mult_zstd=NULL, mult_ready=0 WHERE month=?",
-                            ((m,) for m in mult_dirty),
-                        )
                         for m in mult_dirty:
                             if m in existing_months:
                                 dates_m, _, cols_m = existing_months[m]
@@ -290,7 +275,12 @@ def sync(
                         f"SELECT field,month FROM fields WHERE field IN ({marks})",
                         needed_fields,
                     ):
-                        present[f].add(m)
+                        if (
+                            changes is not None
+                            and m not in dirty_months
+                            and not (f in QLIB_FIELDS and m in dirty_qlib)
+                        ):
+                            present[f].add(m)
                     for f in needed_fields:
                         missing_field_months.update(groups.keys() - present[f])
 
@@ -306,6 +296,13 @@ def sync(
                     else set()
                 )
                 work = dirty_months | missing_field_months | missing_mult
+                if (
+                    not work
+                    and meta == (target_cursor, days[0], days[-1], width)
+                    and (not refresh_ids or prepared)
+                ):
+                    db.rollback()
+                    return
                 if work:
                     compressor = zstd.ZstdCompressor(level=1, threads=0)
                     req_names = list(names)
@@ -340,14 +337,7 @@ def sync(
                             )
                             mult_ready = 1 if need_adj else old_mult_ready
                             db.execute(
-                                """INSERT INTO months(month,cols,days_json,mask_zstd,mult_zstd,mult_ready)
-                                VALUES(?,?,?,?,?,?)
-                                ON CONFLICT(month) DO UPDATE SET
-                                    cols=excluded.cols,
-                                    days_json=excluded.days_json,
-                                    mask_zstd=excluded.mask_zstd,
-                                    mult_zstd=excluded.mult_zstd,
-                                    mult_ready=excluded.mult_ready""",
+                                "INSERT INTO staged_months VALUES(?,?,?,?,?,?)",
                                 (
                                     m,
                                     width,
@@ -359,9 +349,7 @@ def sync(
                             )
                         for f in needed_fields:
                             db.execute(
-                                """INSERT INTO fields(field,month,cols,data_zstd) VALUES(?,?,?,?)
-                                ON CONFLICT(field,month) DO UPDATE SET
-                                    cols=excluded.cols, data_zstd=excluded.data_zstd""",
+                                "INSERT INTO staged_fields VALUES(?,?,?,?)",
                                 (
                                     f,
                                     m,
@@ -371,6 +359,44 @@ def sync(
                             )
                         prev_m = m
 
+                # End the read snapshot before upgrading to the publishing lock.
+                # A concurrent commit invalidates this plan, even at the same cursor.
+                db.commit()
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA data_version").fetchone()[0] != version:
+                    raise RetryableFactorError(
+                        "STALE_INPUT", "缓存构建期间已更新，等待重试"
+                    )
+                if changes is None:
+                    db.execute("DELETE FROM fields")
+                    db.execute("DELETE FROM months")
+                else:
+                    for table in ("fields", "months"):
+                        db.executemany(
+                            f"DELETE FROM {table} WHERE month=?",
+                            ((m,) for m in obsolete),
+                        )
+                    db.executemany(
+                        "DELETE FROM fields WHERE month=?", ((m,) for m in dirty_months)
+                    )
+                    marks = ",".join("?" for _ in QLIB_FIELDS)
+                    for m in dirty_qlib:
+                        db.execute(
+                            f"DELETE FROM fields WHERE month=? AND field IN ({marks})",
+                            (m, *QLIB_FIELDS),
+                        )
+                    db.executemany(
+                        "UPDATE months SET mult_zstd=NULL, mult_ready=0 WHERE month=?",
+                        ((m,) for m in mult_dirty),
+                    )
+                db.execute("""INSERT INTO months SELECT * FROM staged_months WHERE 1
+                    ON CONFLICT(month) DO UPDATE SET
+                    cols=excluded.cols, days_json=excluded.days_json,
+                    mask_zstd=excluded.mask_zstd, mult_zstd=excluded.mult_zstd,
+                    mult_ready=excluded.mult_ready""")
+                db.execute("""INSERT INTO fields SELECT * FROM staged_fields WHERE 1
+                    ON CONFLICT(field,month) DO UPDATE SET
+                    cols=excluded.cols, data_zstd=excluded.data_zstd""")
                 db.execute(
                     """INSERT INTO meta(singleton,cursor,first_date,last_date,width)
                     VALUES(1,?,?,?,?)

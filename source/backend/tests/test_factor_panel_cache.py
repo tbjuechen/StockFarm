@@ -282,3 +282,75 @@ def test_prepared_full_jobs_share_one_refresh(tmp_path, monkeypatch):
     for job in jobs:
         publish(tmp_path, start(tmp_path, job))
     assert len(reads) == warmed
+
+
+def test_cache_scanning_leaves_writer_lock_available(tmp_path, monkeypatch):
+    sample(tmp_path, 4, 70)
+    warm_cache(tmp_path, {"close"})
+    original = panel_cache.Market.read_raw
+    reads = []
+
+    def inspect(*args, **kwargs):
+        with panel_cache._connect(tmp_path, write=True) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            assert writer.execute("SELECT count(*) FROM fields").fetchone()[0] > 0
+            assert not writer.execute(
+                "SELECT 1 FROM fields WHERE field='volume'"
+            ).fetchone()
+            writer.rollback()
+        reads.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(panel_cache.Market, "read_raw", inspect)
+    warm_cache(tmp_path, {"volume"})
+    assert len(reads) > 1
+    with panel_cache._connect(tmp_path) as db:
+        assert db.execute("SELECT 1 FROM fields WHERE field='volume'").fetchone()
+
+
+def test_cache_concurrent_commit_discards_staged_build(tmp_path, monkeypatch):
+    from stockfarm.services.factors.errors import RetryableFactorError
+
+    sample(tmp_path, 4, 70)
+    warm_cache(tmp_path, {"close"})
+    original = panel_cache.Market.read_raw
+    writes = []
+
+    def interleave(*args, **kwargs):
+        if not writes:
+            with panel_cache._connect(tmp_path, write=True) as db:
+                db.execute("INSERT INTO refreshes SELECT 'other-job',cursor FROM meta")
+                db.commit()
+            writes.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(panel_cache.Market, "read_raw", interleave)
+    with pytest.raises(RetryableFactorError, match="构建期间"):
+        warm_cache(tmp_path, {"volume"})
+    with panel_cache._connect(tmp_path) as db:
+        assert db.execute("SELECT 1 FROM refreshes WHERE job_id='other-job'").fetchone()
+        assert db.execute("SELECT 1 FROM fields WHERE field='close'").fetchone()
+        assert not db.execute("SELECT 1 FROM fields WHERE field='volume'").fetchone()
+    warm_cache(tmp_path, {"volume"})
+    with panel_cache._connect(tmp_path) as db:
+        assert db.execute("SELECT 1 FROM fields WHERE field='volume'").fetchone()
+
+
+def test_cache_publish_failure_rolls_back_all_staged_rows(tmp_path):
+    sample(tmp_path, 4, 70)
+    warm_cache(tmp_path, {"close"})
+    with panel_cache._connect(tmp_path, write=True) as db:
+        before = db.execute("SELECT * FROM months ORDER BY month").fetchall()
+        db.execute("""CREATE TRIGGER reject_volume BEFORE INSERT ON fields
+            WHEN NEW.field='volume' BEGIN SELECT RAISE(ABORT,'publish failed'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="publish failed"):
+        warm_cache(tmp_path, {"volume"}, ("full-job",))
+    with panel_cache._connect(tmp_path, write=True) as db:
+        assert db.execute("SELECT * FROM months ORDER BY month").fetchall() == before
+        assert db.execute("SELECT 1 FROM fields WHERE field='close'").fetchone()
+        assert not db.execute("SELECT 1 FROM fields WHERE field='volume'").fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM refreshes WHERE job_id='full-job'"
+        ).fetchone()
+        db.execute("DROP TRIGGER reject_volume")
+    warm_cache(tmp_path, {"volume"}, ("full-job",))
