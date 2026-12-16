@@ -1116,16 +1116,20 @@ onUnmounted(() => {
           :class="{ selected: v.key === current?.key }"
           @click="run(() => show(v))"
         >
-          <div class="row between">
-            {{ v.name
-            }}<span class="badge" :class="v.state">{{
+          <div class="entry-head">
+            <span class="entry-name" :title="v.name">{{ v.name }}</span
+            ><span class="badge" :class="v.state">{{
               v.stale && v.current_release && !active(v)
                 ? "待更新"
                 : labels[v.state]
             }}</span>
           </div>
-          <span class="badge source-badge">{{ factorSources[v.source_type ?? "custom"] }}</span>
-          <code>{{ v.key }}</code><FactorMeter
+          <div class="entry-meta">
+            <span class="badge source-badge">{{
+              factorSources[v.source_type ?? "custom"]
+            }}</span>
+            <code :title="v.key">{{ v.key }}</code>
+          </div><FactorMeter
             v-if="meter(v)"
             :stage="meter(v)!.stage"
             :percent="meter(v)!.percent"
@@ -1650,6 +1654,40 @@ h2 {
 .entry.selected:not(:disabled):hover {
   border-color: #4aa88e;
   background: #e8f6f0;
+}
+.entry-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.entry-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.entry-head .badge,
+.entry-meta .badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.entry-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 4px;
+  min-width: 0;
+}
+.entry-meta code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.entry-meta .source-badge {
+  margin: 0;
 }
 .entry code {
   font-size: 12px;
