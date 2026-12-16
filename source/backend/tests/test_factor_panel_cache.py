@@ -419,3 +419,39 @@ def test_cache_sync_reports_progress_and_supports_cancellation(tmp_path):
         )
     with panel_cache._connect(tmp_path) as db:
         assert not db.execute("SELECT 1 FROM fields WHERE field='volume'").fetchone()
+
+
+def test_cache_sync_fetches_only_missing_fields_and_skips_cached_adj(
+    tmp_path, monkeypatch
+):
+    sample(tmp_path, 4, 70)
+    warm_cache(tmp_path, {"adj_close"})
+    requested = []
+    orig_init = panel_cache.Market.__init__
+
+    def spy_init(self, db, days, names, symbol=None, slots=None):
+        requested.append(list(names))
+        return orig_init(self, db, days, names, symbol=symbol, slots=slots)
+
+    monkeypatch.setattr(panel_cache.Market, "__init__", spy_init)
+    warm_cache(tmp_path, {"adj_close", "volume"})
+    assert requested == [["volume"]]
+
+    # Also verify adding adj_close when close is already cached only fetches multiplier.
+    sample_adj = tmp_path / "adj_only"
+    sample_adj.mkdir()
+    sample(sample_adj, 4, 70)
+    warm_cache(sample_adj, {"close"})
+    requested.clear()
+    warm_cache(sample_adj, {"adj_close"})
+    assert requested == [["adj_close"]]
+    with store(sample_adj) as market, reg.catalog(sample_adj) as db:
+        mapping = dict(db.execute("SELECT security_id,slot_id FROM security_slots"))
+        with panel_cache.preview_reader(
+            sample_adj,
+            cursor(market),
+            checked_days(market),
+            len(mapping),
+            {"adj_close"},
+        ) as reader:
+            assert reader is not None

@@ -276,8 +276,8 @@ def sync(
                                 existing_months[m] = (dates_m, 0, cols_m)
 
                 missing_field_months: set[int] = set()
+                present: dict[str, set[int]] = defaultdict(set)
                 if needed_fields:
-                    present: dict[str, set[int]] = defaultdict(set)
                     marks = ",".join("?" for _ in needed_fields)
                     for f, m in db.execute(
                         f"SELECT field,month FROM fields WHERE field IN ({marks})",
@@ -317,7 +317,16 @@ def sync(
                     if progress is not None:
                         progress(0, total, None, "cache")
                     compressor = zstd.ZstdCompressor(level=1, threads=0)
-                    req_names = list(names)
+                    fetch_fields = [
+                        f for f in needed_fields if len(present[f]) < len(groups)
+                    ]
+                    fetch_adj = bool(missing_mult)
+                    req_names = [
+                        ("adj_" + f if fetch_adj and f in PRICES else f)
+                        for f in fetch_fields
+                    ]
+                    if fetch_adj and not any(x.startswith("adj_") for x in req_names):
+                        req_names.append("adj_close")
                     reader = None
                     prev_m = None
                     for m, dates in groups.items():
@@ -331,10 +340,11 @@ def sync(
                         scaled, mask, mult = reader.read_raw(dates)
                         need_month_row = m in dirty_months or m in missing_mult
                         if need_month_row:
+                            write_mult = m in missing_mult
                             old_mult_blob = None
                             old_mult_ready = 0
                             if (
-                                not need_adj
+                                not write_mult
                                 and m not in dirty_months
                                 and m not in mult_dirty
                             ):
@@ -346,10 +356,10 @@ def sync(
                                     old_mult_blob, old_mult_ready = row
                             mult_blob = (
                                 _compress_array(compressor, mult, "<f8")
-                                if need_adj
+                                if write_mult
                                 else old_mult_blob
                             )
-                            mult_ready = 1 if need_adj else old_mult_ready
+                            mult_ready = 1 if write_mult else old_mult_ready
                             db.execute(
                                 "INSERT INTO staged_months VALUES(?,?,?,?,?,?)",
                                 (
@@ -361,16 +371,17 @@ def sync(
                                     mult_ready,
                                 ),
                             )
-                        for f in needed_fields:
-                            db.execute(
-                                "INSERT INTO staged_fields VALUES(?,?,?,?)",
-                                (
-                                    f,
-                                    m,
-                                    width,
-                                    _compress_array(compressor, scaled[f], "<f8"),
-                                ),
-                            )
+                        for f in fetch_fields:
+                            if m not in present[f]:
+                                db.execute(
+                                    "INSERT INTO staged_fields VALUES(?,?,?,?)",
+                                    (
+                                        f,
+                                        m,
+                                        width,
+                                        _compress_array(compressor, scaled[f], "<f8"),
+                                    ),
+                                )
                         prev_m = m
                         done += 1
                         if progress is not None:
