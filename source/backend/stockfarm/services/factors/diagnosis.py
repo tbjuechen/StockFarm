@@ -2,20 +2,17 @@
 
 import json
 from hashlib import sha256
-from math import ceil
 
-from stockfarm.providers.csindex import SIZES
+from stockfarm.providers.csindex import SIZES, sufficient_members
 from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories import factors as registry
 from stockfarm.storage.repositories import watchlists
 from stockfarm.storage.repositories.bars.daily import store
 
 from .backtest import for_bucket, supplement
-from .identity import identity
+from .identity import code_at, identity
 from .market import calendar
 from .portfolio import composite, load_pairs, update_pairs
-
-INDEX_COVERAGE = 0.95
 
 
 def _choices(db):
@@ -45,12 +42,13 @@ def _members(db, market, pool, day, mapping, choices, index_codes):
         for (raw,) in market.execute(
             """
             SELECT i.symbol FROM meta.instruments i CROSS JOIN qlib_daily q ON q.instrument_id=i.id
-            AND q.trade_date=? WHERE i.asset_type='STOCK' AND i.exchange IN ('SH','SZ') AND q.total_mv>0
+            AND q.trade_date=? WHERE i.asset_type='STOCK' AND i.exchange IN ('SH','SZ')
+            AND i.list_date<=? AND (i.delist_date IS NULL OR i.delist_date>?) AND q.total_mv>0
             ORDER BY q.total_mv DESC,i.symbol""",
-            (day,),
+            (day, day, day),
         ):
             sec = identity(raw)
-            if sec in mapping:
+            if sec in mapping and raw == code_at(sec, day):
                 members.add(sec)
                 if len(members) == n:
                     break
@@ -72,10 +70,9 @@ def _resolve_pool(db, market, day, mapping, symbol, choices, index_codes):
         if code and code in SIZES
     ]
     candidates = indices + [(n, 1, f"top{n}") for n in (500, 1000, 2000)]
-    for size, kind, pool in sorted(candidates):
+    for size, _, pool in sorted(candidates):
         stamp, members = _members(db, market, pool, day, mapping, choices, index_codes)
-        minimum = ceil(size * INDEX_COVERAGE) if kind == 0 else size
-        if len(members) >= minimum and symbol in members:
+        if sufficient_members(len(members), size) and symbol in members:
             return pool, stamp, members
     return "all", None, sorted(mapping)
 

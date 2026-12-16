@@ -305,7 +305,7 @@ class Market:
                         raise ValueError(f"{d} 停牌与日 K 冲突")
                     mask[pos] = SUSPENDED
                     verified[pos] = ok
-        if not allow_missing and not self.qlib and (mask == MISSING).any():
+        if not (self.qlib or allow_missing) and (mask == MISSING).any():
             i, j = np.argwhere(mask == MISSING)[0]
             code = next(k for k, v in self.slots.items() if v == j)
             raise ValueError(f"{days[i]} {code} 缺少正式日 K 或停牌记录")

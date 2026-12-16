@@ -310,6 +310,9 @@ def test_recommend_smallest_complete_pool(tmp_path):
 
         assert pick(0) == "-4"
         assert pick(55) == "-1"
+        with connection(tmp_path / "user.db") as user, user:
+            watchlists.save(user, -1, day, {s: s for s in ordered[:296]})
+        assert pick(55) == "-2"
         assert pick(301) == "-2"
         assert pick(500) == "all"
         with connection(tmp_path / "user.db") as user, user:
@@ -521,3 +524,34 @@ def test_reader_gate_releases_serial_lock_before_thread_start():
         assert await gate.run_read(lambda: "retry", serial_lock=serial_lock) == "retry"
 
     asyncio.run(scenario())
+
+
+def test_top_filters_before_cutoff(tmp_path):
+    day = sample(tmp_path, 503, 3)[-2]
+    with store(tmp_path) as db, db:
+        db.execute("UPDATE meta.instruments SET exchange='BJ' WHERE id=503")
+        db.execute(
+            "UPDATE meta.instruments SET symbol='300114.SZ',exchange='SZ' WHERE id=501"
+        )
+        db.execute(
+            "INSERT INTO qlib_daily(instrument_id,trade_date,total_mv,factor_base) SELECT id,?,id,1 FROM meta.instruments",
+            (day,),
+        )
+        mapping = dict(
+            db.execute("SELECT symbol,id FROM meta.instruments WHERE id!=502")
+        )
+        mapping["302132.SZ"] = 501
+        _, _, members = diagnosis.universe(tmp_path, db, "top500", day, mapping)
+        assert len(members) == 500 and "600000.SH" in members
+
+
+def test_small_index_gap():
+    from stockfarm.providers.csindex import parse
+
+    rows = [
+        ["20261215", "000300", "", "", str(600000 + i), "sample", "", "上海证券交易所"]
+        for i in range(299)
+    ]
+    assert len(parse("000300", rows)[1]) == 299
+    with np.testing.assert_raises(ValueError):
+        parse("000300", rows[:296])
