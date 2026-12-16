@@ -2,6 +2,7 @@
 
 import ast
 import json
+import re
 from threading import Lock
 
 from .builtin import NUMPY, REGISTRY
@@ -169,7 +170,8 @@ def remove(root, name):
 
 
 def expand(formula, rules):
-    if not rules or not any(k in formula.lower() for k in rules):
+    calls = {name.lower() for name in re.findall(r"\b([A-Za-z_]\w*)\s*\(", formula)}
+    if not rules or not calls.intersection(rules):
         return formula
     try:
         tree = ast.parse(formula.strip(), mode="eval")

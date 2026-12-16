@@ -138,7 +138,7 @@ class Market:
             # A status-only suspension has no checked adjustment record. Preserve
             # that gap even when an incremental window starts after the suspension.
             for table, where in (
-                ("bars_1d", "AND factors_checked=0"),
+                ("bars_1d", "AND factors_checked=0 AND is_final=1 AND adjust_flag=3"),
                 ("daily_suspensions", "AND factors_checked=0"),
                 (
                     "meta.instrument_status",
@@ -151,7 +151,7 @@ class Market:
                 for pk, d, _ in self.select(table, "1", self.days[0], first - 1, where):
                     if pk in self.bounds:
                         a, b, j = self.bounds[pk]
-                        if a <= d < b:
+                        if a <= d < b and d in self.days:
                             self.invalid[j] = True
         m = np.full(verified.shape, np.nan)
         m[0] = self.multiplier

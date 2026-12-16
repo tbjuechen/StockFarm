@@ -99,3 +99,17 @@ def test_daily_metrics(tmp_path):
         }.items():
             assert data[key][0][0, 0] == value
         assert data["total_mv"][1][1, 0] == MISSING
+
+
+def test_unfinalized_history_does_not_invalidate_adjusted_tail(tmp_path):
+    populate(tmp_path)
+    with store(tmp_path) as db:
+        days, _ = calendar(db)
+        db.execute(
+            "UPDATE bars_1d SET is_final=0,factors_checked=0 WHERE trade_date=?",
+            (days[0],),
+        )
+        source = Market(db, days, {"adj_close"}, "600000.SH")
+        inputs, _ = source.read(days[-1:])
+        assert inputs["adj_close"][0][0, 0] == 15
+        assert inputs["adj_close"][1][0, 0] == 0

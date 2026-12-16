@@ -303,3 +303,35 @@ def test_numpy_operator(tmp_path, monkeypatch):
         # Delete custom operator cleanly.
         assert c.delete(path + "/safe_div").status_code == 200
         assert c.delete(path + "/safe_div").status_code == 404
+
+
+def test_short_operator_name_can_be_removed_after_publication(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    populate(tmp_path)
+    with TestClient(app) as client:
+        path = URL + "/catalog/operators"
+        assert (
+            client.post(
+                path, json={"label": "标识", "source": "def c(x): return x"}
+            ).status_code
+            == 200
+        )
+        for key in ("one", "two"):
+            response = client.post(
+                URL,
+                json={"key": key, "name": key, "formula": "c(close)"},
+                headers={"Idempotency-Key": key},
+            )
+            assert response.status_code == 202
+            wait_for(tmp_path, key)
+        assert client.delete(path + "/c").status_code == 200
+        assert (
+            client.get(URL + "/one/values?symbol=600000.SH").json()["items"][-1][
+                "value"
+            ]
+            == 10
+        )
+        assert (
+            client.post(URL + "/validate", json={"formula": "c(close)"}).status_code
+            == 422
+        )

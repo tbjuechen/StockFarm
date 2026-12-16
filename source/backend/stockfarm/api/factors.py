@@ -102,13 +102,7 @@ def remove_operator(request: Request, key: str):
     rules = operators.read(request.app.state.factors.root)
     if key not in rules:
         raise KeyError(key)
-    with reg.catalog(request.app.state.factors.root) as db:
-        refs = []
-        for row in db.execute("SELECT v.key,v.formula FROM factor_versions v"):
-            if key.lower() in row["formula"].lower():
-                refs.append(row["key"])
-        if len(set(refs)) > 1:
-            raise ValueError("算子被多个因子引用，不能下线")
+    # Published versions persist expanded formulas and remain independent of the catalog.
     operators.remove(request.app.state.factors.root, key)
     return {"key": key}
 
