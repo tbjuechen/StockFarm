@@ -24,6 +24,8 @@
 
 本地验证和常规 CI 默认只用 Python 3.12，不重复运行 Python 3.11 环境。涉及 Python 兼容性声明或依赖兼容性时，再按需验证其他版本。
 
+CI 仅在推送 `v*` 标签时运行，在同一个工作流中完成检查和打包。分支推送、PR 和 Release 发布事件均不触发 CI。
+
 ```sh
 uv run --locked --directory source/backend pytest -q
 uv run --locked --directory source/backend ruff check stockfarm tests

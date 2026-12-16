@@ -1,8 +1,8 @@
-name: Package StockFarm
+name: Check and Package StockFarm
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*']
 
 permissions:
   contents: read
