@@ -287,15 +287,20 @@ def sync_benchmarks(
             stock = target_stock(db, symbol)
             if stock is None:
                 raise ValueError(f"未注册宽基 {symbol}")
-            latest = db.execute(
-                "SELECT max(trade_date) FROM bars_1d WHERE instrument_id=?",
-                (stock.instrument_id,),
-            ).fetchone()[0]
             first = max(day_number(start), stock.list_date)
-            full = mode == "full" or latest is None
-            if not full:
-                first = max(first, latest + 1)
             dates = open_dates(db, first, day_number(end))
+            full = mode == "full"
+            if not full:
+                seen = {
+                    d
+                    for (d,) in db.execute(
+                        "SELECT trade_date FROM bars_1d WHERE instrument_id=? AND is_final=1 AND adjust_flag=3",
+                        (stock.instrument_id,),
+                    )
+                }
+                dates -= seen
+                # Some providers omit early history. Keep valid later dates and log holes.
+                full = not seen or tolerate_errors
             if dates:
                 extra = (
                     {"report_transfer": False, "attempts": 1} if tolerate_errors else {}
@@ -315,9 +320,15 @@ def sync_benchmarks(
 
 
 def refresh_benchmarks(db, end):
-    symbols = [s for s in BENCHMARK_INDICES if target_stock(db, s) is not None]
-    if symbols:
-        sync_benchmarks(db, symbols, "1990-12-19", end, tolerate_errors=True)
+    # Repair internal holes too, without fetching decades before the local stock window.
+    first = db.execute(
+        """SELECT MIN(d.trade_date) FROM daily_imports d
+        JOIN meta.status_imports USING(trade_date,run_id)
+        WHERE d.fields_complete=1 AND d.trade_date<=?""",
+        (day_number(end),),
+    ).fetchone()[0]
+    if first:
+        sync_benchmarks(db, BENCHMARK_INDICES, iso(first), end, tolerate_errors=True)
 
 
 def main(start, end, mode, strategy, workers, symbol=None):

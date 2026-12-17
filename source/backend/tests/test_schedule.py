@@ -45,7 +45,7 @@ def test_incremental_schedule(tmp_path, monkeypatch):
         await task.schedule_updates(now.replace(hour=22))
         assert len(runs) == 2
         assert runs[1].options["start"] == "2025" and runs[1].options["end"] == "2026"
-        assert [r.options["source"] for r in runs] == ["baostock", "f10"]
+        assert [r.options["source"] for r in runs] == ["update", "f10"]
         assert all(
             r.trigger == "定时" and r.options["mode"] == "incremental" for r in runs
         )

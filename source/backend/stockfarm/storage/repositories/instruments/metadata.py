@@ -26,7 +26,7 @@ def backfill_readiness(path: Path) -> dict[str, bool]:
     with connection(path) as db:
         stocks, mappings, calendar = db.execute("""
             SELECT EXISTS(SELECT 1 FROM instruments WHERE asset_type='STOCK'),
-                   EXISTS(SELECT 1 FROM instrument_mappings WHERE source='baostock'),
+                   EXISTS(SELECT 1 FROM instrument_mappings m JOIN instruments i ON i.id=m.instrument_id WHERE m.source='baostock' AND i.asset_type='STOCK'),
                    EXISTS(SELECT 1 FROM trading_calendar WHERE exchange='SH' AND is_open=1)
         """).fetchone()
     return {"financial": bool(stocks), "daily": bool(stocks and mappings and calendar)}

@@ -80,7 +80,7 @@ def test_history_gap_and_incremental(monkeypatch, tmp_path):
     def download(jobs, workers, metrics):
         for job in jobs:
             calls.append(job)
-            yield job.key, ([("2026-12-11", job.key, *ROWS[0][2:])], [])
+            yield job.key, ([(job.end, job.key, *ROWS[0][2:])], [])
 
     monkeypatch.setattr(daily, "download", download)
     monkeypatch.setattr(daily, "progress", lambda *args, **kwargs: logs.append(args))
@@ -98,7 +98,10 @@ def test_history_gap_and_incremental(monkeypatch, tmp_path):
         )
         assert any("历史缺失" in str(line) for line in logs)
         daily.sync_benchmarks(db, ["000852.SH"], "2026-12-10", "2026-12-11")
-        assert len(calls) == 2
+        assert len(calls) == 3
+        assert calls[-1].start == calls[-1].end == "2026-12-10"
+        daily.sync_benchmarks(db, ["000852.SH"], "2026-12-10", "2026-12-11")
+        assert len(calls) == 3
         with pytest.raises(ValueError):
             daily.sync_index(db, "2026-12-10", "2026-12-11", "000300.SH")
         monkeypatch.setattr(

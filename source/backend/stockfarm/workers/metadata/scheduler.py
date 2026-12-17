@@ -179,6 +179,8 @@ class MetadataScheduler:
         end: str,
         start: str = "1990-12-19",
         mode: str = "incremental",
+        *,
+        trigger="手动",
     ):
         if self.blocked(source):
             return False
@@ -192,7 +194,7 @@ class MetadataScheduler:
             "update": "每日增量",
             "qlib": "Qlib 因子与估值",
         }[source]
-        run = self.manager.register(name, "手动", stages, ("bars_1d",))
+        run = self.manager.register(name, trigger, stages, ("bars_1d",))
         run.options = {
             "source": source,
             "start": start,
@@ -338,7 +340,7 @@ class MetadataScheduler:
         if (
             settings.daily
             and clock >= settings.daily_time
-            and not self.blocked("baostock")
+            and not self.blocked("update")
         ):
             due.add("bars_1d")
         if (
@@ -362,10 +364,13 @@ class MetadataScheduler:
             and await asyncio.to_thread(
                 trading_day, self.path, int(day.strftime("%Y%m%d"))
             )
+            is not False
         ):
             if settings is not self.settings:
                 return
-            self.request_daily(DailyBackfill(start=day, end=day), trigger="定时")
+            self.request_pipeline(
+                "update", day.isoformat(), day.isoformat(), trigger="定时"
+            )
         if settings is self.settings and "financial" in due and ready["financial"]:
             self.request_financial(
                 FinancialBackfill(start=day.year - 1, end=day.year), trigger="定时"
