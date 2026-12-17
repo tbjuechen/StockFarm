@@ -87,7 +87,7 @@ async def lifespan(app: FastAPI):
             app.state.metadata.closing = True
 
 
-app = FastAPI(title="StockFarm", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="StockFarm", version="0.4.0", lifespan=lifespan)
 
 
 @app.middleware("http")
