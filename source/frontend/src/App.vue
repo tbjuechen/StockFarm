@@ -6,6 +6,11 @@ import Processes from "./views/Processes.vue";
 import Instruments from "./views/Instruments.vue";
 import TradingCalendar from "./views/TradingCalendar.vue";
 
+const backtestPage = {
+  path: "#/backtest",
+  label: "策略回测",
+  view: defineAsyncComponent(() => import("./views/Backtest.vue")),
+};
 const factorsPage = {
   path: "#/factors",
   label: "因子研究",
@@ -82,7 +87,7 @@ function readPath() {
 }
 const hash = ref(readPath());
 const current = computed(() =>
-  hash.value === "#/factors"
+  hash.value === "#/backtest" ? backtestPage : hash.value === "#/factors"
     ? factorsPage
     : hash.value === "#/watchlists"
       ? watchPage
@@ -98,6 +103,7 @@ function navigate() {
     current.value !== pages[0] &&
     current.value !== stockPage &&
     current.value !== watchPage &&
+    current.value !== backtestPage &&
     current.value !== factorsPage &&
     current.value !== reportsPage
   )
@@ -170,6 +176,17 @@ onUnmounted(() => window.removeEventListener("hashchange", navigate));
             <path d="M5 4h13M5 20h13M17 4l-9 8 9 8" />
           </svg>
           <span>因子研究</span>
+        </a>
+        <a
+          href="#/backtest"
+          :aria-current="current === backtestPage ? 'page' : undefined"
+          title="策略回测"
+          aria-label="策略回测"
+        >
+          <svg width="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 3v17h18M6 15l5-6 4 3 6-8M16 4h5v5" />
+          </svg>
+          <span>策略回测</span>
         </a>
         <a
           href="#/reports"
