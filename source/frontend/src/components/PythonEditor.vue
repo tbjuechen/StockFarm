@@ -11,6 +11,8 @@ const props = defineProps<{
   readonly: boolean;
   numpy: Record<string, number>;
   operators: Record<string, string>;
+  factors?: Record<string, string>;
+  benchmarks?: Record<string, string>;
 }>();
 const emit = defineEmits<{ "update:modelValue": [value: string] }>();
 const host = ref<HTMLElement>(),
@@ -70,7 +72,14 @@ onMounted(() => {
                         : "(x, y)",
                 })),
               };
+            const apiOptions = [
+              ...["ctx.date", "ctx.is_rebalance_day", "ctx.universe", "ctx.positions", "ctx.cash_weight", "ctx.equity"].map((label) => ({ label, type: "property", boost: 15 })),
+              ...["factor", "factor_history", "price", "market_cap", "industry", "benchmark", "benchmark_ma", "select_top", "log"].map((name) => ({ label: "ctx." + name, type: "function", detail: name === "factor" ? "(key, *, winsorize=None, neutralize=None, standardize=None, industry_scheme='sw2021')" : undefined, boost: 12 })),
+              ...Object.entries(props.factors ?? {}).map(([key, name]) => ({ label: key, type: "constant", detail: name })),
+              ...Object.entries(props.benchmarks ?? {}).map(([key, name]) => ({ label: key, type: "constant", detail: name })),
+            ];
             return completeFromList([
+              ...apiOptions,
               { label: "np", type: "namespace" },
               ...["def", "return"].map((label) => ({
                 label,

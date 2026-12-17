@@ -229,6 +229,8 @@ class StrategyContext:
         industry_scheme="sw2021",
         **options,
     ):
+        if key not in self._factors:
+            raise KeyError(f"因子 {key!r} 未加载，请加入 STRATEGY_REQUIREMENTS.factors")
         x = np.where(self._mask[-1], self._factors[key][-1], np.nan)
         groups = self._groups.get(
             industry_scheme, np.full(self._mask.shape, -1, dtype=np.int16)
@@ -261,13 +263,25 @@ class StrategyContext:
     def price(self, field="adj_close", window=1):
         check_window(window)
         self._check_history(window, "行情")
+        if field not in self._prices:
+            raise KeyError(
+                f"行情字段 {field!r} 未加载，请加入 STRATEGY_REQUIREMENTS.price_fields"
+            )
         x = self._prices[field]
         return self._section(x[-1]) if window == 1 else readonly(x[-window:])
 
     def market_cap(self, kind="circ_mv"):
+        if kind not in self._caps:
+            raise KeyError(
+                "未加载市值数据，请设置 STRATEGY_REQUIREMENTS.market_cap = True"
+            )
         return self._section(self._caps[kind][-1])
 
     def industry(self, scheme="sw2021"):
+        if scheme not in self._groups:
+            raise KeyError(
+                f"行业方案 {scheme!r} 未加载，请加入 STRATEGY_REQUIREMENTS.industry_schemes"
+            )
         return {
             s: self._names[scheme][i]
             for s, i in zip(self._symbols, self._groups[scheme][-1])

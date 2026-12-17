@@ -10,6 +10,7 @@ onUnmounted(() => {
   document.title = previousTitle;
 });
 const cap = ref<any>(),
+  sdk = ref<any>(),
   library = ref<Record<string, { name: string }>>({}),
   templates = ref<{ name: string; code: string }[]>([]),
   strategies = ref<ReturnType<typeof blank>[]>([]),
@@ -20,6 +21,14 @@ const cap = ref<any>(),
   error = ref(""),
   message = ref(""),
   collapsed = ref(false);
+const validation = ref<any>(null);
+const savedDraft = ref("");
+function draftState() {
+  return JSON.stringify(draft.value);
+}
+function confirmDiscard() {
+  return draftState() === savedDraft.value || confirm("当前策略有未保存的修改，确定切换并放弃这些修改吗？");
+}
 const form = computed(() => draft.value.config.form),
   u = computed(() => draft.value.config.universe),
   ex = computed(() => draft.value.config.execution),
@@ -77,7 +86,8 @@ async function action(fn: () => Promise<void>) {
     busy.value = false;
   }
 }
-function fresh() {
+function fresh(force = false) {
+  if (!force && savedDraft.value && !confirmDiscard()) return;
   const b = cap.value.benchmarks;
   draft.value = blank(
     keys.value[0],
@@ -90,6 +100,7 @@ function fresh() {
   history.value = [];
   selected.value = "";
   message.value = error.value = "";
+  savedDraft.value = draftState();
 }
 async function refresh() {
   const id = draft.value.id;
@@ -102,25 +113,29 @@ async function refresh() {
   }
 }
 async function open(item: ReturnType<typeof blank>) {
+  if (!confirmDiscard()) return;
   draft.value = JSON.parse(JSON.stringify(item));
   draft.value.config.form ??= blank(keys.value[0]).config.form;
   selected.value = "";
   history.value = [];
   await refresh();
   selected.value = history.value[0]?.id || "";
+  savedDraft.value = draftState();
 }
 onMounted(() =>
   action(async () => {
-    const [caps, items, saved, examples] = await Promise.all([
+    const [caps, items, saved, examples, environment] = await Promise.all([
       jsonRequest<any>("/api/capabilities?summary=true", {}, 30000),
       api("/factors"),
       api("/strategies"),
       api("/templates"),
+      api("/sdk"),
     ]);
     cap.value = caps;
     library.value = items;
     strategies.value = saved;
     templates.value = examples;
+    sdk.value = environment;
     fresh();
     if (saved.length) await open(saved[0]);
   }),
@@ -166,14 +181,27 @@ async function save() {
     id ? "PUT" : "POST",
   );
   draft.value.id = result.id;
+  savedDraft.value = draftState();
   strategies.value = await api("/strategies");
   message.value = "策略已保存";
   return result.id;
 }
 async function run() {
+  if (draft.value.mode === "python") {
+    await validatePython();
+    if (!validation.value?.valid) throw new Error(validation.value?.error || "Python 策略验证失败");
+  }
   const strategy_id = await save();
   selected.value = (await api("/runs", { strategy_id })).run_id;
   await refresh();
+}
+async function validatePython() {
+  validation.value = await api("/validate", { code: draft.value.code });
+  if (!validation.value.valid) {
+    const where = validation.value.line ? `（第 ${validation.value.line} 行，第 ${validation.value.column || 1} 列）` : "";
+    throw new Error((validation.value.error || "策略验证失败") + where);
+  }
+  message.value = "策略语法与静态依赖检查通过";
 }
 async function today() {
   const id = await save();
@@ -199,7 +227,7 @@ async function remove() {
   if (!confirm("删除当前策略？历史回测会保留。")) return;
   await api("/strategies/" + draft.value.id, undefined, "DELETE");
   strategies.value = await api("/strategies");
-  fresh();
+  fresh(true);
 }
 </script>
 <template>
@@ -230,7 +258,7 @@ async function remove() {
         <section v-if="!collapsed" class="library">
           <div class="row">
             <h2>我的策略</h2>
-            <button @click="fresh" :disabled="busy">＋ 新建策略</button>
+            <button @click="fresh()" :disabled="busy">＋ 新建策略</button>
           </div>
           <button
             v-for="item in strategies"
@@ -419,7 +447,14 @@ async function remove() {
                   :readonly="false"
                   :numpy="{}"
                   :operators="{}"
+                  :factors="Object.fromEntries(Object.entries(library).map(([k, v]) => [k, v.name]))"
+                  :benchmarks="indices"
                 />
+                <div class="row">
+                  <button :disabled="busy" @click="action(validatePython)">验证策略</button>
+                  <small v-if="sdk">Python {{ sdk.python }} · {{ sdk.modules.join("、") }} · {{ sdk.limits }}</small>
+                  <small v-if="validation?.dynamic_dependencies">包含动态依赖，当前会采用完整历史兼容加载。</small>
+                </div>
                 <details>
                   <summary>ctx API 速查</summary>
                   <p>
@@ -434,6 +469,14 @@ async function remove() {
                 </details>
               </div>
             </template>
+            <details v-if="draft.mode === 'python'" class="sdk-docs">
+              <summary>策略数据需求声明</summary>
+              <p>history_days 会保留信号日之前声明范围内的历史。动态依赖也应列入声明。</p>
+              <pre>STRATEGY_REQUIREMENTS = {
+    "factors": ["momentum"], "history_days": 252,
+    "market_cap": False, "industries": []
+}</pre>
+            </details>
             <h2>选股域与调仓</h2>
             <div class="fields">
               <label

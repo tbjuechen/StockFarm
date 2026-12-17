@@ -18,6 +18,13 @@ const run = ref<any>(),
   error = ref("");
 const path = "/runs/" + props.id;
 const s = computed(() => run.value?.summary);
+const errorSummary = computed(() => {
+  const detail = String(run.value?.error || "").split("\n").filter(Boolean).at(-1) || "回测中断";
+  if (detail.includes("基准缺少交易日")) return `${detail}。请缩短回测区间或补齐该基准指数行情。`;
+  if (detail.includes("history_days")) return `${detail}。请检查并扩大策略声明的历史窗口。`;
+  if (detail.includes("未加载")) return `${detail}。请将依赖因子加入策略数据需求声明。`;
+  return detail;
+});
 const reasons: Record<string, string> = {
   LIMIT_UP: "涨停买不进",
   LIMIT_DOWN: "跌停卖不出",
@@ -127,7 +134,11 @@ onUnmounted(() => {
         <small>{{ new Date(run.started_at).toLocaleString() }}</small>
       </div>
       <p class="notice" v-for="w in run.warnings">{{ w }}</p>
-      <pre v-if="run.error" role="alert">{{ run.error }}</pre>
+      <div v-if="run.error" class="failure" role="alert">
+        <b>回测未完成</b>
+        <p>{{ errorSummary }}</p>
+        <details><summary>完整技术日志</summary><pre>{{ run.error }}</pre></details>
+      </div>
       <div v-else-if="!s" class="row">
         <progress :value="run.step || 0" max="3" />{{
           run.events?.at(-1)?.message
@@ -294,9 +305,11 @@ onUnmounted(() => {
         </template>
       </template>
       <template v-if="tab === 3 || !s">
-        <pre
-          >{{ run.events?.map((e: any) => e.message).join("\n") }}
+        <details :open="!!s">
+          <summary>{{ s ? "运行日志" : "运行阶段与技术日志" }}</summary>
+          <pre>{{ run.events?.map((e: any) => e.message).join("\n") }}
 {{ run.logs?.join("\n") }}</pre>
+        </details>
         <details>
           <summary>完整参数与源码快照</summary>
           <pre>{{ JSON.stringify(run.params_snapshot, null, 2) }}</pre>
