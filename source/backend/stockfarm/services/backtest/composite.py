@@ -84,14 +84,21 @@ def combine(ctx, form):
                 w = max(0, direction * ir)
         values.append(ctx.factor(f.key, **options).values * direction)
         weights.append(w)
-    if not sum(weights):
+    if form.combine_method == "icir" and not sum(weights):
         weights = [1] * len(weights)
-    active = np.asarray(weights) > 0
-    return ctx._section(
-        np.average(
-            np.asarray(values)[active], axis=0, weights=np.asarray(weights)[active]
-        )
+    x = np.asarray(values)
+    w = np.asarray(weights)[:, None]
+    valid = np.isfinite(x) & (w > 0)
+    total = np.where(valid, w, 0).sum(axis=0)
+    weighted = (np.where(valid, x, 0) * w).sum(axis=0)
+    score = np.divide(
+        weighted, total, out=np.full(total.shape, np.nan), where=total > 0
     )
+    result = ctx._section(score)
+    counts = valid.sum(axis=0)
+    counts.flags.writeable = False
+    result.valid_factor_count = counts
+    return result
 
 
 def select(

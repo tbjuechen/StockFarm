@@ -12,6 +12,15 @@ from .composite import combine, select
 from .cross_section import preprocess
 
 
+def check_window(window):
+    if (
+        isinstance(window, bool)
+        or not isinstance(window, (int, np.integer))
+        or window < 1
+    ):
+        raise ValueError("window 必须是正整数")
+
+
 def readonly(a):
     a = np.array(a, copy=True)
     a.flags.writeable = False
@@ -23,6 +32,7 @@ class CrossSection:
 
     def __init__(self, values, symbols, ctx=None):
         self.values = readonly(values)
+        self.valid_factor_count = None
         self.symbols = tuple(symbols)
         self._ctx = ctx
 
@@ -76,7 +86,7 @@ class CrossSection:
         x = preprocess(self.values, standardize="rank")
         return self._new(x if pct else x * max(0, np.isfinite(x).sum() - 1) + 1)
 
-    def neutralize(self, size=False, industry=False):
+    def neutralize(self, size=False, industry=False, scheme="sw2021"):
         kind = (
             "industry_size"
             if size and industry
@@ -87,12 +97,22 @@ class CrossSection:
             else "none"
         )
         ctx = self._ctx
+        if scheme not in ("sw2021", "em2016"):
+            raise ValueError("行业体系须为 sw2021 或 em2016")
         ix = [ctx._index[s] for s in self.symbols]
+        groups = None
+        if industry:
+            if (
+                scheme not in ctx._groups
+                or not (ctx._groups[scheme][-1, ix] >= 0).any()
+            ):
+                raise ValueError("缺少行业数据，请先导入行业分组")
+            groups = ctx._groups[scheme][-1, ix]
         return self._new(
             preprocess(
                 self.values,
                 ctx._caps["circ_mv"][-1, ix],
-                ctx._groups["sw2021"][-1, ix],
+                groups,
                 neutralize=kind,
             )
         )
@@ -214,6 +234,7 @@ class StrategyContext:
         )
 
     def factor_history(self, key, window):
+        check_window(window)
         return (
             readonly(self._factors[key][-window:]),
             self._days[-window:],
@@ -221,6 +242,7 @@ class StrategyContext:
         )
 
     def price(self, field="adj_close", window=1):
+        check_window(window)
         x = self._prices[field]
         return self._section(x[-1]) if window == 1 else readonly(x[-window:])
 
@@ -235,6 +257,7 @@ class StrategyContext:
         }
 
     def benchmark(self, symbol="000300.SH", field="close", window=1):
+        check_window(window)
         x = self._bench[symbol, field]
         return float(x[-1]) if window == 1 else readonly(x[-window:])
 

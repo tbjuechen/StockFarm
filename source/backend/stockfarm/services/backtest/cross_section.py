@@ -141,5 +141,7 @@ def rolling_ic(rank_ic, t, window, horizon):
     mean = float(history.mean()) if history.size else 0.0
     return (
         mean,
-        mean / history.std() if history.size == window and history.std() > 0 else 0.0,
+        mean / history.std()
+        if history.size >= max(2, window // 2) and history.std() > 0
+        else 0.0,
     )

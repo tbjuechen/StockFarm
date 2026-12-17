@@ -115,3 +115,50 @@ def test_form_warmup():
     assert warmup(f, 5) == 20
     f.factors[0].direction = "auto"
     assert warmup(f, 5) == 65
+
+
+def test_partial_factor_coverage_and_context_validation():
+    import pytest
+    from stockfarm.services.backtest.python_runner import StrategyContext
+
+    ctx = StrategyContext.__new__(StrategyContext)
+    ctx._symbols = tuple("abcd")
+    ctx._index = {s: i for i, s in enumerate(ctx._symbols)}
+    ctx._mask = np.ones((1, 4), bool)
+    ctx._caps = {"circ_mv": np.ones((1, 4))}
+    ctx._groups = {"sw2021": np.full((1, 4), -1), "em2016": np.zeros((1, 4), int)}
+    ctx._factors = {
+        "a": np.array([[1.0, 2.0, np.nan, np.nan]]),
+        "b": np.array([[3.0, np.nan, 4.0, np.nan]]),
+        "c": np.ones((1, 4)),
+    }
+    score = ctx.combine(
+        dict(
+            combine_method="custom",
+            factors=[dict(key="a"), dict(key="b", weight=3), dict(key="c", weight=0)],
+            preprocess=dict(winsorize="none", standardize="none"),
+        )
+    )
+    np.testing.assert_allclose(score.values, [2.5, 2, 4, np.nan])
+    np.testing.assert_array_equal(score.valid_factor_count, [2, 1, 1, 0])
+    assert not score.valid_factor_count.flags.writeable
+    with pytest.raises(ValueError, match="缺少行业"):
+        score.neutralize(industry=True)
+    assert np.isfinite(
+        score.neutralize(industry=True, scheme="em2016").values[:3]
+    ).all()
+    for window in (0, -1, 1.5, True):
+        for fn in (
+            ctx.price,
+            ctx.benchmark,
+            ctx.benchmark_ma,
+            lambda window: ctx.factor_history("a", window),
+        ):
+            with pytest.raises(ValueError, match="正整数"):
+                fn(window=window)
+
+
+def test_icir_minimum_realized_observations():
+    x = np.array([1.0, np.nan, 2.0, np.nan, 3.0, np.nan, 99.0, 99.0])
+    assert rolling_ic(x, 7, 6, 1) == (2.0, 2 / np.std([1.0, 2.0, 3.0]))
+    assert rolling_ic(x, 5, 6, 1) == (1.5, 0.0)
