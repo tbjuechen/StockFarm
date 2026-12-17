@@ -141,7 +141,7 @@ BaoStock 回补进程按交易日或按股票分配任务，每个下载进程�
 
 | 文件 | 已初始化的表 | 关键约束 |
 | --- | --- | --- |
-| metadata.db | input_state、change_log、status_imports、instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions | 统一证券 ID，日状态按证券和交易日唯一 |
+| metadata.db | input_state、change_log、status_imports、instruments、trading_calendar、instrument_status、data_sources、instrument_mappings、metadata_versions、index_member_intervals、industry_membership | 统一证券 ID，日状态按证券和交易日唯一；支持历史指数成分区间与行业归属区间 |
 | daily.db | input_state、change_log、bars_1d、daily_suspensions、adjustment_factors、daily_imports、qlib_daily、qlib_imports | 不复权日线按证券和交易日唯一 |
 | factors.db | security_slots、factors、factor_versions、factor_dependencies、factor_jobs、factor_releases、coverage_months、release_months、pending_delete、diagnosis_results、diagnosis_exposures、factor_correlations、factor_library_settings | 永久证券列、依赖、发布、月块引用、诊断缓存与因子库来源/自定义算子配置 |
 | financial.db | financial_reports、financial_imports | 证券代码、报告期、来源表仅有一条当前版本 |
@@ -222,7 +222,7 @@ BaoStock 适配器按字段名选择并校验返回列，下载进程通过 `Dow
 | `metadata.db` | SQLite 3 快照，包含证券 ID、映射、交易日历、状态、元数据版本和来源记录 |
 | `daily.db` | SQLite 3 快照，包含日 K、停牌、复权因子、Qlib 指标和导入记录，引用同包证券 ID |
 
-字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前各 SQLite 数据库 schema 版本为 18。日期、价格、成交量、成交额和比例沿用数据库单位。SFK1 离线包支持 schema 8 至 18。离线包不含因子公式和结果分库。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check、预期表以及与对应版本迁移一致的触发器和视图，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
+字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前各 SQLite 数据库 schema 版本为 19。日期、价格、成交量、成交额和比例沿用数据库单位。SFK1 离线包支持 schema 8 至 19。离线包不含因子公式和结果分库。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check、预期表以及与对应版本迁移一致的触发器和视图，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
 
 ### 从文件初始化项目数据库
 
@@ -268,9 +268,9 @@ BaoStock 下载 worker 使用独立进程隔离 SDK 全局连接，默认并发�
 
 ## 宽基基准与数据能力
 
-启动时幂等注册七只 BaoStock 宽基指数并保留已有主键，复用 metadata.db 和 daily.db，该能力不新增数据库迁移。指数写入不生成股票完成检查点、复权因子、证券列或 change_log。批量同步通过 POST /api/daily/sync-benchmarks 使用 BaoStock 调度槽，支持指定 symbols 与 incremental/full 模式。全量允许历史缺口并记录年份和数量，但必须返回截止开放日。增量必须覆盖请求开放日。日更在股票提交后刷新本地已有宽基，失败只记告警。
+启动时幂等注册七只 BaoStock 宽基指数并保留已有主键，复用 metadata.db 和 daily.db。指数写入不生成股票完成检查点、复权因子、证券列或 change_log。BaoStock 市场级回补、每日增量与定时日更完成后自动补齐并增量刷新全部已注册宽基指数，失败只记告警且不污染日 K 传输统计。单独重拉仍可通过 `POST /api/daily/sync-benchmarks` 指定 `symbols` 与 `mode`。
 
-GET /api/daily/benchmarks 返回实际覆盖范围、缺口数、连续起点及与股票完成日的对齐状态。aligned_through 要求正式不复权指数行情覆盖股票 ready_start 至 complete_through 的全部开放日，区间外缺口不影响对齐状态。共享 load_benchmark 按请求日期输出开收盘价和收益，前值使用前一个日历开放日，缺失保留 NaN，严格模式抛出带 missing_days 的异常。GET /api/capabilities 返回日 K、宽基和交易规则就绪状态，并明确禁用缺乏历史数据支持的行业、成分和财务 PIT 能力。
+迁移 019 在 `metadata.db` 新增 `index_member_intervals`（支持从 Qlib 轻量增量包 ~7 MB 解析 `instruments/*.txt` 历史区间，并由中证官网批量刷新 `POST /api/watchlists/refresh-indices` 持续续写）和 `industry_membership`（支持东方财富 `RPT_F10_BASIC_ORGINFO` 申万 2021 / 东财三级行业快照同步与变更追踪，以及 `POST /api/metadata/industries/import` 标准 PIT 行业 CSV 导入，显式以 `is_pit` 区分真 PIT 与最新快照）。`services/market/valuation.py` 提供 `circ_mv`（BaoStock 换手率平滑反推）与 `total_mv`（已知总股本前向承接）兜底面板。`GET /api/capabilities` 返回元数据、日 K/宽基对齐、Qlib 估值、中证成分、历史指数成分、行业 PIT 与快照以及财务的完整就绪状态。
 
 ## 可交易性面板
 

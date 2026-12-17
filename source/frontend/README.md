@@ -14,8 +14,8 @@ npm run dev
 | 路由 | 入口 | 行为 |
 | --- | --- | --- |
 | `#/factors` | [因子库](src/views/Factors.vue) | 公式语法高亮与实时诊断、试算与注册、依赖拓扑图、算子管理与单股历史调试、JSON 因子库导入导出、常驻 Worker 负载与性能基准压测，以及已发布全市场截面或单股序列查询 |
-| `#/processes` | [进程管理](src/views/Processes.vue) | 每秒刷新任务和性能摘要，支持筛选、展开明细、日志与取消。通过[离线导入](src/components/OfflineImport.vue)上传 SFK 文件初始化空库或确认全量覆盖 |
-| `#/daily` | [回补弹窗](src/components/DailyBackfill.vue) | 打开进程管理中的日 K 回补表单，预览区间后手动提交 |
+| `#/processes` | [进程管理](src/views/Processes.vue) | 顶部通过[数据就绪总览](src/components/DataReadiness.vue)组织「1. 补元数据 / 2. 补日 K（含 7 只宽基与 `.sfk` 离线包首推）/ 3. 可选扩展数据（[OptionalDataModal](src/components/OptionalDataModal.vue)）」三步建库流程，下方每秒刷新任务、实时采集与性能摘要 |
+| `#/daily` | [补日 K 弹窗](src/components/DailyBackfill.vue) | 打开进程管理中的补日 K 弹窗（首推 `.sfk` 离线导入，支持 BaoStock 在线回补与折叠的通达信纯量价预览） |
 | `#/stock/600006.SH` | [个股看板](src/views/Stock.vue) | 搜索、读取行情、发起单股同步。省略代码时默认显示上证指数（`000001.SH`） |
 | `#/instruments` | [证券列表](src/views/Instruments.vue) | 分页、包含退市股票、点击代码进入个股看板 |
 | `#/calendar` | [交易日历](src/views/TradingCalendar.vue) | 按交易所查看开休市、相邻交易日和可隐藏的日 K 覆盖 |
@@ -50,9 +50,9 @@ npm run build
 
 因子研究页顶部的「性能基准」弹窗展示各常驻 Worker 槽位的 PID、CPU、内存、线程数与当前分片进度，提供常驻池大小切换以及轻/中/重三种复杂度模板的临时压测（支持 1–100 因子副本、区间选择、含落盘与禁用缓存直读对比），并在会话内保留历史压测对比记录。
 
-## 宽基指数同步
+## 宽基指数与可选扩展数据
 
-进程管理的“同步宽基指数”会确认后增量更新七只内置宽基，首次下载其历史日 K。任务与其他 BaoStock 下载共用调度槽，进度、日志和取消沿用任务列表。空数据时先同步证券资料和交易日历。指定指数或全量重拉可调用 POST /api/daily/sync-benchmarks，传入 symbols 和 mode。
+BaoStock 市场级日 K 回补与每日增量会自动补齐并增量刷新全部七只内置宽基，无需在进程管理页单独点击同步；指定指数或全量重拉仍可调用 `POST /api/daily/sync-benchmarks`。历史指数成分（Qlib 轻量包与 5 只中证一键刷新）、行业分类（东方财富快照与 PIT CSV 导入）、Qlib 估值和财务 F10 统一收口在「3. 可选扩展数据」弹窗中按需操作。
 
 ## 因子库交换
 

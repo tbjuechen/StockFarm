@@ -1,6 +1,6 @@
 # 市场基建设计与实现
 
-**实现基线 · v0.3.0 · 2026-12-17 · 数据库 schema 18**。本文记录当前已交付的宽基基准、数据能力探针、历史价格限制规则和可交易性面板。它们是数据与计算组件，尚未接入完整策略回测或订单成交模拟。
+**实现基线 · v0.3.x · 2026-12-17 · 数据库 schema 19**。本文记录当前已交付的宽基基准、数据能力探针、历史指数成分与行业区间、日更市值兜底、历史价格限制规则和可交易性面板。它们是数据与计算组件，尚未接入完整策略回测或订单成交模拟。
 
 ## 宽基基准
 
@@ -16,13 +16,13 @@
 | `399001.SZ` | `sz.399001` | 深证成指 | 19910403 |
 | `399006.SZ` | `sz.399006` | 创业板指 | 20100601 |
 
-指数日 K 与股票回补状态隔离，不生成股票检查点、复权事件或证券永久列，也不写行情变更游标。单指数同步可使用 `POST /api/daily/sync/{symbol}`。批量同步使用 `POST /api/daily/sync-benchmarks`，可传指数 `symbols` 与 `mode`（`incremental` 或 `full`），返回 202 和任务 ID。全量回补允许上游历史缺口，但要求覆盖区间末端。增量校验请求开放日完整性。每日股票增量完成后会尝试刷新本地已有的指数数据，指数刷新失败只记告警。
+指数日 K 与股票回补状态隔离，不生成股票检查点、复权事件或证券永久列，也不写行情变更游标。单指数同步可使用 `POST /api/daily/sync/{symbol}`。批量同步使用 `POST /api/daily/sync-benchmarks`，可传指数 `symbols` 与 `mode`（`incremental` 或 `full`），返回 202 和任务 ID。全量回补允许上游历史缺口，但要求覆盖区间末端。增量校验请求开放日完整性。BaoStock 市场级日 K 回补与每日增量完成后会自动补齐并增量刷新全部已注册宽基指数，异常只记告警且不覆盖股票任务进度。
 
 `GET /api/daily/benchmarks` 返回每只指数的首末日期、连续区间起点、实际条数、缺失日数及对齐到的股票完成日。只有指数正式不复权行情覆盖股票 `ready_start` 至 `complete_through` 的全部开放日，`aligned_through` 才返回股票完成日，否则为空。该区间外的缺口不影响对齐状态。`load_benchmark(db, symbol, days, strict=True)` 按传入开放日对齐开盘、收盘和收益率，不前向填充缺值。收益率以前一个上海开放日的价格为基准，首日若没有前一开放日数据则为空。严格模式遇到缺行情时抛出 `BenchmarkCoverageError`，包含缺失日期。
 
-## 数据能力探针
+## 数据能力探针、历史成分与行业区间
 
-`GET /api/capabilities` 返回日 K 就绪状态、可用和对齐的宽基列表、交易规则版本，以及历史行业、历史指数成分和财务 PIT 的可用状态。后三项当前明确返回未就绪及原因，因为本地尚无对应的时点数据面板。探针供调用方展示数据能力；当前并无行业中性化、分行业或财务 PIT 回测 API 依赖它做请求拦截。
+`GET /api/capabilities` 返回元数据、日 K 与宽基对齐、交易规则版本、Qlib 估值、中证最新成分、历史指数成分区间（`index_member_intervals`）、行业归属区间（`industry_membership`，显式区分真 PIT `ready` 与最新快照 `snapshot_available`）以及财务 PIT 状态。历史指数成分可通过 `POST /api/metadata/index-members/import-qlib` 从轻量 Qlib 增量包（约 7 MB）铺底并由 `POST /api/watchlists/refresh-indices` 持续续写；行业分类可通过 `POST /api/metadata/industries/sync-eastmoney` 同步东方财富申万 2021 / 东财三级最新快照，或通过 `POST /api/metadata/industries/import` 导入标准 PIT 行业 CSV。[valuation.py](../source/backend/stockfarm/services/market/valuation.py) 在缺失当日 `qlib_daily` 时自动按 BaoStock 换手率平滑推算 `circ_mv` 并前向承接 `total_share` 推算 `total_mv`。
 
 实现见 [capabilities.py](../source/backend/stockfarm/services/capabilities.py)。返回结构由实际本地数据决定，不能将某个样例响应当成本机数据状态。
 
