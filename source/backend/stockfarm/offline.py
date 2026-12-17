@@ -138,8 +138,14 @@ def restore(source: Path, target: Path):
                             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                         )
                     }
-                    expected = TABLES[path.stem] - (
-                        CHANGE_TABLES if manifest["schema"] < 12 else set()
+                    expected = (
+                        TABLES[path.stem]
+                        - (CHANGE_TABLES if manifest["schema"] < 12 else set())
+                        - (
+                            {"index_member_intervals", "industry_membership"}
+                            if manifest["schema"] < 19
+                            else set()
+                        )
                     )
                     if tables != expected:
                         raise ValueError(f"{name} 数据表不匹配")

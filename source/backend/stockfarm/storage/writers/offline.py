@@ -125,6 +125,12 @@ def load_tables(db, replace):
     db.execute("DELETE FROM meta.status_imports")
     copy_rows(db, "meta", "catalog", "status_imports")
     copy_rows(db, "meta", "catalog", "instrument_status")
+    for extra in ("index_member_intervals", "industry_membership"):
+        if (
+            not db.execute(f"SELECT 1 FROM meta.{extra} LIMIT 1").fetchone()
+            and db.execute(f"SELECT 1 FROM catalog.{extra} LIMIT 1").fetchone()
+        ):
+            copy_rows(db, "meta", "catalog", extra, ignore=True)
     for table in sorted(DAILY_TABLES):
         db.execute(f"DELETE FROM main.{table}")
         copy_rows(db, "main", "quotes", table)

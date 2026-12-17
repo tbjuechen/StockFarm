@@ -11,7 +11,7 @@ from .activity import MeasuredConnection
 STORAGE = Path(__file__).resolve().parents[2]
 ROOT = STORAGE.parents[3]
 MIGRATIONS = STORAGE / "migrations"
-VERSION = 18
+VERSION = 19
 CHANGE_TABLES = {"input_state", "change_log"}
 FIRST_VERSION = {"financial": 9, "intraday": 11, "factors": 12}
 TABLES = {
@@ -24,6 +24,8 @@ TABLES = {
         "data_sources",
         "instrument_mappings",
         "metadata_versions",
+        "index_member_intervals",
+        "industry_membership",
     },
     "daily": CHANGE_TABLES
     | {
@@ -118,6 +120,8 @@ def _initialize(path: Path) -> None:
                 )
             }
             missing = TABLES[path.stem] - tables
+            if VERSION < 19:
+                missing -= {"index_member_intervals", "industry_membership"}
             if VERSION < 18:
                 missing.discard("factor_library_settings")
             if VERSION < 17:
