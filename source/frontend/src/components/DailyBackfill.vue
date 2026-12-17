@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { computed, ref, reactive, onMounted, watch } from "vue";
-import { request, count } from "../api/processes";
-const props = defineProps<{ busySources: string[] }>();
-const unavailable = computed(() => props.busySources.includes(form.source));
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { bytes, count, importDaily, request } from "../api/processes";
+
+const props = defineProps<{
+  busySources: string[];
+  readyDaily: boolean;
+  marketBusy: boolean;
+}>();
+
 const emit = defineEmits<{ close: []; started: [] }>();
 const dialog = ref<HTMLDialogElement>();
+
 interface Plan {
   trading_days: number;
   completed: number;
@@ -12,38 +18,57 @@ interface Plan {
   bars: number;
   suspended: number;
 }
+
 const form = reactive({
-  source: "tdx",
+  source: "sfk" as "sfk" | "baostock" | "tdx",
   start: "",
   end: "",
-  mode: "incremental",
+  mode: "incremental" as "incremental" | "full",
   workers: 1,
-  strategy: "day",
+  strategy: "day" as "day" | "stock",
 });
-const qlib = computed(() => form.source === "qlib");
-const archive = computed(() => form.source !== "baostock");
-function payload() {
-  const { source, start, end, mode } = form;
-  return archive.value ? { source, start, end, mode } : form;
-}
-const first = ref(""),
-  last = ref(""),
-  info = ref<Plan>(),
-  error = ref(""),
-  busy = ref(false);
-const key = "stockfarm.daily.range";
+
+// SFK offline upload state
+const file = ref<File>();
+const replace = ref(false);
+const percent = ref(0);
+const uploading = ref(false);
+let controller: AbortController | undefined;
+
+const first = ref("");
+const last = ref("");
+const info = ref<Plan>();
+const error = ref("");
+const busy = ref(false);
+const key = "stockfarm.daily.range.v2";
+
+const isSfk = computed(() => form.source === "sfk");
+const isTdx = computed(() => form.source === "tdx");
+const unavailable = computed(() =>
+  isSfk.value
+    ? props.marketBusy
+    : !props.readyDaily || props.busySources.includes(form.source),
+);
+
 function dateText(n: number) {
   return String(n).replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3");
 }
+
+function payload() {
+  const { source, start, end, mode } = form;
+  return isTdx.value ? { source, start, end, mode } : form;
+}
+
 let seq = 0;
 async function preview() {
   const id = ++seq;
   info.value = undefined;
   error.value = "";
+  if (isSfk.value || !props.readyDaily) return;
   if (
     !form.start ||
     !form.end ||
-    (!archive.value && !(Number.isInteger(form.workers) && form.workers > 0))
+    (!isTdx.value && !(Number.isInteger(form.workers) && form.workers > 0))
   )
     return;
   try {
@@ -53,34 +78,50 @@ async function preview() {
     if (id === seq) error.value = (e as Error).message;
   }
 }
+
 function range(days: number) {
+  if (!last.value || !first.value) return;
   const d = new Date(last.value);
   d.setUTCDate(d.getUTCDate() - days + 1);
   const start = d.toISOString().slice(0, 10);
   form.start = days && start > first.value ? start : first.value;
   form.end = last.value;
 }
+
+function selectSfk(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const selected = input.files?.[0];
+  input.value = "";
+  replace.value = false;
+  file.value = undefined;
+  error.value = "";
+  if (!selected) return;
+  if (!selected.name.toLowerCase().endsWith(".sfk") || !selected.size) {
+    error.value = "请选择非空的 .sfk 文件";
+    return;
+  }
+  file.value = selected;
+}
+
 onMounted(async () => {
   dialog.value?.showModal();
+  if (!props.readyDaily) {
+    form.source = "sfk";
+    return;
+  }
   try {
     const bounds = await request<{ first: number | null; last: number | null }>(
       "daily/bounds",
     );
     if (!bounds.first || !bounds.last) {
-      error.value = "请先在进程管理同步交易日历和证券资料";
+      form.source = "sfk";
       return;
     }
     first.value = dateText(bounds.first);
     last.value = dateText(bounds.last);
-    range(0);
+    // Default to 3 years for online BaoStock so first-time users avoid accidental 35-year crawls.
+    range(365 * 3);
     const saved = localStorage.getItem(key)?.split(",");
-    if (saved?.[4] === "baostock" || saved?.[4] === "qlib")
-      form.source = saved[4];
-    if (unavailable.value)
-      form.source =
-        ["tdx", "qlib", "baostock"].find(
-          (s) => !props.busySources.includes(s),
-        ) ?? form.source;
     if (
       saved &&
       saved.length >= 5 &&
@@ -91,26 +132,59 @@ onMounted(async () => {
       form.end = saved[1];
       form.workers = Number(saved[2]) || 1;
       form.strategy = saved[3] === "stock" ? "stock" : "day";
+      if (saved[4] === "baostock") form.source = "baostock";
     }
   } catch (e) {
     error.value = (e as Error).message;
   }
 });
+
+onUnmounted(() => controller?.abort());
+
 watch(form, preview);
-async function submit() {
+
+async function submitSfk() {
+  if (!file.value || uploading.value || props.marketBusy) return;
+  if (
+    replace.value &&
+    !confirm(
+      "将用所选文件替换全部日线、停牌、复权因子和 Qlib 数据，文件中没有的本地行情也会删除。确认覆盖？",
+    )
+  )
+    return;
+  controller = new AbortController();
+  uploading.value = true;
+  percent.value = 0;
+  error.value = "";
+  try {
+    await importDaily(
+      file.value,
+      replace.value,
+      controller.signal,
+      (n) => (percent.value = n),
+    );
+    emit("started");
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "上传失败";
+  } finally {
+    uploading.value = false;
+    controller = undefined;
+  }
+}
+
+async function submitOnline() {
   if (!info.value?.pending || busy.value || unavailable.value) return;
   if (
     form.mode === "full" &&
     !confirm(
-      qlib.value
-        ? "重新校验配套全量包并替换区间内匹配的 Qlib 数据？"
-        : archive.value
-          ? "更新所选区间内的通达信量价数据？已有 BaoStock 数据将保留。"
-          : "重新下载所选区间并覆盖已有数据？",
+      isTdx.value
+        ? "更新所选区间内的通达信量价数据？已有 BaoStock 数据将保留。"
+        : "重新下载所选区间并覆盖已有数据？",
     )
   )
     return;
   busy.value = true;
+  error.value = "";
   try {
     await request("daily/backfill", "POST", payload());
     try {
@@ -121,7 +195,7 @@ async function submit() {
         ),
       );
     } catch {
-      // The submitted task remains valid when browser storage is unavailable.
+      // Browser storage unavailable; submitted task remains valid.
     }
     emit("started");
   } catch (e) {
@@ -131,92 +205,140 @@ async function submit() {
   }
 }
 </script>
+
 <template>
   <dialog
     ref="dialog"
     aria-labelledby="daily-title"
     @close="emit('close')"
-    @click.self="!busy && dialog?.close()"
-    @cancel="busy && $event.preventDefault()"
+    @click.self="!busy && !uploading && dialog?.close()"
+    @cancel="(busy || uploading) && $event.preventDefault()"
   >
     <div>
       <header>
         <div>
-          <h2 id="daily-title">日 K 回补</h2>
-          沪深 A 股 · 不复权日线
+          <h2 id="daily-title">补日 K（含 7 只宽基）</h2>
+          沪深 A 股 · 不复权日线与除权事件
         </div>
         <button
           type="button"
           aria-label="关闭"
-          :disabled="busy"
+          :disabled="busy || uploading"
           @click="dialog?.close()"
         >
           ×
         </button>
       </header>
-      <div class="strategies sources" role="group" aria-label="数据源">
+
+      <div class="strategies sources-two" role="group" aria-label="日 K 来源">
         <button
           type="button"
-          :disabled="busy || busySources.includes('tdx')"
-          :aria-pressed="!qlib && archive"
-          @click="form.source = 'tdx'"
+          :disabled="busy || uploading || marketBusy"
+          :aria-pressed="isSfk"
+          @click="form.source = 'sfk'; error = ''"
         >
-          通达信整包 <span>首次推荐</span>
+          离线包导入 (.sfk) <span>首次推荐</span>
           <small>{{
-            busySources.includes("tdx")
-              ? "任务占用中"
-              : "一次下载全市场 · 仅量价"
+            marketBusy
+              ? "已有互斥任务"
+              : "秒级恢复完整 BaoStock 日 K、复权与状态"
           }}</small>
         </button>
         <button
           type="button"
-          :disabled="busy || busySources.includes('baostock')"
-          :aria-pressed="!archive"
-          @click="form.source = 'baostock'"
+          :disabled="busy || uploading || !readyDaily || busySources.includes('baostock')"
+          :aria-pressed="form.source === 'baostock'"
+          @click="form.source = 'baostock'; error = ''"
         >
-          BaoStock
+          BaoStock 在线回补
           <small>{{
-            busySources.includes("baostock")
-              ? "任务占用中"
-              : "按日或按股 · 含复权因子和估值"
-          }}</small>
-        </button>
-        <button
-          type="button"
-          :disabled="busy || busySources.includes('qlib')"
-          :aria-pressed="qlib"
-          @click="form.source = 'qlib'"
-        >
-          Qlib 配套包<small>{{
-            busySources.includes("qlib")
-              ? "任务占用中"
-              : "复权参考 · 估值与市值"
+            !readyDaily
+              ? "请先完成第 1 步同步元数据"
+              : busySources.includes("baostock")
+                ? "任务占用中"
+                : "含复权、停牌、ST · 自动同步 7 只宽基"
           }}</small>
         </button>
       </div>
-      <p v-if="busySources.length">
-        不同来源可并行下载，写入按批次排队。已占用的来源将在任务结束后开放。
-      </p>
-      <nav>
-        <button
-          v-for="(name, mode) in { incremental: '增量回补', full: '全量回补' }"
-          :key="mode"
-          :disabled="busy"
-          :class="{ chosen: form.mode === mode }"
-          @click="form.mode = mode"
-        >
-          {{ name }}
-        </button>
-      </nav>
-      <form @submit.prevent="submit">
-        <div v-if="!archive" class="strategies">
+
+      <form v-if="isSfk" @submit.prevent="submitSfk">
+        <p>
+          选择 StockFarm 导出的 <code>.sfk</code>
+          文件。导入期间行情查询与下载暂时不可用，完成后即可直接用「每日增量」续更最新交易日与 7 只宽基指数。
+        </p>
+        <label class="picker">
+          <input
+            type="file"
+            accept=".sfk"
+            :disabled="uploading"
+            @change="selectSfk"
+          />
+          <b>{{ file?.name || "选择 .sfk 离线文件" }}</b>
+          <span>{{
+            file ? bytes(file.size) + " · 点击重新选择" : "仅支持 .sfk 格式"
+          }}</span>
+        </label>
+        <label class="option">
+          <input
+            v-model="replace"
+            type="checkbox"
+            :disabled="uploading || !file"
+          />
+          覆盖已有行情
+        </label>
+        <p :class="{ warning: replace }">
+          {{
+            replace
+              ? "全量替换日线、停牌、复权因子和 Qlib 数据，不自动备份。自选股、历史成分与任务记录保留。"
+              : "默认只初始化空日线库。已有行情时，任务会停止并保留原数据。"
+          }}
+        </p>
+        <div v-if="uploading" role="status">
+          {{
+            percent < 100
+              ? "正在上传 " + percent + "%"
+              : "上传完成，等待任务确认…"
+          }}
+          <progress :value="percent" max="100" />
+        </div>
+        <p v-if="error" role="alert">{{ error }}</p>
+        <footer>
+          <button v-if="uploading" type="button" @click="controller?.abort()">
+            停止上传
+          </button>
+          <button v-else type="button" @click="dialog?.close()">取消</button>
+          <button
+            class="primary"
+            :class="{ danger: replace }"
+            :disabled="!file || uploading || marketBusy"
+          >
+            {{ uploading ? "提交中…" : replace ? "覆盖并导入" : "开始导入" }}
+          </button>
+        </footer>
+      </form>
+
+      <form v-else @submit.prevent="submitOnline">
+        <nav>
+          <button
+            type="button"
+            v-for="(name, mode) in { incremental: '增量回补', full: '全量回补' }"
+            :key="mode"
+            :disabled="busy"
+            :class="{ chosen: form.mode === mode }"
+            @click="form.mode = mode as 'incremental' | 'full'"
+          >
+            {{ name }}
+          </button>
+        </nav>
+
+        <div v-if="!isTdx" class="strategies">
           <button
             type="button"
             v-for="(label, k) in { day: '按交易日', stock: '按股票' }"
             :key="k"
             :aria-pressed="form.strategy === k"
             :disabled="busy"
-            @click="form.strategy = k"
+            @click="form.strategy = k as 'day' | 'stock'"
           >
             {{ label }}
             <small>{{
@@ -224,12 +346,14 @@ async function submit() {
             }}</small>
           </button>
         </div>
+
         <div class="quick">
-          <b>回补区间</b
-          ><button
+          <b>回补区间</b>
+          <button
             v-for="(label, n) in {
-              30: '近 30 天',
               365: '近一年',
+              1095: '近 3 年',
+              1825: '近 5 年',
               0: '全部历史',
             }"
             :key="n"
@@ -240,6 +364,7 @@ async function submit() {
             {{ label }}
           </button>
         </div>
+
         <div class="fields">
           <label
             >开始日期<input
@@ -259,7 +384,7 @@ async function submit() {
               :min="form.start"
               :max="last"
           /></label>
-          <label v-if="!archive"
+          <label v-if="!isTdx"
             >下载 Worker 数<input
               v-model.number="form.workers"
               type="number"
@@ -269,27 +394,22 @@ async function submit() {
               required
           /></label>
         </div>
-        <p v-if="qlib">
-          配套包只补因子和指标，保留现有日
-          K。首次或增量不匹配时需下载全量包。日期仅限制导入范围，各指标起始日期不同。
-        </p>
-        <p v-else-if="archive">
-          下载通达信完整 ZIP，日期仅限制导入范围。每 10 只股票提交一次，保留已有
-          BaoStock 数据。可用 Qlib 补充因子和估值，停牌状态需用 BaoStock 核对。
+
+        <p v-if="isTdx" class="warning">
+          通达信整包仅导入纯量价用于快速看盘预览，不含 ST、停牌记录、复权核验与全市场检查点，不用于因子计算与严谨回测。
         </p>
         <p v-else>
           {{
             form.strategy === "stock"
-              ? "每 10 只股票提交一次，最后不足 10 只也会提交。下载完成后核对交易日覆盖。"
-              : "优先下载近期交易日，每天独立校验并提交。"
+              ? "每 10 只股票提交一次，完成后自动核对交易日并同步 7 只宽基指数。"
+              : "优先下载近期交易日，每天独立校验提交，完成后自动同步 7 只宽基指数。"
           }}
-          每个 Worker 使用独立连接。<span
-            v-if="form.workers > 1"
-            class="warning"
+          <span v-if="form.workers > 1" class="warning"
             >仅在数据源授权并发连接时使用多个 Worker。</span
           >
         </p>
-        <div class="stats" v-if="info && !archive">
+
+        <div class="stats" v-if="info && !isTdx">
           <div
             v-for="(v, k) in {
               交易日: info.trading_days,
@@ -303,34 +423,29 @@ async function submit() {
             {{ k }}<strong>{{ count(v) }}</strong>
           </div>
         </div>
-        <p class="summary" v-if="qlib && info">
-          区间共 {{ count(info.trading_days) }} 个交易日 · 按股票独立记录进度
-        </p>
-        <p class="summary" v-else-if="archive && info">
+        <p class="summary" v-else-if="isTdx && info">
           区间共 {{ count(info.trading_days) }} 个交易日 · 跳过已完整回补的
           {{ count(info.completed) }} 天 · 扫描 {{ count(info.pending) }} 天
         </p>
+
         <p
-          v-if="
-            !archive && !(Number.isInteger(form.workers) && form.workers > 0)
-          "
+          v-if="!isTdx && !(Number.isInteger(form.workers) && form.workers > 0)"
           role="alert"
         >
           Worker 数必须为正整数
         </p>
         <p v-if="error" role="alert">{{ error }}</p>
+
         <footer>
           <div>
             {{
-              qlib
-                ? "每 10 只股票提交一次，不改变全市场检查点。"
-                : archive
-                  ? form.mode === "full"
-                    ? "只更新通达信记录，保留其他来源。"
-                    : "仅插入缺失的量价记录，可重复导入。"
-                  : form.mode === "full"
-                    ? "逐日重新下载并覆盖，未通过校验的日期保留原数据。"
-                    : "跳过已提交的交易日。中断后重新发起增量回补即可续传。"
+              isTdx
+                ? form.mode === "full"
+                  ? "只更新通达信记录，保留已有 BaoStock 数据。"
+                  : "仅插入缺失的量价记录，可重复导入。"
+                : form.mode === "full"
+                  ? "逐日重新下载并覆盖，未通过校验的日期保留原数据。"
+                  : "跳过已提交的交易日。中断后重新发起增量回补即可续传。"
             }}
           </div>
           <button
@@ -342,16 +457,112 @@ async function submit() {
                 ? "启动中…"
                 : info?.pending === 0
                   ? "无需回补"
-                  : qlib
-                    ? "开始导入"
-                    : archive
-                      ? "开始整包回补"
-                      : "开始回补"
+                  : isTdx
+                    ? "开始整包预览导入"
+                    : "开始回补"
             }}
           </button>
         </footer>
       </form>
+
+      <details v-if="readyDaily" class="advanced">
+        <summary>高级选项 · 通达信整包（仅纯量价预览）</summary>
+        <div class="advanced-body">
+          <p>
+            需要快速浏览历史 K 线但暂不跑回测时，可切换到通达信整包导入；后续仍需用
+            BaoStock 或 <code>.sfk</code> 补齐完整状态与复权。
+          </p>
+          <button
+            type="button"
+            class="secondary"
+            :disabled="busy || uploading || busySources.includes('tdx')"
+            @click="form.source = isTdx ? 'baostock' : 'tdx'; error = ''"
+          >
+            {{
+              isTdx
+                ? "返回 BaoStock 在线回补"
+                : busySources.includes("tdx")
+                  ? "通达信任务占用中"
+                  : "切换到通达信整包"
+            }}
+          </button>
+        </div>
+      </details>
     </div>
   </dialog>
 </template>
+
 <style scoped src="./backfill.css"></style>
+<style scoped>
+.sources-two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.picker {
+  position: relative;
+  display: grid;
+  text-align: center;
+  gap: 4px;
+  padding: 20px 12px;
+  border: 1px dashed #85b7ab;
+  border-radius: 10px;
+  background: #f3faf8;
+  color: #08775f;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.picker input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.picker span {
+  font-size: 12px;
+  color: #637583;
+}
+.option {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+  font-size: 13px;
+}
+.option input {
+  margin: 0;
+  accent-color: #bd423b;
+}
+.danger {
+  background: #ad3833;
+}
+progress {
+  width: 100%;
+}
+.advanced {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #e6efec;
+  font-size: 12px;
+  color: #637583;
+}
+.advanced summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.advanced-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+.advanced-body p {
+  margin: 0;
+}
+.secondary {
+  background: #fff;
+  color: #08775f;
+  border: 1px solid #b4d9d1;
+}
+</style>

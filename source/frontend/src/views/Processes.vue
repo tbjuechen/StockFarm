@@ -7,9 +7,10 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import PerformanceStrip from "../components/PerformanceStrip.vue";
 import FinancialMeter from "../components/FinancialMeter.vue";
 import FinancialProgress from "../components/FinancialProgress.vue";
+import DataReadiness from "../components/DataReadiness.vue";
+import OptionalDataModal from "../components/OptionalDataModal.vue";
 import DailyProgress from "../components/DailyProgress.vue";
 import DailyBackfill from "../components/DailyBackfill.vue";
-import OfflineImport from "../components/OfflineImport.vue";
 import SyncMetadata from "../components/SyncMetadata.vue";
 import ProcessLogs from "../components/ProcessLogs.vue";
 import DownloadProgress from "../components/DownloadProgress.vue";
@@ -17,6 +18,7 @@ import {
   states,
   count,
   request,
+  type Capabilities,
   type PerformanceSample,
   type Run,
 } from "../api/processes";
@@ -68,7 +70,9 @@ const clock = ref(Date.now()),
   busy = ref(false),
   error = ref(""),
   filter = ref("全部");
-const modal = ref<"metadata" | "daily" | "offline" | "financial">(),
+const modal = ref<"metadata" | "daily" | "optional" | "financial">(),
+  capabilities = ref<Capabilities | null>(null),
+  lastActive = ref(-1),
   total = ref(0),
   active = ref(0),
   offset = ref(0);
@@ -85,9 +89,17 @@ function show(f: string, start = 0) {
   offset.value = start;
   refresh();
 }
+async function loadCapabilities() {
+  try {
+    capabilities.value = await request<Capabilities>("capabilities");
+  } catch {
+    // Offline or exclusive import in progress; keep previous summary.
+  }
+}
 function started() {
   modal.value = undefined;
   show("全部");
+  void loadCapabilities();
 }
 const time = (ms: number) =>
   new Date(ms).toLocaleString("sv-SE", {
@@ -135,6 +147,8 @@ async function refresh() {
     for (const item of collectors.value) {
       if (!item.busy) item.status = result.resident?.[item.key];
     }
+    const prevActive = lastActive.value;
+    lastActive.value = result.active;
     total.value = result.total;
     active.value = result.active;
     ready.value = result.ready ?? { financial: false, daily: false };
@@ -142,6 +156,9 @@ async function refresh() {
     marketBusy.value = result.market_busy;
     financialBusy.value = !!result.financial_busy;
     busySources.value = result.busy_sources ?? [];
+    if (prevActive < 0 || (prevActive > 0 && result.active < prevActive)) {
+      void loadCapabilities();
+    }
     if (!data.length && offset.value) {
       show(filter.value);
       return;
@@ -160,7 +177,11 @@ async function refresh() {
     const hash = location.hash;
     if (hash === "#/daily" || hash === "#/financial") {
       shortcut.value = hash === "#/daily" ? "daily" : "financial";
-      if (ready.value[shortcut.value] && !shortcutHint.value && !modal.value)
+      if (
+        (shortcut.value === "daily" || ready.value.financial) &&
+        !shortcutHint.value &&
+        !modal.value
+      )
         modal.value = shortcut.value;
       history.replaceState(null, "", "#/processes");
     }
@@ -197,12 +218,10 @@ function cancel(id: string) {
     "立即停止下载并丢弃本次未提交的数据？",
   );
 }
-function pipeline(action: "bootstrap" | "update") {
+function dailyUpdate() {
   return submitTask(
-    "daily/pipeline/" + action,
-    action === "bootstrap"
-      ? "同步元数据，导入通达信历史量价和 Qlib 因子、估值。首次需下载数 GB 文件，继续吗？"
-      : "按需同步元数据，并用 BaoStock 更新最近一个已开放交易日的日 K，继续吗？",
+    "daily/pipeline/update",
+    "按需同步元数据，并用 BaoStock 更新最近一个开放交易日的个股日 K 与全部 7 只宽基指数，继续吗？",
   );
 }
 async function submitTask(path: string, message: string) {
@@ -256,67 +275,26 @@ onUnmounted(() => {
       <div class="actions">
         <button
           class="primary"
-          :disabled="!online || busy || pipelineBusy"
-          @click="pipeline('bootstrap')"
-        >
-          一键初始化
-        </button>
-        <button
-          class="primary backfill"
           :disabled="!online || busy || pipelineBusy || !ready.daily"
-          @click="pipeline('update')"
+          @click="dailyUpdate"
         >
           每日增量
         </button>
-        <button
-          class="primary backfill"
-          :disabled="!online || busy || !ready.daily || dailyBlocked"
-          @click="modal = 'daily'"
-        >
-          ↓　日 K 回补
-        </button>
-        <button
-          class="primary backfill"
-          :disabled="!online || busy || !ready.daily || busySources.includes('baostock')"
-          @click="submitTask('daily/sync-benchmarks', '增量同步全部七只宽基指数？首次同步将下载历史日 K。')"
-        >
-          同步宽基指数
-        </button>
-        <button
-          class="primary backfill"
-          aria-haspopup="dialog"
-          :disabled="!online || busy || !ready.financial || financialBusy"
-          @click="modal = 'financial'"
-        >
-          ↓　财务回补
-        </button>
-        <button
-          class="primary backfill"
-          aria-haspopup="dialog"
-          :disabled="!online || busy || marketBusy"
-          @click="modal = 'offline'"
-        >
-          离线导入
-        </button>
-        <button
-          class="primary"
-          :disabled="!online || busy || marketBusy"
-          @click="modal = 'metadata'"
-        >
-          ↻　同步元数据
-        </button>
       </div>
     </div>
-    <p
-      v-if="online && !marketBusy && (!ready.daily || !ready.financial)"
-      class="muted"
-    >
-      {{
-        ready.financial
-          ? "请先同步交易日历和证券映射，再回补日 K。"
-          : "请先同步证券资料，再回补财务数据。日 K 还需要交易日历。"
-      }}
-    </p>
+    <DataReadiness
+      :capabilities="capabilities"
+      :online="online"
+      :busy="busy"
+      :market-busy="marketBusy"
+      :pipeline-busy="pipelineBusy"
+      :ready-daily="ready.daily"
+      :ready-financial="ready.financial"
+      @metadata="modal = 'metadata'"
+      @daily="modal = 'daily'"
+      @update="dailyUpdate"
+      @optional="modal = 'optional'"
+    />
     <p v-if="online && shortcutHint" role="status">{{ shortcutHint }}</p>
     <UpdateSchedule />
     <section
@@ -664,17 +642,25 @@ onUnmounted(() => {
     </section>
     <DailyBackfill
       :busy-sources="busySources"
+      :ready-daily="ready.daily"
+      :market-busy="marketBusy"
       v-if="modal === 'daily'"
       @close="modal = undefined"
       @started="started"
     />
+    <OptionalDataModal
+      :capabilities="capabilities"
+      :busy-sources="busySources"
+      :financial-busy="financialBusy"
+      :ready-daily="ready.daily"
+      v-if="modal === 'optional'"
+      @close="modal = undefined"
+      @updated="loadCapabilities"
+      @started="started"
+      @open-financial="modal = 'financial'"
+    />
     <FinancialBackfill
       v-if="modal === 'financial'"
-      @close="modal = undefined"
-      @started="started"
-    />
-    <OfflineImport
-      v-if="modal === 'offline'"
       @close="modal = undefined"
       @started="started"
     />

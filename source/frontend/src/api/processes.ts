@@ -146,6 +146,82 @@ export function importDaily(
   });
 }
 
+export interface IndexCoverage {
+  first_date: number;
+  last_date: number;
+  interval_count: number;
+  distinct_stocks: number;
+  active_count: number;
+  sources: string[];
+}
+
+export interface IndustrySchemeSummary {
+  scheme: string;
+  pit_ready: boolean;
+  pit_stocks: number;
+  pit_first_date: number | null;
+  pit_last_date: number | null;
+  snapshot_stocks: number;
+  snapshot_date: number | null;
+  level1_count: number;
+  sources: string[];
+}
+
+export interface Capabilities {
+  metadata: {
+    ready: boolean;
+    financial_ready: boolean;
+    stocks: number;
+    calendar_end: number | null;
+    synced_at: number | null;
+  };
+  daily_ready: boolean;
+  daily_bars_count: number;
+  daily_latest_bar: number | null;
+  complete_through: number | null;
+  ready_start: number | null;
+  benchmarks: {
+    ready: boolean;
+    total: number;
+    available: string[];
+    aligned: string[];
+  };
+  tradeability: {
+    ready: boolean;
+    rules_version: number;
+  };
+  qlib: {
+    ready: boolean;
+    stocks: number;
+    last_date: number | null;
+  };
+  csi_watchlists: {
+    ready: boolean;
+    synced: number;
+    total: number;
+    last_day: number | null;
+  };
+  historical_industries: {
+    ready: boolean;
+    schemes: string[];
+    snapshot_available: boolean;
+    snapshot_schemes: string[];
+    details: IndustrySchemeSummary[];
+    disabled_reason: string | null;
+  };
+  historical_index_members: {
+    ready: boolean;
+    indices: Record<string, IndexCoverage>;
+    disabled_reason: string | null;
+  };
+  financial_pit: {
+    ready: boolean;
+    report_count: number;
+    latest_report_date: number | null;
+    disabled_reason: string | null;
+  };
+}
+
 export interface FactorStatus {
   stage: string;
   percent?: number;

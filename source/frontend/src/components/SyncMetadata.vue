@@ -62,30 +62,38 @@ async function submit() {
         </button>
       </div>
       <div class="bar summary">
-        BaoStock · 已选 {{ selected.length }} / {{ keys.length }} 项
-        <button
-          type="button"
-          :disabled="busy"
-          @click="selected = selected.length === keys.length ? [] : [...keys]"
-        >
-          {{ selected.length === keys.length ? "清空" : "全选" }}
-        </button>
+        BaoStock · 默认同步全部 {{ keys.length }} 项基础元数据（日历、证券、状态、基础行业）
       </div>
-      <label v-for="option in options" :key="option.key">
-        <input
-          v-model="selected"
-          :value="option.key"
-          :disabled="busy"
-          type="checkbox"
-          :aria-label="option.name"
-        />
-        <span
-          ><b>{{ option.name }}</b
-          ><small>{{ option.hint }}</small></span
-        >
-      </label>
+      <details class="subset">
+        <summary>
+          按需选择分项（已选 {{ selected.length }} / {{ keys.length }}）
+        </summary>
+        <div class="bar subset-bar">
+          <span>仅在需要局部重刷时调整</span>
+          <button
+            type="button"
+            :disabled="busy"
+            @click="selected = selected.length === keys.length ? [] : [...keys]"
+          >
+            {{ selected.length === keys.length ? "清空" : "全选" }}
+          </button>
+        </div>
+        <label v-for="option in options" :key="option.key">
+          <input
+            v-model="selected"
+            :value="option.key"
+            :disabled="busy"
+            type="checkbox"
+            :aria-label="option.name"
+          />
+          <span
+            ><b>{{ option.name }}</b
+            ><small>{{ option.hint }}</small></span
+          >
+        </label>
+      </details>
       <p v-if="error" role="alert">{{ error }}</p>
-      <p v-else>仅下载所选内容。交易状态和行业分类可复用已有证券资料。</p>
+      <p v-else>完成后即可进行日 K 回补、宽基同步与可选扩展数据导入。</p>
       <footer>
         <button type="button" :disabled="busy" @click="dialog?.close()">
           取消</button
@@ -162,5 +170,23 @@ footer {
   justify-content: flex-end;
   gap: 15px;
   margin-top: 18px;
+}
+.subset {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #f6faf9;
+  border: 1px solid #dce6e7;
+  font-size: 13px;
+}
+.subset summary {
+  cursor: pointer;
+  color: #446069;
+  font-weight: 600;
+}
+.subset-bar {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #637583;
 }
 </style>
