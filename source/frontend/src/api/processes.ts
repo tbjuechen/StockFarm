@@ -186,7 +186,7 @@ export interface Capabilities {
     turnover_stocks: number;
   };
   daily_ready: boolean;
-  daily_bars_count: number;
+  daily_bars_count: number | null;
   daily_latest_bar: number | null;
   complete_through: number | null;
   ready_start: number | null;

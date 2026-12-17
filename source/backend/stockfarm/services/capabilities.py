@@ -49,18 +49,30 @@ def stock_coverage(db):
     }, expected
 
 
-def capabilities(root):
+def capabilities(root, *, summary=False):
     with store(root) as db:
         _, status = calendar(db)
         coverage, expected = stock_coverage(db)
         qlib_stocks, qlib_last = db.execute(
             "SELECT COUNT(DISTINCT instrument_id), MAX(last_date) FROM qlib_imports"
         ).fetchone()
-        daily_bars_count, daily_last = db.execute(
-            """SELECT COUNT(*), MAX(b.trade_date) FROM meta.instruments i
-            JOIN bars_1d b ON b.instrument_id=i.id
-            WHERE i.asset_type='STOCK' AND b.is_final=1 AND b.adjust_flag=3"""
-        ).fetchone()
+        # The dashboard only needs the newest stock date. Walk the date
+        # index backwards and stop at the first stock instead of counting history.
+        if summary:
+            daily_bars_count = None
+            latest = db.execute(
+                """SELECT b.trade_date FROM bars_1d b INDEXED BY bars_1d_by_date
+                CROSS JOIN meta.instruments i ON i.id=b.instrument_id
+                WHERE i.asset_type='STOCK' AND b.is_final=1 AND b.adjust_flag=3
+                ORDER BY b.trade_date DESC LIMIT 1"""
+            ).fetchone()
+            daily_last = latest[0] if latest else None
+        else:
+            daily_bars_count, daily_last = db.execute(
+                """SELECT COUNT(*), MAX(b.trade_date) FROM meta.instruments i
+                JOIN bars_1d b ON b.instrument_id=i.id
+                WHERE i.asset_type='STOCK' AND b.is_final=1 AND b.adjust_flag=3"""
+            ).fetchone()
 
     meta_path = root / "metadata.db"
     readiness = backfill_readiness(meta_path)

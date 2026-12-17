@@ -90,6 +90,7 @@ def test_stock_window_excludes_index_bars_and_preview(tmp_path):
     assert info["stock_coverage"]["days"] == 2
     assert info["daily_latest_bar"] == 20261211
     assert info["daily_bars_count"] == 2
+    assert capabilities(tmp_path, summary=True) == {**info, "daily_bars_count": None}
     assert info["benchmarks"]["details"][1]["coverage_missing"] == 2
     with store(tmp_path) as db, db:
         db.execute("DELETE FROM meta.status_imports")

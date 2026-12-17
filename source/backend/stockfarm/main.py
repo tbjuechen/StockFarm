@@ -169,7 +169,7 @@ async def health():
 
 
 @app.get("/api/capabilities", dependencies=[Depends(market_available)])
-def data_capabilities(request: Request):
+def data_capabilities(request: Request, summary: bool = False):
     from .services.capabilities import capabilities
 
-    return capabilities(request.app.state.metadata.path.parent)
+    return capabilities(request.app.state.metadata.path.parent, summary=summary)

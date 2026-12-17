@@ -94,7 +94,7 @@ let refreshId = 0;
 async function loadCapabilities() {
   const id = ++refreshId;
   try {
-    const data = await request<Capabilities>("capabilities");
+    const data = await request<Capabilities>("capabilities?summary=true");
     if (id !== refreshId || stopped) return;
     capabilities.value = data;
     readinessError.value = "";
