@@ -1,6 +1,8 @@
 from typing import Literal, NamedTuple
+
 import numpy as np
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
 from stockfarm.services.factors.builtin import RANK
 from stockfarm.services.market.tradeability import TradeFlag as Flag
 

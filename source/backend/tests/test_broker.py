@@ -1,5 +1,6 @@
 import pytest
-from stockfarm.services.backtest.engine import Broker, Quote, ExecutionConfig, F
+
+from stockfarm.services.backtest.engine import Broker, ExecutionConfig, F, Quote
 from stockfarm.services.backtest.metrics import performance
 
 

@@ -4,8 +4,12 @@ from dataclasses import dataclass
 from datetime import date
 from math import isfinite
 from typing import Literal, NamedTuple
+
 from pydantic import Field
-from stockfarm.services.market.tradeability import TradeFlag as F, can_buy, can_sell
+
+from stockfarm.services.market.tradeability import TradeFlag as F
+from stockfarm.services.market.tradeability import can_buy, can_sell
+
 from .cross_section import Config
 
 
@@ -129,19 +133,19 @@ class Broker:
             amount = price * shares
             traded += amount
             self.trades.append(
-                dict(
-                    trade_date=day,
-                    signal_date=origin,
-                    symbol=s,
-                    action=action,
-                    reason=reason,
-                    price=price,
-                    shares=shares,
-                    amount=amount,
-                    commission=commission,
-                    stamp_duty=tax,
-                    target_weight=w,
-                )
+                {
+                    "trade_date": day,
+                    "signal_date": origin,
+                    "symbol": s,
+                    "action": action,
+                    "reason": reason,
+                    "price": price,
+                    "shares": shares,
+                    "amount": amount,
+                    "commission": commission,
+                    "stamp_duty": tax,
+                    "target_weight": w,
+                }
             )
 
         def blocked(s, buy):
@@ -155,7 +159,7 @@ class Broker:
                 return "NO_BAR"
             if c.frictionless:
                 return ""
-            opts = dict(price_mode=c.price_mode, strict_one_word=c.strict_one_word)
+            opts = {"price_mode": c.price_mode, "strict_one_word": c.strict_one_word}
             allowed = (
                 can_buy(f, exclude_st=False, exclude_new=False, **opts)
                 if buy

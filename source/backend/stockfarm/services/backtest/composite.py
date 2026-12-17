@@ -1,8 +1,10 @@
-from typing import Literal
 from pprint import pformat
+from typing import Literal
+
 import numpy as np
 from pydantic import Field
-from .cross_section import Config, Preprocess, compute_ic_series, rolling_ic, preprocess
+
+from .cross_section import Config, Preprocess, compute_ic_series, preprocess, rolling_ic
 
 
 class Factor(Config):

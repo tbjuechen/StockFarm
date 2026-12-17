@@ -1,4 +1,5 @@
 from collections import Counter
+
 import numpy as np
 
 
@@ -27,16 +28,16 @@ def performance(broker, benchmark):
         r = returns(x)
         gain = x[-1] / x[0]
         bg = b[stop - 1] / b[start]
-        return dict(
-            total_return=gain - 1,
-            benchmark_return=bg - 1,
-            excess_return=gain / bg - 1,
-            max_drawdown=draw(x).min(),
-            sharpe=ratio(r.mean() * 252 - 0.02, r.std() * np.sqrt(252))
+        return {
+            "total_return": gain - 1,
+            "benchmark_return": bg - 1,
+            "excess_return": gain / bg - 1,
+            "max_drawdown": draw(x).min(),
+            "sharpe": ratio(r.mean() * 252 - 0.02, r.std() * np.sqrt(252))
             if r.size
             else None,
-            turnover=turnover[start + 1 : stop].sum(),
-        )
+            "turnover": turnover[start + 1 : stop].sum(),
+        }
 
     yearly = []
     for year in np.unique(days // 10000):

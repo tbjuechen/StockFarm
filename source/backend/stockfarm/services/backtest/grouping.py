@@ -1,8 +1,10 @@
 from typing import NamedTuple
+
 import numpy as np
+
+from stockfarm.services.factors.identity import identity
 from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories.instruments.industries import industry_as_of
-from stockfarm.services.factors.identity import identity
 
 
 class GroupPanel(NamedTuple):
