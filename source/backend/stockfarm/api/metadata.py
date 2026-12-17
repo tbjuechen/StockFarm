@@ -1,11 +1,15 @@
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from stockfarm.services.market.constituents import import_qlib_constituents
 from stockfarm.services.metadata.selection import ALL, Dataset
+from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories.calendars.month import read_month
 from stockfarm.storage.repositories.instruments import catalog
+from stockfarm.storage.repositories.instruments.members import index_coverage
 from stockfarm.storage.repositories.instruments.metadata import (
     list_instruments,
     missing_dependencies,
@@ -87,3 +91,20 @@ def sources(
 @router.get("/sources/health")
 async def source_health(request: Request, refresh: bool = False):
     return await request.app.state.source_health.snapshot(refresh)
+
+
+@router.get("/index-members")
+def index_members(request: Request):
+    with connection(request.app.state.metadata.path) as db:
+        return index_coverage(db)
+
+
+@router.post("/index-members/import-qlib")
+async def import_index_members_qlib(request: Request):
+    root = request.app.state.metadata.path.parent
+    try:
+        return await asyncio.to_thread(import_qlib_constituents, root)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"历史指数成分导入失败: {exc}") from exc

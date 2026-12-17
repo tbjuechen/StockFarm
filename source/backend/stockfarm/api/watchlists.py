@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import sqlite3
 from datetime import date
@@ -8,6 +9,10 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from stockfarm.providers import csindex
+from stockfarm.services.market.constituents import (
+    record_csi_snapshot,
+    refresh_all_csi,
+)
 from stockfarm.storage.backends.sqlite import connection
 from stockfarm.storage.repositories.watchlists import edit, read, save, today
 
@@ -41,6 +46,14 @@ def create(request: Request, body: Group):
         raise HTTPException(409, "名称为空或已有同名分组") from None
 
 
+@router.post("/refresh-indices")
+async def refresh_indices(request: Request):
+    result = await asyncio.to_thread(refresh_all_csi, root(request))
+    if result["total"] and not result["succeeded"]:
+        raise HTTPException(502, "指数成分批量更新失败，已有快照保留")
+    return result
+
+
 @router.post("/{gid}/refresh")
 def refresh(request: Request, gid: int):
     with connection(root(request) / "user.db") as db:
@@ -60,6 +73,7 @@ def refresh(request: Request, gid: int):
         raise HTTPException(502, "指数成分读取失败，已有快照保留") from exc
     with connection(root(request) / "user.db") as db, db:
         save(db, gid, day, members)
+    record_csi_snapshot(root(request), row[0], day, members)
     return {"day": day, "count": len(members)}
 
 
