@@ -98,8 +98,18 @@ def test_run(tmp_path, monkeypatch):
             "count"
         ] == len(symbols)
         assert c.post(push, json=body | {"group_id": -1}).status_code == 400
+        assert "禁止导入" in run("import sqlite3", "failed")
         assert "SyntaxError" in run("def broken(", "failed")
         assert "20261210" in run("def on_bar(ctx): return 1/0", "failed")
         loop = "def on_bar(ctx):\n    while True: pass"
         assert "超时" in run(loop, "failed", 1)
         run(loop, "cancelled")
+        history = c.get(URL + "/runs", params={"strategy_id": sid}).json()
+        assert history["total"] == 1
+        rid = history["items"][0]["id"]
+        assert c.delete(f"{URL}/strategies/{sid}").is_success
+        saved = c.get(f"{URL}/runs/{rid}").json()
+        assert saved["strategy_id"] is None
+        assert saved["params_snapshot"]["releases"]["value1"]["release_id"]
+        assert c.delete(f"{URL}/runs/{rid}").is_success
+        assert c.get(f"{URL}/runs/{rid}").status_code == 404
