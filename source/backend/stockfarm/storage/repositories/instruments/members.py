@@ -3,6 +3,7 @@
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
+from contextlib import nullcontext
 from datetime import date, timedelta
 from time import time_ns
 
@@ -63,7 +64,7 @@ def replace_index_intervals(
         for pk, spans in grouped.items()
         for start, end in merge_intervals(spans, open_days)
     ]
-    with db:
+    with nullcontext() if db.in_transaction else db:
         db.execute(
             "DELETE FROM index_member_intervals WHERE index_symbol = ?",
             (index_symbol,),
@@ -109,7 +110,25 @@ def extend_index_snapshot(
     extended = 0
     added = 0
     member_set = set(members)
-    with db:
+    with nullcontext() if db.in_transaction else db:
+        if day == latest_end:
+            # Same-day corrections must also remove members missing from the new list.
+            for pk in active.keys() - member_set:
+                if active[pk] == day:
+                    db.execute(
+                        "DELETE FROM index_member_intervals WHERE index_symbol=? AND instrument_id=? AND start_date=?",
+                        (index_symbol, pk, day),
+                    )
+                else:
+                    prior = int(
+                        (date.fromisoformat(str(day)) - timedelta(days=1)).strftime(
+                            "%Y%m%d"
+                        )
+                    )
+                    db.execute(
+                        "UPDATE index_member_intervals SET end_date=?,updated_at=? WHERE index_symbol=? AND instrument_id=? AND start_date=?",
+                        (prior, stamp, index_symbol, pk, active[pk]),
+                    )
         for pk in members:
             if pk in active:
                 if day > latest_end:

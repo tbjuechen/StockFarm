@@ -1,5 +1,6 @@
 """Historical index constituent import (Qlib) and official CSI snapshot sync."""
 
+import json
 import logging
 from pathlib import Path
 
@@ -56,7 +57,9 @@ def import_qlib_constituents(
     extracted = extract_intervals(archive)
 
     summary = {}
-    with connection(root / "metadata.db") as meta:
+    with connection(root / "metadata.db") as meta, meta:
+        meta.execute("ATTACH DATABASE ? AS personal", (str(root / "user.db"),))
+        meta.execute("BEGIN IMMEDIATE")
         for index_symbol, raw_rows in sorted(extracted.items()):
             matched = []
             unmatched = 0
@@ -74,6 +77,20 @@ def import_qlib_constituents(
                 }
                 continue
             count = replace_index_intervals(meta, index_symbol, matched, "qlib")
+            # Rebuild the tail from official snapshots, including same-day corrections.
+            last = max(end for _, _, end in matched)
+            for day, members in meta.execute(
+                """SELECT s.day,s.members FROM personal.watchlist_snapshots s
+                JOIN personal.watchlist_groups g ON g.id=s.group_id WHERE g.index_code=? AND s.day>=? ORDER BY s.day""",
+                (index_symbol.split(".")[0], last),
+            ):
+                extend_index_snapshot(
+                    meta,
+                    index_symbol,
+                    day,
+                    (ids[s] for s in json.loads(members) if s in ids),
+                    "csindex",
+                )
             summary[index_symbol] = {
                 "intervals": count,
                 "raw_rows": len(raw_rows),

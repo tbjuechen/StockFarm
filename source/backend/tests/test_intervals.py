@@ -182,3 +182,15 @@ def test_industry_snapshot_and_pit_import(tmp_path):
         assert summary[0]["scheme"] == "sw2021"
         assert summary[0]["pit_ready"] is True
         assert summary[0]["pit_stocks"] == 2
+
+
+def test_same_day_constituent_correction(tmp_path):
+    path, ids = _seed_stocks(tmp_path)
+    with connection(path) as db:
+        extend_index_snapshot(db, "000300.SH", 20250102, ids.values(), "csindex")
+        extend_index_snapshot(db, "000300.SH", 20250103, ids.values(), "csindex")
+        extend_index_snapshot(db, "000300.SH", 20250103, [ids["600000.SH"]], "csindex")
+        assert len(members_as_of(db, "000300.SH", 20250102)) == 3
+        assert members_as_of(db, "000300.SH", 20250103) == [
+            (ids["600000.SH"], "600000.SH")
+        ]

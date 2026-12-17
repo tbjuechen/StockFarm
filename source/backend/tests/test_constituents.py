@@ -93,6 +93,7 @@ def test_qlib_constituents_and_bulk_csi_refresh(tmp_path, monkeypatch):
         assert data["total"] == 5
         assert data["succeeded"] == 5
         assert data["failed"] == 0
+        assert client.post("/api/metadata/index-members/import-qlib").is_success
 
         cov = client.get("/api/metadata/index-members").json()
         assert cov["000300.SH"]["first_date"] == 20250102
