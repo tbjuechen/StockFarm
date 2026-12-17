@@ -123,3 +123,38 @@ def test_failure_without_logs():
     assert failure_message(run) == "回测中断"
     run.error_message = "已取消"
     assert failure_message(run) == "已取消"
+
+
+def test_signal_filters_are_not_execution_rejections(tmp_path):
+    from stockfarm.services.backtest.simulation import Strategy, simulate, snapshot
+
+    fixture(tmp_path)
+    strategy = Strategy(
+        name="filter",
+        mode="python",
+        config={
+            "execution": {"start_date": 20261210, "end_date": 20261211},
+            "universe": {
+                "exclude_new_days": 0,
+                "exclude_st": False,
+                "min_amount": 2000,
+            },
+        },
+        code='def on_bar(ctx): return {"600000.SH":0.4, "000001.SZ":0.6}',
+    )
+
+    def run(selecting):
+        return simulate(
+            tmp_path, snapshot(tmp_path, strategy, selecting=selecting), lambda *_: None
+        )
+
+    result = run(False)
+    assert not result["trades"]
+    assert "20261210 选股过滤 600000.SH LOW_LIQUIDITY" in result["logs"]
+    assert "20261210 选股过滤 000001.SZ SUSPENDED" in result["logs"]
+    picks = run(True)
+    assert not picks["picks"]
+    assert {r["reason"] for r in picks["filtered_out"]} >= {
+        "LOW_LIQUIDITY",
+        "SUSPENDED",
+    }

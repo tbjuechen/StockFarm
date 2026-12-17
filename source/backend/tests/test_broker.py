@@ -81,3 +81,49 @@ def test_locked_industry_budget_and_delist_share_units():
     assert b.trades[-1]["price"] == 10
     assert b.trades[-1]["shares"] == pytest.approx(100)
     assert b.cash == pytest.approx(10000)
+
+
+@pytest.mark.parametrize(
+    "flag,reason",
+    [
+        (F.IS_ST, "IS_ST"),
+        (F.NEW_LISTING, "NEW_LISTING"),
+        (F.SUSPENDED, "SUSPENDED"),
+        (F.LOW_LIQUIDITY, ""),
+    ],
+)
+def test_execution_uses_open_information(flag, reason):
+    from stockfarm.services.backtest.cross_section import UniverseSpec
+
+    for exclude in (True, False):
+        u = UniverseSpec(
+            exclude_st=exclude, exclude_new_days=60 if exclude else 0, min_amount=100
+        )
+        b = Broker(ExecutionConfig(start_date=1, end_date=2), u)
+        b.step(1, lambda s: Quote(10, 10, 10, 0))
+        b.step(2, lambda s: Quote(10, 10, 10, flag), {"a": 1})
+        order = b.trades[-1]
+        expected = reason if exclude or flag == F.SUSPENDED else ""
+        assert order["action"] == ("BUY_REJECTED" if expected else "BUY")
+        assert order["reason"] == expected
+        assert (order["signal_date"], order["trade_date"]) == (1, 2)
+
+
+def test_reserve_skips_unsold_position():
+    b = Broker(
+        ExecutionConfig(start_date=1, end_date=3, unfilled_cash_policy="backfill_next")
+    )
+    b.step(1, None)
+    b.step(2, lambda s: Quote(10, 10, 10, 0), {"held": 0.1})
+    flags = {"held": F.LIMIT_DOWN_OPEN, "target": F.LIMIT_UP_OPEN}
+    b.step(
+        3,
+        lambda s: Quote(10, 10, 10, flags.get(s, 0)),
+        {"target": 0.5},
+        reserves=["held", "next"],
+    )
+    assert [(t["symbol"], t["action"]) for t in b.trades[1:]] == [
+        ("held", "SELL_REJECTED"),
+        ("target", "BUY_REJECTED"),
+        ("next", "BUY"),
+    ]

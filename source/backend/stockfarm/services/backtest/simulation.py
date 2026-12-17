@@ -174,6 +174,8 @@ def load(root, snap, p, warnings):
         missing = np.broadcast_to(np.nan, data.flags.shape)
         data.caps = {"circ_mv": missing, "total_mv": missing}
     data.mask = np.zeros(data.flags.shape, bool)
+    data.exclusions = {}
+    data.filter_counts = {}
     with connection(root / "metadata.db") as db:
         for i, d in enumerate(days):
             members = None
@@ -185,6 +187,16 @@ def load(root, snap, p, warnings):
             data.mask[i], reasons = domain(
                 data.flags[i], u, data.caps[u.field][i], members
             )
+            if i >= start:
+                if snap["mode"] == "python":
+                    # Compact codes avoid keeping a string matrix for the full history.
+                    labels, codes = np.unique(reasons, return_inverse=True)
+                    data.exclusions[d] = (labels, codes.astype(np.uint8))
+                elif c.scheduled(i - start, d, days[i - 1]):
+                    labels, counts = np.unique(reasons, return_counts=True)
+                    data.filter_counts[d] = {
+                        r: int(n) for r, n in zip(labels, counts) if r
+                    }
         data.excluded = {s: r for s, r in zip(data.symbols, reasons) if r}
     schemes = {"sw2021"}
     if snap["mode"] == "python" or "em2016" in str(snap["config"]):
@@ -222,7 +234,9 @@ def simulate(root, snap, progress):
     warnings = set()
     progress(1, "加载行情、行业和因子")
     data = load(root, snap, p, warnings)
-    broker = Broker(c)
+    broker = Broker(c, p.universe)
+    no_add = set()
+    filter_logs = []
     target = None
     cap = 1.0
     reserves = []
@@ -254,6 +268,7 @@ def simulate(root, snap, progress):
             cap=cap,
             reserves=reserves,
             industry_limit=industry_limit,
+            no_add=no_add,
         )
         equity = broker.equity
         positions = {}
@@ -302,8 +317,27 @@ def simulate(root, snap, progress):
                 unknown = target.keys() - data.index.keys()
                 if unknown:
                     raise ValueError(f"未知股票 {sorted(unknown)[:5]}")
-                eligible = set(ctx.universe) | positions.keys()
-                target = {s: w for s, w in target.items() if s in eligible}
+                no_add = set()
+                if decide:
+                    labels, codes = data.exclusions[day]
+                    for s in list(target):
+                        reason = labels[codes[data.index[s]]]
+                        if not reason:
+                            continue
+                        ctx._excluded[s] = reason
+                        # An excluded holding may still be reduced or sold.
+                        if s in positions:
+                            no_add.add(s)
+                            target[s] = min(target[s], positions[s].weight)
+                        else:
+                            del target[s]
+                elif data.filter_counts.get(day):
+                    counts = " ".join(
+                        f"{r}={n}" for r, n in data.filter_counts[day].items()
+                    )
+                    filter_logs.append(f"{day} 选股过滤 {counts}")
+                for symbol, reason in ctx._excluded.items():
+                    filter_logs.append(f"{day} 选股过滤 {symbol} {reason}")
             cap, reserves = ctx._cap, ctx._reserves
             industry_limit = ctx._industry_limit
         except Exception as exc:
@@ -320,5 +354,5 @@ def simulate(root, snap, progress):
         "holdings": holdings,
         "trades": broker.trades,
         "warnings": sorted(warnings),
-        "logs": logs,
+        "logs": logs + filter_logs,
     }

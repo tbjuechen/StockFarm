@@ -35,6 +35,8 @@ def domain(flags, spec, cap, members=None):
         mask[:] = False
         mask[order[spec.rank_start - 1 : spec.top_n or spec.rank_end]] = True
     reasons = np.full(len(mask), "", dtype="U16")
+    reasons[~mask] = "NOT_IN_INDEX" if spec.kind == "index" else "MARKET_CAP"
+    reasons[(flags & int(Flag.OUTSIDE)) != 0] = "OUTSIDE"
     for flag, enabled in [
         (Flag.IS_ST, spec.exclude_st),
         (Flag.NEW_LISTING, spec.exclude_new_days),

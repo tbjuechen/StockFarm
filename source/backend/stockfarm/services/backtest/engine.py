@@ -10,7 +10,7 @@ from pydantic import Field
 from stockfarm.services.market.tradeability import TradeFlag as F
 from stockfarm.services.market.tradeability import can_buy, can_sell
 
-from .cross_section import Config
+from .cross_section import Config, UniverseSpec
 
 
 class RebalanceConfig(Config):
@@ -83,7 +83,8 @@ def normalize(weights, warnings):
 
 
 class Broker:
-    def __init__(self, cfg):
+    def __init__(self, cfg, universe=None):
+        self.universe = universe or UniverseSpec()
         self.cfg = cfg
         self.cash = cfg.initial_capital
         self.positions = {}
@@ -106,7 +107,15 @@ class Broker:
         return self.cash + sum(p.value for p in self.positions.values())
 
     def step(
-        self, day, quote, target=None, *, cap=1.0, reserves=(), industry_limit=None
+        self,
+        day,
+        quote,
+        target=None,
+        *,
+        cap=1.0,
+        reserves=(),
+        industry_limit=None,
+        no_add=(),
     ):
         c = self.cfg
         prev = self.equity
@@ -160,11 +169,22 @@ class Broker:
                 return "SUSPENDED"
             if f & F.NO_BAR or not (q.raw > 0 and q.adjusted > 0):
                 return "NO_BAR"
+            # ST and listing age are known at the open. Full-day turnover is not.
+            if buy and self.universe.exclude_st and f & F.IS_ST:
+                return "IS_ST"
+            if buy and self.universe.exclude_new_days and f & F.NEW_LISTING:
+                return "NEW_LISTING"
             if c.frictionless:
                 return ""
             opts = {"price_mode": c.price_mode, "strict_one_word": c.strict_one_word}
             allowed = (
-                can_buy(f, exclude_st=False, exclude_new=False, **opts)
+                can_buy(
+                    f,
+                    exclude_st=self.universe.exclude_st,
+                    exclude_new=bool(self.universe.exclude_new_days),
+                    exclude_low_liq=False,
+                    **opts,
+                )
                 if buy
                 else can_sell(f, **opts)
             )
@@ -231,7 +251,7 @@ class Broker:
             return self.positions[s].value if s in self.positions else 0.0
 
         for s, w in (target or {}).items():
-            if w * base <= value(s) + 1e-8:
+            if s in no_add or w * base <= value(s) + 1e-8:
                 continue
             reason = blocked(s, True)
             if reason:
@@ -241,7 +261,9 @@ class Broker:
                         (
                             k
                             for k in reserve
-                            if k not in target and not blocked(k, True)
+                            if k not in target
+                            and k not in self.positions
+                            and not blocked(k, True)
                         ),
                         None,
                     )

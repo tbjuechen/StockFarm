@@ -21,7 +21,9 @@ const s = computed(() => run.value?.summary);
 const reasons: Record<string, string> = {
   LIMIT_UP: "涨停买不进",
   LIMIT_DOWN: "跌停卖不出",
-  SUSPENDED: "停牌顺延",
+  SUSPENDED: "停牌",
+  IS_ST: "ST 限制",
+  NEW_LISTING: "次新股限制",
   CASH: "资金不足",
   NO_BAR: "行情缺失",
   OUTSIDE: "不在市",
