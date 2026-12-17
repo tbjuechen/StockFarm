@@ -73,21 +73,18 @@ def build_market_cap_panel(
         # Seed latest known shares strictly prior to `first_day` for carry-forward.
         last_float = np.full(width, np.nan, dtype=np.float64)
         last_total = np.full(width, np.nan, dtype=np.float64)
-        for pk, f_share, t_share in db.execute(
-            """SELECT q.instrument_id, q.float_share, q.total_share
-            FROM qlib_daily q
-            JOIN (
-                SELECT instrument_id, MAX(trade_date) AS max_day
-                FROM qlib_daily
-                WHERE trade_date < ? AND (float_share > 0 OR total_share > 0)
-                GROUP BY instrument_id
-            ) latest
-              ON latest.instrument_id = q.instrument_id AND latest.max_day = q.trade_date""",
-            (first_day,),
-        ):
-            col = pk_to_slot.get(pk)
-            if col is None:
-                continue
+        # The two fields may have different last publication dates.
+        for pk, col in pk_to_slot.items():
+            f_share, t_share = db.execute(
+                """SELECT
+                    (SELECT float_share FROM qlib_daily
+                     WHERE instrument_id = ? AND trade_date < ? AND float_share > 0
+                     ORDER BY trade_date DESC LIMIT 1),
+                    (SELECT total_share FROM qlib_daily
+                     WHERE instrument_id = ? AND trade_date < ? AND total_share > 0
+                     ORDER BY trade_date DESC LIMIT 1)""",
+                (pk, first_day, pk, first_day),
+            ).fetchone()
             if f_share and f_share > 0:
                 last_float[col] = float(f_share)
             if t_share and t_share > 0:
@@ -117,7 +114,7 @@ def build_market_cap_panel(
         ) in rows:
             ti = day_pos.get(trade_date)
             col = pk_to_slot.get(pk)
-            if ti is None or col is None:
+            if col is None:
                 continue
             close = close_raw / 10000.0 if close_raw and close_raw > 0 else np.nan
 
@@ -126,6 +123,10 @@ def build_market_cap_panel(
                 last_float[col] = float(q_float_share)
             if q_total_share and q_total_share > 0:
                 last_total[col] = float(q_total_share)
+
+            # Sparse output dates still need intervening share disclosures.
+            if ti is None:
+                continue
 
             # 1. Circulation market cap
             if q_circ_mv is not None and q_circ_mv > 0:

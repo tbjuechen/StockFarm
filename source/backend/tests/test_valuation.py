@@ -97,3 +97,19 @@ def test_market_cap_panel_carries_prior_qlib_before_window(tmp_path):
     assert panel.circ_source[0, c_600] == SRC_CARRY
     assert panel.total_source[0, c_600] == SRC_CARRY
     assert panel.total_mv[0, c_600] == pytest.approx(11.0 * 150_000_000)
+
+
+def test_partial_share_disclosures_on_skipped_dates(tmp_path):
+    ids = _seed(tmp_path)
+    with store(tmp_path) as db, db:
+        db.execute(
+            """INSERT INTO qlib_daily
+            (instrument_id, trade_date, float_share, factor_base)
+            VALUES (?, 20261210, 119900000, 20261209)""",
+            (ids["600000.SH"],),
+        )
+    for dates in ([20261211], [20261209, 20261211]):
+        panel = build_market_cap_panel(tmp_path, dates)
+        col = panel.slots["600000.SH"]
+        assert panel.circ_mv[-1, col] == 12 * 119_900_000
+        assert panel.total_mv[-1, col] == 12 * 150_000_000
