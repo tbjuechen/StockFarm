@@ -13,14 +13,53 @@ from stockfarm.storage.repositories.instruments.metadata import (
 )
 
 
+def stock_coverage(db):
+    """Describe actual stock checkpoints, independent of the factor research window."""
+    checked = [
+        d
+        for (d,) in db.execute("""SELECT d.trade_date FROM daily_imports d
+        JOIN meta.status_imports USING(trade_date,run_id) WHERE d.fields_complete=1
+        ORDER BY d.trade_date""")
+    ]
+    first, last = (checked[0], checked[-1]) if checked else (None, None)
+    expected = {
+        d
+        for (d,) in db.execute(
+            """SELECT trade_date FROM meta.trading_calendar
+        WHERE exchange='SH' AND is_open=1 AND trade_date BETWEEN ? AND ?""",
+            (first, last),
+        )
+    }
+    gaps = sorted(expected.difference(checked))
+    # Only count directly observable inputs here. A carried estimate is not a Qlib observation.
+    available, implied = db.execute(
+        """SELECT COUNT(*), COUNT(*) FILTER(WHERE b.turnover_rate>0 AND b.volume>0)
+        FROM bars_1d b JOIN meta.instruments i ON i.id=b.instrument_id
+        WHERE b.trade_date=? AND b.is_final=1 AND b.adjust_flag=3 AND i.asset_type='STOCK'""",
+        (last,),
+    ).fetchone()
+    return {
+        "first": first,
+        "last": last,
+        "days": len(checked),
+        "missing": len(gaps),
+        "first_missing": gaps[0] if gaps else None,
+        "stocks": available,
+        "turnover_stocks": implied,
+    }, expected
+
+
 def capabilities(root):
     with store(root) as db:
         _, status = calendar(db)
+        coverage, expected = stock_coverage(db)
         qlib_stocks, qlib_last = db.execute(
             "SELECT COUNT(DISTINCT instrument_id), MAX(last_date) FROM qlib_imports"
         ).fetchone()
         daily_bars_count, daily_last = db.execute(
-            "SELECT COUNT(*), MAX(trade_date) FROM bars_1d WHERE is_final=1 AND adjust_flag=3"
+            """SELECT COUNT(*), MAX(b.trade_date) FROM meta.instruments i
+            JOIN bars_1d b ON b.instrument_id=i.id
+            WHERE i.asset_type='STOCK' AND b.is_final=1 AND b.adjust_flag=3"""
         ).fetchone()
 
     meta_path = root / "metadata.db"
@@ -56,15 +95,13 @@ def capabilities(root):
                 "SELECT COUNT(*), MAX(report_date) FROM financial_reports"
             ).fetchone()
 
-    benchmarks = list_benchmarks(root)
+    benchmarks = list_benchmarks(root, coverage_days=expected)
     available = [b["symbol"] for b in benchmarks if b["bar_count"]]
     aligned = [b["symbol"] for b in benchmarks if b["aligned_through"] is not None]
 
     pit_schemes = [item["scheme"] for item in industries if item["pit_ready"]]
     snap_schemes = [
-        item["scheme"]
-        for item in industries
-        if item["snapshot_stocks"] > 0 or item["pit_ready"]
+        item["scheme"] for item in industries if item["snapshot_stocks"] > 0
     ]
     pit_ready = bool(pit_schemes)
     snap_ready = bool(snap_schemes)
@@ -88,9 +125,11 @@ def capabilities(root):
             "financial_ready": readiness["financial"],
             "stocks": stock_count,
             "calendar_end": cal_end,
+            "status_date": snapshot["trade_date"] if snapshot else None,
             "synced_at": snapshot["synced_at"] if snapshot else None,
         },
         "daily_ready": status["ready"],
+        "stock_coverage": coverage,
         "daily_bars_count": daily_bars_count,
         "daily_latest_bar": daily_last,
         "complete_through": status["complete_through"],
@@ -100,6 +139,7 @@ def capabilities(root):
             "total": len(BENCHMARK_INDICES),
             "available": available,
             "aligned": aligned,
+            "details": benchmarks,
         },
         "tradeability": {"ready": status["ready"], "rules_version": RULES_VERSION},
         "qlib": {
@@ -115,6 +155,7 @@ def capabilities(root):
         },
         "historical_industries": {
             "ready": pit_ready,
+            "pit_ready": pit_ready,
             "schemes": pit_schemes,
             "snapshot_available": snap_ready,
             "snapshot_schemes": snap_schemes,

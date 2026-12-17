@@ -73,7 +73,7 @@ def load_benchmark(db, symbol, days, *, strict=True):
     )
 
 
-def list_benchmarks(root):
+def list_benchmarks(root, *, coverage_days=None):
     from stockfarm.services.factors.market import calendar
     from stockfarm.storage.repositories.bars.daily import store
 
@@ -103,9 +103,16 @@ def list_benchmarks(root):
             continuous = next(
                 (d for d in expected if not missing or d > missing[-1]), None
             )
+            window = required if coverage_days is None else coverage_days
+            relevant = {d for d in window if d >= BENCHMARK_INDICES[symbol][2]}
+            gaps = relevant - seen
             result.append(
                 {
                     "symbol": symbol,
+                    "coverage_missing": len(gaps),
+                    "coverage_through": max(relevant)
+                    if relevant and not gaps
+                    else None,
                     "name": name,
                     "exchange": symbol[-2:],
                     "first_date": first,

@@ -69,3 +69,31 @@ def test_capabilities_tracks_index_members_and_industries(tmp_path, monkeypatch)
         assert pit["historical_industries"]["ready"] is True
         assert pit["historical_industries"]["schemes"] == ["sw2021"]
         assert pit["historical_industries"]["disabled_reason"] is None
+
+
+def test_stock_window_excludes_index_bars_and_preview(tmp_path):
+    from test_factor_market import populate
+
+    from stockfarm.services.capabilities import capabilities
+    from stockfarm.storage.repositories.bars.daily import ensure_indices, store
+
+    populate(tmp_path)
+    ensure_indices(tmp_path)
+    with store(tmp_path) as db, db:
+        db.execute(
+            "INSERT INTO meta.trading_calendar(exchange,trade_date,is_open) VALUES ('SH',20261209,1)"
+        )
+        db.execute("""INSERT INTO bars_1d(instrument_id,trade_date,open,high,low,close,volume,is_final,source,available_at,updated_at)
+        SELECT id,20261212,10,10,10,10,0,1,'test',1,1 FROM meta.instruments WHERE symbol='000300.SH'""")
+    info = capabilities(tmp_path)
+    assert info["stock_coverage"]["first"] == 20261210
+    assert info["stock_coverage"]["days"] == 2
+    assert info["daily_latest_bar"] == 20261211
+    assert info["daily_bars_count"] == 2
+    assert info["benchmarks"]["details"][1]["coverage_missing"] == 2
+    with store(tmp_path) as db, db:
+        db.execute("DELETE FROM meta.status_imports")
+    info = capabilities(tmp_path)
+    assert info["stock_coverage"]["last"] is None
+    assert not info["daily_ready"]
+    assert info["daily_latest_bar"] == 20261211
