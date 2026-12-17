@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException, Request
 from starlette.responses import JSONResponse
 
+from .api import backtests
 from .api.daily import router as daily_router
 from .api.factors import router as factor_router
 from .api.financial import router as financial_router
@@ -35,6 +36,7 @@ async def lifespan(app: FastAPI):
     await to_thread(ensure_index, data_directory())
     history = History(data_directory() / "system.db")
     await to_thread(history.recover)
+    backtests.initialize(app.state)
     app.state.source_health = SourceHealth(history)
     app.state.processes = ProcessManager(history)
     app.state.metadata = MetadataScheduler(app.state.processes)
@@ -79,6 +81,7 @@ async def lifespan(app: FastAPI):
             worker = create_task(app.state.metadata.run())
             exits.push_async_callback(cleanup, lambda: stop(worker))
             exits.push_async_callback(cleanup, lambda: stop(factors))
+            exits.push_async_callback(backtests.shutdown, app.state)
             yield
         finally:
             app.state.metadata.closing = True
@@ -147,6 +150,7 @@ async def market_available(request: Request):
 
 
 for market_router in (
+    backtests.router,
     watchlist_router,
     router,
     daily_router,

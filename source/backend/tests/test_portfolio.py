@@ -40,3 +40,67 @@ def test_script():
         compile_strategy("import sqlite3")
     with pytest.raises(ValueError):
         compile_strategy("np.save('file',[])")
+
+
+def test_pit(tmp_path):
+    from stockfarm.storage.repositories.instruments.industries import (
+        import_pit_intervals,
+    )
+
+    path, ids = _seed_stocks(tmp_path)
+    with connection(path) as db, db:
+        import_pit_intervals(
+            db, "sw2021", [(ids["600000.SH"], "银行", "", "", 20100101, None)], "csv"
+        )
+    p = load_group_panel(tmp_path, [20250102])
+    assert not p.approximate and p.group_names == ["银行"]
+
+
+def test_future_is_invisible():
+    from types import SimpleNamespace
+
+    from stockfarm.services.backtest.composite import FactorFormConfig, generate_code
+    from stockfarm.services.backtest.python_runner import (
+        StrategyContext,
+        compile_strategy,
+    )
+
+    rng = np.random.default_rng(5)
+    data = SimpleNamespace(
+        days=list(range(10)),
+        symbols=tuple("abcde"),
+        index={s: i for i, s in enumerate("abcde")},
+        prices={"adj_close": rng.random((10, 5))},
+        factors={"a": rng.random((10, 5)), "b": rng.random((10, 5))},
+        mask=np.ones((10, 5), bool),
+        caps={"circ_mv": np.ones((10, 5))},
+        bench={},
+        groups={"sw2021": np.zeros((10, 5), int)},
+        group_names={},
+        horizon=1,
+    )
+
+    def decisions():
+        ctx = StrategyContext(data, 6, True, {}, 100, 100, [], {})
+        result = []
+        for method in ["equal", "icir"]:
+            form = FactorFormConfig(
+                factors=[{"key": "a", "direction": "auto"}, {"key": "b"}],
+                window=4,
+                combine_method=method,
+                selection={"top_n": 2, "max_single_weight": 1},
+            )
+            result.append(ctx.combine(form).to_dict())
+            result.append(compile_strategy(generate_code(form))(ctx))
+        result.append(
+            compile_strategy(
+                "def on_bar(ctx): return ctx.select_top(ctx.price()+ctx.factor('a'), 2)"
+            )(ctx)
+        )
+        assert ctx.price(window=99).base is None
+        return result
+
+    before = decisions()
+    for x in [*data.prices.values(), *data.factors.values()]:
+        x[7:] = rng.random((3, 5)) * 100
+    assert decisions() == before

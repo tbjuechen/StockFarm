@@ -1,0 +1,275 @@
+from types import SimpleNamespace
+from typing import Literal
+
+import numpy as np
+from pydantic import Field
+
+from stockfarm.services.factors.backtest import panel
+from stockfarm.services.factors.identity import identity
+from stockfarm.services.factors.market import Market, calendar
+from stockfarm.services.market.benchmarks import BENCHMARK_INDICES, load_benchmark
+from stockfarm.services.market.tradeability import build_tradeability
+from stockfarm.services.market.valuation import build_market_cap_panel
+from stockfarm.storage.backends.sqlite import connection
+from stockfarm.storage.repositories import factors, tiles
+from stockfarm.storage.repositories.bars.daily import store
+from stockfarm.storage.repositories.instruments.members import (
+    index_coverage,
+    members_as_of,
+)
+
+from .composite import FactorFormConfig
+from .cross_section import Config, UniverseSpec, domain
+from .engine import Broker, ExecutionConfig, F, Quote, normalize
+from .grouping import load_group_panel
+from .metrics import performance
+from .picks import picks
+from .python_runner import PositionInfo, StrategyContext, compile_strategy, dependencies
+
+
+class Params(Config):
+    execution: ExecutionConfig
+    universe: UniverseSpec = UniverseSpec()
+    form: FactorFormConfig | None = None
+
+
+class Strategy(Config):
+    name: str = Field(min_length=1, max_length=100)
+    mode: Literal["form", "python"] = "form"
+    config: Params
+    code: str = ""
+    description: str = ""
+
+
+def published(root):
+    with factors.catalog(root) as db:
+        return {
+            k: {"version": v, "release_id": r, "name": n}
+            for k, v, r, n in db.execute(
+                """SELECT f.key,v.id,v.current_release,f.name FROM factors f JOIN factor_versions v ON v.id=f.default_version_id WHERE f.archived=0 AND v.current_release IS NOT NULL"""
+            )
+        }
+
+
+def snapshot(root, strategy, as_of=None, selecting=False):
+    p = strategy.config
+    c = p.execution
+    with store(root) as db:
+        days, status = calendar(db)
+    if not status["ready"]:
+        raise ValueError("请先补齐日 K")
+    if selecting:
+        c.end_date = as_of or days[-1]
+        c.start_date = min(c.start_date, c.end_date)
+    if (
+        not days[0] <= c.start_date <= c.end_date <= days[-1]
+        or not any(c.start_date <= d <= c.end_date for d in days)
+        or selecting
+        and c.end_date not in days
+    ):
+        raise ValueError("请选择完整日 K 区间内的交易日")
+    if p.universe.kind == "index":
+        with connection(root / "metadata.db") as db:
+            if p.universe.index_symbol not in index_coverage(db):
+                raise ValueError("请前往可选扩展数据导入历史指数成分")
+    if strategy.mode == "form":
+        if not p.form:
+            raise ValueError("请先选择已发布因子")
+        keys = {f.key for f in p.form.factors}
+        indices = set()
+    else:
+        keys, indices = dependencies(strategy.code)
+    indices.add(c.benchmark)
+    if indices - BENCHMARK_INDICES.keys():
+        raise ValueError("未知基准指数")
+    available = published(root)
+    if keys - available.keys():
+        raise ValueError(f"缺少已发布因子 {sorted(keys - available.keys())}")
+    return strategy.model_dump() | {
+        "releases": {k: available[k] for k in sorted(keys)},
+        "indices": sorted(indices),
+        "selecting": selecting,
+    }
+
+
+def load(root, snap, p, warnings):
+    c, u = p.execution, p.universe
+    data = SimpleNamespace(bench={}, groups={}, group_names={}, factors={})
+    with store(root) as db:
+        full, _ = calendar(db)
+        days = [d for d in full if d <= c.end_date]
+        start = next(i for i, d in enumerate(days) if d >= c.start_date)
+        # Keep pre-start observations for moving averages and realized IC.
+        data.days = days
+        data.start = start
+        fields = {
+            "open",
+            "close",
+            "high",
+            "low",
+            "adj_open",
+            "adj_close",
+            "amount",
+            "volume",
+            "turnover_rate",
+            "pct_chg",
+        }
+        market = Market(db, full, fields)
+        data.index = market.slots
+        data.symbols = tuple(sorted(data.index, key=data.index.get))
+        data.names = dict(db.execute("select symbol,name from meta.instruments"))
+        data.prices = {k: v[0] for k, v in market.read(days)[0].items()}
+        for symbol in snap["indices"]:
+            b = load_benchmark(db, symbol, days, strict=False)
+            if any(d >= c.start_date for d in b.missing_days):
+                raise ValueError(
+                    f"{symbol} 基准缺少交易日，请先同步指数 {b.missing_days[-5:]}"
+                )
+            for field in ("open", "close", "ret_open", "ret_close"):
+                data.bench[symbol, field] = getattr(b, field)
+    data.horizon = {"daily": 1, "weekly": 5, "monthly": 20, "every_n": c.rebalance_n}[
+        c.rebalance
+    ]
+    data.flags = build_tradeability(
+        root,
+        days,
+        slots=data.index,
+        new_listing_days=u.exclude_new_days,
+        min_amount=u.min_amount,
+    ).flags
+    cap = build_market_cap_panel(root, days, slots=data.index)
+    data.caps = {"circ_mv": cap.circ_mv, "total_mv": cap.total_mv}
+    data.mask = np.zeros(data.flags.shape, bool)
+    with connection(root / "metadata.db") as db:
+        for i, d in enumerate(days):
+            members = None
+            if u.kind == "index":
+                pool = {identity(s) for _, s in members_as_of(db, u.index_symbol, d)}
+                members = np.array([s in pool for s in data.symbols])
+                if not pool and i >= start:
+                    warnings.add("部分交易日缺少指数成分")
+            data.mask[i], reasons = domain(
+                data.flags[i], u, data.caps[u.field][i], members
+            )
+        data.excluded = {s: r for s, r in zip(data.symbols, reasons) if r}
+    for scheme in ("sw2021", "em2016"):
+        g = load_group_panel(root, days, slots=data.index, scheme=scheme)
+        data.groups[scheme] = g.labels
+        data.group_names[scheme] = g.group_names
+        if g.approximate and (
+            scheme == "sw2021"
+            or scheme in str(snap["config"])
+            or scheme in snap["code"]
+        ):
+            warnings.add(g.note)
+    with factors.catalog(root) as db:
+        slots = dict(db.execute("SELECT security_id,slot_id FROM security_slots"))
+        columns = np.array([slots.get(s, 2**31) for s in data.symbols])
+        for key, release in snap["releases"].items():
+            manifest = tiles.manifest(db, release["release_id"])
+            data.factors[key] = panel(root, release["version"], manifest, days, columns)
+            if (~np.isfinite(data.factors[key][start:])).all(axis=1).any():
+                warnings.add(f"{key} 部分交易日没有有效因子值")
+    return data
+
+
+def simulate(root, snap, progress):
+    p = Params(**snap["config"])
+    c = p.execution
+    decide = compile_strategy(snap["code"]) if snap["mode"] == "python" else None
+    warnings = set()
+    progress(1, "加载行情、行业和因子")
+    data = load(root, snap, p, warnings)
+    broker = Broker(c)
+    target = None
+    cap = 1.0
+    reserves = []
+    holdings = {}
+    logs = []
+    ic = {}
+    for t in range(data.start, len(data.days)):
+        day = data.days[t]
+        last = t == len(data.days) - 1
+        i = t - data.start
+        if i % max(1, (len(data.days) - data.start) // 20) == 0:
+            progress(2, f"撮合 {day} · {i + 1}/{len(data.days) - data.start}")
+
+        def quote(s, t=t):
+            j = data.index[s]
+            return Quote(
+                *(
+                    float(data.prices[k][t, j])
+                    for k in (c.price_mode, "adj_" + c.price_mode, "adj_close")
+                ),
+                int(data.flags[t, j]),
+            )
+
+        broker.step(day, quote, target, cap=cap, reserves=reserves)
+        equity = broker.equity
+        positions = {}
+        for s, h in broker.positions.items():
+            j = data.index[s]
+            raw = data.prices["close"][t, j]
+            positions[s] = PositionInfo(
+                h.value / equity,
+                h.value / raw if raw > 0 else h.units,
+                h.entry,
+                h.cost,
+                h.price,
+                h.price / h.cost - 1,
+                h.age,
+                bool(quote(s).flag & F.SUSPENDED),
+            )
+        scheduled = c.scheduled(i, day, data.days[t - 1]) or (
+            last and snap["selecting"]
+        )
+        ctx = StrategyContext(
+            data, t, scheduled, positions, broker.cash, equity, logs, ic
+        )
+        if target is not None or last:
+            industry = ctx.industry()
+            holdings[day] = [
+                {
+                    "symbol": s,
+                    "name": data.names.get(s),
+                    "weight": v.weight,
+                    "value": v.weight * equity,
+                    "return_pct": v.return_pct,
+                    "industry": industry.get(s),
+                    "suspended": v.suspended,
+                }
+                for s, v in positions.items()
+            ]
+        try:
+            if decide:
+                target = decide(ctx)
+            elif scheduled:
+                target = ctx.select_top(
+                    ctx.combine(p.form), **p.form.selection.model_dump()
+                )
+            else:
+                target = None
+            target = normalize(target, warnings)
+            if target is not None:
+                unknown = target.keys() - data.index.keys()
+                if unknown:
+                    raise ValueError(f"未知股票 {sorted(unknown)[:5]}")
+                eligible = set(ctx.universe) | positions.keys()
+                target = {s: w for s, w in target.items() if s in eligible}
+            cap, reserves = ctx._cap, ctx._reserves
+        except Exception as exc:
+            raise ValueError(f"策略执行失败 · {day} · {exc}") from exc
+    if snap["selecting"]:
+        return picks(ctx, data, target, warnings)
+    summary, yearly, series = performance(
+        broker, data.bench[c.benchmark, "close"][data.start :]
+    )
+    return {
+        "summary": summary,
+        "yearly": yearly,
+        "series": series,
+        "holdings": holdings,
+        "trades": broker.trades,
+        "warnings": sorted(warnings),
+        "logs": logs,
+    }

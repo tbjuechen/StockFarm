@@ -1,0 +1,105 @@
+import time
+
+from fastapi.testclient import TestClient
+from test_daily import ROWS
+from test_factor_market import populate
+from test_factor_worker import wait_for
+
+from stockfarm.main import app
+from stockfarm.services.backfill.daily import normalize_index
+from stockfarm.storage.repositories.bars.daily import (
+    ensure_indices,
+    save_batch,
+    store,
+    target_stock,
+)
+
+URL = "/api/backtests"
+
+
+def fixture(root):
+    populate(root)
+    ensure_indices(root)
+    with store(root) as db:
+        stock = target_stock(db, "000300.SH")
+        for d in (20261210, 20261211):
+            row = (f"2026-12-{d % 100}", "sh.000300", *ROWS[0][2:])
+            bars, _ = normalize_index(stock.instrument_id, [row], {d}, code="sh.000300")
+            save_batch(db, [(bars, [])], lambda: None, factor_sets=[])
+
+
+def publish(c, root):
+    for key in ("value1", "value2"):
+        r = c.post(
+            "/api/factors",
+            json={"key": key, "formula": "close", "name": key},
+            headers={"Idempotency-Key": key},
+        )
+        assert r.status_code == 202, r.text
+        wait_for(root, key)
+
+
+def test_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("STOCKFARM_MARKET_AUTO", "0")
+    monkeypatch.setenv("STOCKFARM_METADATA_AUTO", "0")
+    fixture(tmp_path)
+    with TestClient(app) as c:
+        publish(c, tmp_path)
+        form = {"factors": [{"key": "value1"}, {"key": "value2"}]}
+        cfg = {
+            "execution": {"start_date": 20261210, "end_date": 20261211},
+            "form": form,
+            "universe": {"exclude_new_days": 0, "exclude_st": False},
+        }
+
+        def run(code="", state="succeeded", timeout=120):
+            cfg["execution"]["timeout"] = timeout
+            response = c.post(
+                URL + "/strategies",
+                json={
+                    "name": "sample",
+                    "mode": "python" if code else "form",
+                    "config": cfg,
+                    "code": code,
+                },
+            )
+            assert response.status_code == 200, response.text
+            sid = response.json()["id"]
+            res = c.post(URL + "/runs", json={"strategy_id": sid})
+            assert res.status_code == 202, res.text
+            url = URL + "/runs/" + res.json()["run_id"]
+            if state == "cancelled":
+                assert c.post(url + "/cancel").is_success
+            for _ in range(200):
+                data = c.get(url).json()
+                if data["state"] not in ("running", "queued"):
+                    break
+                time.sleep(0.05)
+            assert data["state"] == state, data["error"]
+            if state == "failed":
+                return data["error"]
+            if state == "cancelled":
+                return
+            assert c.get(url + "/trades").json()["total"] > 0
+            return sid, c.get(url + "/series").json()["nav"]
+
+        sid, nav = run()
+        code = c.post(URL + "/generate-code", json={"form": form}).json()["code"]
+        assert run(code)[1] == nav
+        res = c.post(f"{URL}/strategies/{sid}/picks")
+        assert res.is_success, res.text
+        symbols = [r["symbol"] for r in res.json()["picks"]]
+        assert symbols
+        body = {"group_name": "demo", "symbols": symbols}
+        push = URL + "/picks/push-watchlist"
+        gid = c.post(push, json=body).json()["group_id"]
+        assert c.post(push, json=body | {"mode": "replace", "group_id": gid}).json()[
+            "count"
+        ] == len(symbols)
+        assert c.post(push, json=body | {"group_id": -1}).status_code == 400
+        assert "SyntaxError" in run("def broken(", "failed")
+        assert "20261210" in run("def on_bar(ctx): return 1/0", "failed")
+        loop = "def on_bar(ctx):\n    while True: pass"
+        assert "超时" in run(loop, "failed", 1)
+        run(loop, "cancelled")

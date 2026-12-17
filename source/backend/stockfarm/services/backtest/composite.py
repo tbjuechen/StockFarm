@@ -97,13 +97,17 @@ def combine(ctx, form):
 def select(
     ctx,
     score,
-    n,
+    n=None,
     *,
+    top_n=None,
     buffer_n=None,
     weighting="equal",
     max_single_weight=0.1,
     max_industry_weight=None,
 ):
+    n = n or top_n
+    if not n or not 1 <= n <= 500:
+        raise ValueError("选股数量须为 1 到 500")
     scores = score.dropna().to_dict()
     ctx._scores = scores
     ranked = sorted(
