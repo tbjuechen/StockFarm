@@ -173,6 +173,8 @@ FastAPI 在 lifespan 启动阶段通过工作线程调用 `stockfarm.storage.bac
 
 因子研究页面还提供临时压测套件（`/api/factors/benchmark*`，支持轻/中/重三种复杂度模板、1–100 个因子副本、全量或区间及强制直读对比，使用隔离临时目录并在结束后自动清理）以及单股算子历史调试与吞吐测算（`POST /api/factors/catalog/operators/debug`，在内存中直接编译系统或未保存的自定义算子源码并输出耗时与吞吐指标）。
 
+压测状态使用 `GET /api/factors/benchmark/status`，替代原来的 `GET /api/factors/benchmark`。单段路径保留给因子详情，已有 `benchmark` 因子及其引用查询继续可用，压测运行、取消和池配置接口保持原路径。
+
 ### 并发门控与维护排他状态
 
 因子查询、试算与个股诊断通过 `ReaderGate` 持有共享读许可；离线导入（`POST /api/daily/import`）、GC 回收、全量核对重算和版本删除需要进入维护排他态，排空在途读者并阻止新读请求进入，避免跨库切换或文件删除期间出现撕裂视图。

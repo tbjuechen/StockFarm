@@ -15,7 +15,7 @@
 - `GET /api/factors/{key}/topology` 返回指定版本的公式 AST 与依赖因子拓扑节点和边（前端用 `@xyflow/vue` 渲染并支持点击跳转与缩放）。
 - `GET /api/factors/{key}/values` 读取已发布序列或截面，最多每页 500 项。分页可固定 `release_id`。
 - `POST /api/factors/{key}/jobs`、`GET /api/factors/jobs/{job}`、`POST /api/factors/jobs/{job}/cancel` 管理 `incremental`、`full` 或 `resume` 任务并实时返回阶段进度。维护接口 `POST /api/factors/maintenance/gc` 与 `POST /api/factors/maintenance/reconcile` 提供 GC 预览/执行和行情核对重算。
-- `GET /api/factors/benchmark`、`POST /api/factors/benchmark/run`、`POST /api/factors/benchmark/cancel` 与 `PUT /api/factors/benchmark/pool` 查看 Worker 池实时负载与缓存状态、动态调整常驻 Worker 数、运行/取消轻中重三类复杂度模板压测（支持 1–100 因子副本及关闭缓存强制直读对比）。
+- `GET /api/factors/benchmark/status`、`POST /api/factors/benchmark/run`、`POST /api/factors/benchmark/cancel` 与 `PUT /api/factors/benchmark/pool` 查看 Worker 池实时负载与缓存状态、动态调整常驻 Worker 数、运行/取消轻中重三类复杂度模板压测（支持 1–100 因子副本及关闭缓存强制直读对比）。
 - `POST /api/factors/diagnosis/prepare` 与 `GET` / `POST /api/factors/diagnosis/stock/{symbol}` 分别准备预设因子、读取与补充个股诊断。计算口径见[架构设计](architecture.md#个股因子诊断)。
 
 请求字段与错误状态以 [API 实现](../source/backend/stockfarm/api/factors.py) 为准。试算、算子调试与查询不自动生成未发布数据。诊断 GET 也只读取已保存数据，POST 才补充缺失或失效结果。

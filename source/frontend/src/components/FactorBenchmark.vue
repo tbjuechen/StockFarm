@@ -111,7 +111,7 @@ async function poll() {
   if (!props.open) return;
   const current = ++seq;
   try {
-    const snap = await factors<BenchmarkSnapshot>("/benchmark");
+    const snap = await factors<BenchmarkSnapshot>("/benchmark/status");
     if (!props.open || current !== seq) return;
     data.value = snap;
     error.value = "";

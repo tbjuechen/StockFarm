@@ -25,6 +25,44 @@ def test_empty_and_invalid(tmp_path, monkeypatch):
         assert c.get(URL + "/unknown").status_code == 404
 
 
+def test_benchmark_factor_detail_does_not_conflict_with_status(tmp_path):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+
+    from stockfarm.api.factors import router
+    from stockfarm.storage.backends.sqlite import initialize_databases
+    from stockfarm.storage.repositories import factors as reg
+
+    initialize_databases(tmp_path)
+    with reg.catalog(tmp_path, True) as db:
+        version = reg.register(db, "benchmark", "基准因子", "close", {})["version_id"]
+        reg.register(
+            db,
+            "child",
+            "下游",
+            "benchmark",
+            {"benchmark": version},
+            preserve={"benchmark": version},
+        )
+    isolated = FastAPI()
+    isolated.include_router(router)
+    snapshot = {"active": None, "history": []}
+    isolated.state.factors = SimpleNamespace(
+        root=tmp_path, benchmark=SimpleNamespace(snapshot=lambda: snapshot)
+    )
+    with TestClient(isolated) as client:
+        response = client.get(URL + "/benchmark")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["versions"][0]["id"] == version
+        assert data["references"][0]["key"] == "child"
+        assert data["dependents"] == data["references"]
+        assert client.get(URL + "/benchmark/status").json() == snapshot
+        assert client.get(URL + "/child").json()["references"] == []
+        assert client.get(URL + "/unknown").status_code == 404
+
+
 def test_api(tmp_path, monkeypatch):
     monkeypatch.setenv("STOCKFARM_DATA_DIR", str(tmp_path))
     populate(tmp_path)
@@ -349,7 +387,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
     sample(tmp_path, 4, 200)
 
     with TestClient(app) as client:
-        snap = client.get(URL + "/benchmark")
+        snap = client.get(URL + "/benchmark/status")
         assert snap.status_code == 200
         body = snap.json()
         assert [t["id"] for t in body["templates"]] == ["light", "medium", "heavy"]
@@ -377,7 +415,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         assert started.status_code == 202
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            cur = client.get(URL + "/benchmark").json()
+            cur = client.get(URL + "/benchmark/status").json()
             if cur["active"] is None and cur["history"]:
                 break
             time.sleep(0.05)
@@ -415,7 +453,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         assert res2.status_code == 202
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            cur = client.get(URL + "/benchmark").json()
+            cur = client.get(URL + "/benchmark/status").json()
             if cur["active"] is None and len(cur["history"]) >= 2:
                 break
             time.sleep(0.05)
@@ -442,7 +480,7 @@ def test_factor_benchmark_endpoints_and_isolation(tmp_path, monkeypatch):
         assert res3.status_code == 202
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            cur = client.get(URL + "/benchmark").json()
+            cur = client.get(URL + "/benchmark/status").json()
             if cur["active"] is None and len(cur["history"]) >= 3:
                 break
             time.sleep(0.05)
@@ -469,7 +507,7 @@ def test_factor_worker_auto_warms_common_8_fields(tmp_path, monkeypatch):
         deadline = time.monotonic() + 15
         snap = None
         while time.monotonic() < deadline:
-            snap = client.get(URL + "/benchmark").json()
+            snap = client.get(URL + "/benchmark/status").json()
             if snap["cache"]["common_ready"]:
                 break
             time.sleep(0.05)

@@ -402,7 +402,7 @@ def topology(request: Request, key: str, version_id: str | None = None):
         return {"root": nodes[0], "nodes": nodes, "edges": edges}
 
 
-@router.get("/benchmark")
+@router.get("/benchmark/status")
 async def benchmark_status(request: Request):
     worker = request.app.state.factors
     return await asyncio.to_thread(worker.benchmark.snapshot)
