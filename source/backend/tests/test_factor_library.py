@@ -199,6 +199,37 @@ def test_historical_pin_exports_without_rebinding(root, tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    ("key", "call"),
+    [("exp", "np.exp"), ("exp", "NP . EXP"), ("sqrt", "np . sqrt")],
+)
+def test_historical_pin_export_preserves_numpy_calls(root, tmp_path, key, call):
+    with reg.catalog(root, True) as db:
+        first = reg.register(db, key, key, "close", {})["version_id"]
+        db.execute("UPDATE factors SET default_version_id=? WHERE key=?", (first, key))
+        reg.register(
+            db,
+            "child",
+            "下游",
+            f"{key} + {call}(close) + {key.upper()}",
+            {key: first},
+        )
+        reg.register(db, key, key, "open", {}, base=first)
+    exported = library.export(root)
+    child = next(item for item in exported["factors"] if item["key"] == "child")
+    assert child["formula"] == f"(close) + {call}(close) + (close)"
+    destination = tmp_path / "destination"
+    storage.initialize_databases(destination)
+    assert (
+        library.load(destination, library.Library.model_validate(exported))["imported"]
+        == 2
+    )
+    imported = library.export(destination)
+    assert {item["key"]: item for item in imported["factors"]} == {
+        item["key"]: item for item in exported["factors"]
+    }
+
+
 def test_upgrade_v17_preserves_existing_data(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(storage, "VERSION", 17)

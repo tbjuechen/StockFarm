@@ -1,7 +1,6 @@
 """Versioned JSON definitions, with atomic imports and read-only system contracts."""
 
 import json
-import re
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -10,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from stockfarm.storage.repositories import factors as reg
 
 from . import builtin, operators
-from .formula import FIELDS, KEY, RESERVED, FormulaError, parse
+from .formula import FIELDS, KEY, RESERVED, TOKEN, FormulaError, parse
 
 DEFAULT_PATH = Path(__file__).with_name("default_library.json")
 MAX_BYTES = 2 * 1024 * 1024
@@ -125,11 +124,17 @@ def export(root):
                     replacements[key.lower()] = (
                         "(" + expanded(versions[ident], (*chain, version["id"])) + ")"
                     )
-            formula = re.sub(
-                r"\b[a-zA-Z_][a-zA-Z_0-9]*\b",
-                lambda match: replacements.get(match[0].lower(), match[0]),
-                version["formula"],
-            )
+            source = version["formula"]
+            pieces = []
+            end = 0
+            attribute = False
+            for token in TOKEN.finditer(source):
+                replacement = replacements.get(token[0].lower())
+                if replacement is not None and not attribute:
+                    pieces.extend((source[end : token.start()], replacement))
+                    end = token.end()
+                attribute = token[0] == "."
+            formula = "".join((*pieces, source[end:]))
             if len(formula.encode()) > 4096:
                 raise ValueError("展开历史依赖后的公式超过 4 KiB，请拆分后导出")
             return formula
