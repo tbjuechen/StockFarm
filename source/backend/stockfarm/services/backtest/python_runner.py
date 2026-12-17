@@ -170,6 +170,16 @@ class PositionInfo(NamedTuple):
     suspended: bool
 
 
+class StrategyRequirements(NamedTuple):
+    factors: tuple[str, ...] = ()
+    benchmarks: tuple[str, ...] = ()
+    history_days: int | None = None
+    price_fields: tuple[str, ...] = ()
+    market_cap: bool = False
+    neutralize_size: bool = False
+    industries: tuple[str, ...] = ()
+
+
 class StrategyContext:
     combine = combine
     select_top = select
@@ -180,6 +190,8 @@ class StrategyContext:
             return {k: v[: t + 1] for k, v in mapping.items()}
 
         self._days = tuple(data.days[: t + 1])
+        self._history_floor = getattr(data, "history_floor", data.days[0])
+        self._history_limit = getattr(data, "history_limit", None)
         self.date = self._days[-1]
         self.is_rebalance_day = scheduled
         self._symbols = data.symbols
@@ -218,13 +230,15 @@ class StrategyContext:
         **options,
     ):
         x = np.where(self._mask[-1], self._factors[key][-1], np.nan)
-        groups = self._groups[industry_scheme][-1]
+        groups = self._groups.get(
+            industry_scheme, np.full(self._mask.shape, -1, dtype=np.int16)
+        )[-1]
         if "industry" in (neutralize or "") and not (groups >= 0).any():
             raise ValueError("缺少行业数据，请先导入行业分组")
         return self._section(
             preprocess(
                 x,
-                self._caps["circ_mv"][-1],
+                self._caps.get("circ_mv", np.full(len(x), np.nan))[-1],
                 groups,
                 winsorize=winsorize or "none",
                 neutralize=neutralize or "none",
@@ -235,6 +249,9 @@ class StrategyContext:
 
     def factor_history(self, key, window):
         check_window(window)
+        self._check_history(window, "因子")
+        if key not in self._factors:
+            raise KeyError(f"因子 {key!r} 未加载，请加入 STRATEGY_REQUIREMENTS.factors")
         return (
             readonly(self._factors[key][-window:]),
             self._days[-window:],
@@ -243,6 +260,7 @@ class StrategyContext:
 
     def price(self, field="adj_close", window=1):
         check_window(window)
+        self._check_history(window, "行情")
         x = self._prices[field]
         return self._section(x[-1]) if window == 1 else readonly(x[-window:])
 
@@ -258,6 +276,7 @@ class StrategyContext:
 
     def benchmark(self, symbol="000300.SH", field="close", window=1):
         check_window(window)
+        self._check_history(window, "基准")
         x = self._bench[symbol, field]
         return float(x[-1]) if window == 1 else readonly(x[-window:])
 
@@ -267,6 +286,18 @@ class StrategyContext:
     def log(self, msg):
         if len(self._logs) < 2000:
             self._logs.append(f"{self.date} {str(msg)[:2000]}")
+
+    def _check_history(self, window, label):
+        if self._history_limit is not None and window > self._history_limit:
+            raise ValueError(
+                f"请求 {window} 日{label}历史，超过声明的 {self._history_limit} 日。"
+                "请扩大 STRATEGY_REQUIREMENTS.history_days。"
+            )
+        if window > len(self._days) and self._history_floor > self._days[0]:
+            raise ValueError(
+                f"请求 {window} 日{label}历史，但数据窗口从 {self._history_floor} 开始。"
+                "请扩大 STRATEGY_REQUIREMENTS.history_days。"
+            )
 
 
 MODULES = {"math", "statistics", "numpy", "collections", "itertools", "functools"}
@@ -281,10 +312,66 @@ def limited_import(name, globals=None, locals=None, fromlist=(), level=0):
 def dependencies(code):
     keys = set()
     indices = set()
+    dynamic = False
+    requirements = None
     try:
         tree = ast.parse(code)
     except SyntaxError:
-        return keys, indices
+        return keys, indices, dynamic, requirements
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "STRATEGY_REQUIREMENTS"
+            for target in node.targets
+        ):
+            try:
+                requirements = ast.literal_eval(node.value)
+            except (ValueError, TypeError):
+                raise ValueError("STRATEGY_REQUIREMENTS 必须是常量字典") from None
+            if not isinstance(requirements, dict):
+                raise ValueError("STRATEGY_REQUIREMENTS 必须是字典")
+    if requirements is not None:
+        allowed = {
+            "factors",
+            "benchmarks",
+            "history_days",
+            "price_fields",
+            "market_cap",
+            "neutralize_size",
+            "industries",
+        }
+        unknown = set(requirements) - allowed
+        if unknown:
+            raise ValueError(f"STRATEGY_REQUIREMENTS 未知字段 {sorted(unknown)}")
+        for field in ("factors", "benchmarks", "industries", "price_fields"):
+            values = requirements.get(field, [])
+            if not isinstance(values, list) or any(
+                not isinstance(x, str) for x in values
+            ):
+                raise ValueError(f"STRATEGY_REQUIREMENTS.{field} 必须是字符串列表")
+        history_days = requirements.get("history_days")
+        if history_days is not None and (
+            isinstance(history_days, bool)
+            or not isinstance(history_days, int)
+            or history_days < 1
+        ):
+            raise ValueError("STRATEGY_REQUIREMENTS.history_days 必须是正整数")
+        for field in ("market_cap", "neutralize_size"):
+            if field in requirements and not isinstance(requirements[field], bool):
+                raise ValueError(f"STRATEGY_REQUIREMENTS.{field} 必须是布尔值")
+        fields = {
+            "open",
+            "high",
+            "low",
+            "close",
+            "adj_open",
+            "adj_close",
+            "amount",
+            "volume",
+            "turnover_rate",
+            "pct_chg",
+        }
+        if set(requirements.get("price_fields", [])) - fields:
+            raise ValueError("STRATEGY_REQUIREMENTS.price_fields 包含不支持的行情字段")
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             name = node.func.attr
@@ -303,7 +390,85 @@ def dependencies(code):
                     )
                 )
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    (indices if benchmark else keys).add(arg.value)
+                    if benchmark:
+                        indices.add(arg.value)
+                    else:
+                        keys.add(arg.value)
+                else:
+                    dynamic = True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            method = node.func.attr
+            if method == "price":
+                field_arg = next(
+                    (kw.value for kw in node.keywords if kw.arg == "field"), None
+                )
+                if field_arg is None and node.args:
+                    field_arg = node.args[0]
+                field_name = (
+                    (
+                        field_arg.value
+                        if isinstance(field_arg, ast.Constant)
+                        else "adj_close"
+                    )
+                    if field_arg is not None
+                    else "adj_close"
+                )
+                if requirements is not None and isinstance(field_name, str):
+                    requirements.setdefault("price_fields", []).append(field_name)
+                elif requirements is not None and field_arg is not None:
+                    raise ValueError(
+                        "动态行情字段需在 STRATEGY_REQUIREMENTS.price_fields 中显式列出"
+                    )
+                elif not isinstance(field_name, str):
+                    dynamic = True
+            elif method == "market_cap":
+                if requirements is None:
+                    dynamic = True
+                else:
+                    requirements["market_cap"] = True
+            elif method == "industry":
+                scheme = next(
+                    (
+                        kw.value.value
+                        for kw in node.keywords
+                        if kw.arg == "scheme" and isinstance(kw.value, ast.Constant)
+                    ),
+                    "sw2021",
+                )
+                if isinstance(scheme, str) and requirements is not None:
+                    requirements.setdefault("industries", []).append(scheme)
+            elif method == "factor":
+                neutralize = next(
+                    (
+                        kw.value.value
+                        for kw in node.keywords
+                        if kw.arg == "neutralize" and isinstance(kw.value, ast.Constant)
+                    ),
+                    "none",
+                )
+                scheme = next(
+                    (
+                        kw.value.value
+                        for kw in node.keywords
+                        if kw.arg == "industry_scheme"
+                        and isinstance(kw.value, ast.Constant)
+                    ),
+                    "sw2021",
+                )
+                if (
+                    isinstance(neutralize, str)
+                    and "size" in neutralize
+                    and requirements is not None
+                ):
+                    requirements["market_cap"] = True
+                    requirements["neutralize_size"] = True
+                if (
+                    isinstance(neutralize, str)
+                    and "industry" in neutralize
+                    and requirements is not None
+                    and isinstance(scheme, str)
+                ):
+                    requirements.setdefault("industries", []).append(scheme)
         if isinstance(node, ast.Dict):
             for k, v in zip(node.keys, node.values):
                 if (
@@ -313,7 +478,13 @@ def dependencies(code):
                     and isinstance(v.value, str)
                 ):
                     keys.add(v.value)
-    return keys, indices
+    if requirements is not None:
+        keys.update(requirements.get("factors", []))
+        indices.update(requirements.get("benchmarks", []))
+        requirements["industries"] = sorted(set(requirements.get("industries", [])))
+        if set(requirements.get("price_fields", [])) - fields:
+            raise ValueError("STRATEGY_REQUIREMENTS.price_fields 包含不支持的行情字段")
+    return keys, indices, dynamic, requirements
 
 
 def compile_strategy(code):
@@ -412,4 +583,5 @@ def compile_strategy(code):
             return rebalance(ctx)
         return result
 
+    decide.requirements = env.get("STRATEGY_REQUIREMENTS")
     return decide

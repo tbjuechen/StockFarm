@@ -46,6 +46,18 @@ def test_run(tmp_path, monkeypatch):
     fixture(tmp_path)
     with TestClient(app) as c:
         publish(c, tmp_path)
+        sdk = c.get(URL + "/sdk").json()
+        assert sdk["python"].startswith("3.12")
+        assert "history_days" in sdk["requirements"]
+        validated = c.post(
+            URL + "/validate",
+            json={
+                "code": 'STRATEGY_REQUIREMENTS = {"history_days": 2}\n'
+                'def on_bar(ctx): return ctx.factor("value1")'
+            },
+        ).json()
+        assert validated["valid"]
+        assert validated["requirements"]["history_days"] == 2
         form = {"factors": [{"key": "value1"}, {"key": "value2"}]}
         cfg = {
             "execution": {"start_date": 20261210, "end_date": 20261211},
@@ -132,6 +144,68 @@ def test_failure_without_logs():
     assert failure_message(run) == "回测中断"
     run.error_message = "已取消"
     assert failure_message(run) == "已取消"
+
+
+def test_python_requirements_are_parsed_and_validated():
+    from stockfarm.services.backtest.python_runner import dependencies
+
+    code = """STRATEGY_REQUIREMENTS = {
+        "factors": ["momentum"], "benchmarks": ["000905.SH"],
+        "history_days": 252, "market_cap": True,
+        "industries": ["sw2021"], "price_fields": ["volume"],
+    }
+def on_bar(ctx):
+        return ctx.factor("momentum")"""
+    keys, indices, dynamic, requirements = dependencies(code)
+    assert keys == {"momentum"}
+    assert indices == {"000905.SH"}
+    assert not dynamic
+    assert requirements["history_days"] == 252
+    assert requirements["price_fields"] == ["volume"]
+
+    keys, _, _, inferred = dependencies(
+        "STRATEGY_REQUIREMENTS = {}\ndef on_rebalance(ctx):\n"
+        '    return ctx.factor("momentum", neutralize="industry_size", '
+        'industry_scheme="em2016")'
+    )
+    assert keys == {"momentum"}
+    assert inferred["market_cap"] and inferred["neutralize_size"]
+    assert inferred["industries"] == ["em2016"]
+
+    import pytest
+
+    with pytest.raises(ValueError, match="history_days"):
+        dependencies(
+            'STRATEGY_REQUIREMENTS = {"history_days": 0}\ndef on_bar(ctx): pass'
+        )
+
+
+def test_python_context_rejects_history_beyond_declaration():
+    from types import SimpleNamespace
+
+    import numpy as np
+    import pytest
+
+    from stockfarm.services.backtest.python_runner import StrategyContext
+
+    data = SimpleNamespace(
+        days=[20261210, 20261211, 20261212],
+        symbols=("600000.SH",),
+        index={"600000.SH": 0},
+        mask=np.ones((3, 1), dtype=bool),
+        prices={"adj_close": np.ones((3, 1))},
+        caps={},
+        factors={},
+        bench={},
+        groups={},
+        group_names={},
+        horizon=1,
+        history_floor=20261210,
+        history_limit=2,
+    )
+    ctx = StrategyContext(data, 2, False, {}, 1, 1, [], {})
+    with pytest.raises(ValueError, match="超过声明的 2 日"):
+        ctx.price(window=3)
 
 
 def test_signal_filters_are_not_execution_rejections(tmp_path):

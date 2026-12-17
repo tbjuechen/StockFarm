@@ -78,17 +78,21 @@ def snapshot(root, strategy, as_of=None, selecting=False):
         keys = {f.key for f in p.form.factors}
         indices = set()
     else:
-        keys, indices = dependencies(strategy.code)
+        keys, indices, _dynamic, _requirements = dependencies(strategy.code)
     indices.add(c.benchmark)
     if indices - BENCHMARK_INDICES.keys():
         raise ValueError("未知基准指数")
     available = published(root)
     if keys - available.keys():
         raise ValueError(f"缺少已发布因子 {sorted(keys - available.keys())}")
+    requirements = None
+    if strategy.mode == "python":
+        _, _, _, requirements = dependencies(strategy.code)
     return strategy.model_dump() | {
         "releases": {k: available[k] for k in sorted(keys)},
         "indices": sorted(indices),
         "selecting": selecting,
+        "requirements": requirements,
     }
 
 
@@ -114,6 +118,7 @@ def load(root, snap, p, warnings):
         start = next(i for i, d in enumerate(days) if d >= c.start_date)
         # Arbitrary Python windows can be dynamic. Form dependencies are bounded.
         share_start = None
+        python_req = snap.get("requirements") or {}
         if snap["mode"] == "form":
             lookback = warmup(p.form, data.horizon)
             if snap["selecting"] and p.form.selection.buffer_n is None:
@@ -127,8 +132,20 @@ def load(root, snap, p, warnings):
             skip = max(0, start - lookback)
             days = days[skip:]
             start -= skip
+        else:
+            req = snap.get("requirements") or {}
+            # Unbounded or dynamic legacy scripts retain the full available history.
+            history_days = req.get("history_days")
+            if history_days is not None:
+                if not isinstance(history_days, int) or history_days < 1:
+                    raise ValueError("history_days 必须是正整数")
+                skip = max(0, start - history_days)
+                days = days[skip:]
+                start -= skip
         data.days = days
         data.start = start
+        data.history_floor = days[0]
+        data.history_limit = python_req.get("history_days")
         fields = {
             "open",
             "close",
@@ -149,11 +166,20 @@ def load(root, snap, p, warnings):
                 "adj_close",
                 "pct_chg",
             }
+        else:
+            fields = set(python_req.get("price_fields", [])) | {
+                c.price_mode,
+                "adj_" + c.price_mode,
+                "adj_close",
+                "close",
+                "pct_chg",
+            }
+            if u.min_amount > 0:
+                fields.add("amount")
         market = Market(db, full, fields)
         data.index = market.slots
         data.symbols = tuple(sorted(data.index, key=data.index.get))
         data.names = dict(db.execute("select symbol,name from meta.instruments"))
-        data.prices = {k: v[0] for k, v in market.read(days)[0].items()}
         for symbol in snap["indices"]:
             b = load_benchmark(db, symbol, days, strict=False)
             if any(d >= c.start_date for d in b.missing_days):
@@ -162,6 +188,7 @@ def load(root, snap, p, warnings):
                 )
             for field in ("open", "close", "ret_open", "ret_close"):
                 data.bench[symbol, field] = getattr(b, field)
+        data.prices = {k: v[0] for k, v in market.read(days)[0].items()}
     data.flags = build_tradeability(
         root,
         days,
@@ -169,11 +196,22 @@ def load(root, snap, p, warnings):
         new_listing_days=u.exclude_new_days,
         min_amount=u.min_amount,
     ).flags
+    python_caps = False
+    python_groups = set()
+    if snap["mode"] == "python":
+        req = snap.get("requirements") or {}
+        python_caps = bool(req.get("market_cap") or req.get("neutralize_size"))
+        python_groups = set(req.get("industries", []))
+        # Historical scripts without a declaration may use every ctx data method.
+        if not req:
+            python_caps = True
+            python_groups.update({"sw2021", "em2016"})
     if (
         snap["selecting"]
-        or snap["mode"] == "python"
+        or python_caps
         or u.kind == "market_cap"
-        or any(
+        or snap["mode"] == "form"
+        and any(
             "size" in (f.preprocess or p.form.preprocess).neutralize
             for f in p.form.factors
         )
@@ -210,8 +248,12 @@ def load(root, snap, p, warnings):
                         r: int(n) for r, n in zip(labels, counts) if r
                     }
         data.excluded = {s: r for s, r in zip(data.symbols, reasons) if r}
-    schemes = {"sw2021"}
-    if snap["mode"] == "python" or "em2016" in str(snap["config"]):
+    schemes = (
+        {"sw2021"} if snap["mode"] == "form" or snap["selecting"] else python_groups
+    )
+    if snap["mode"] == "python" and not snap.get("requirements"):
+        schemes = {"sw2021", "em2016"}
+    if snap["mode"] == "form" and "em2016" in str(snap["config"]):
         schemes.add("em2016")
     for scheme in schemes:
         g = load_group_panel(root, days, slots=data.index, scheme=scheme)

@@ -11,7 +11,9 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from stockfarm.services.backtest.composite import FactorFormConfig, generate_code
 from stockfarm.services.backtest.cross_section import Config
 from stockfarm.services.backtest.picks import Push, push
+from stockfarm.services.backtest.python_runner import compile_strategy, dependencies
 from stockfarm.services.backtest.simulation import Strategy, published, snapshot
+from stockfarm.services.market.benchmarks import BENCHMARK_INDICES
 from stockfarm.storage.backends.sqlite import data_directory
 from stockfarm.storage.repositories.backtests import (
     catalog,
@@ -130,6 +132,78 @@ def on_rebalance(ctx):
 """,
         },
     ]
+
+
+@router.get("/sdk")
+def sdk():
+    return {
+        "python": sys.version.split()[0],
+        "modules": [
+            "math",
+            "statistics",
+            "numpy",
+            "collections",
+            "itertools",
+            "functools",
+        ],
+        "limits": "可信本地策略，独立子进程运行并受超时限制。",
+        "ctx": {
+            "factor(key, *, winsorize=None, neutralize=None, standardize=None, industry_scheme='sw2021')": "返回按证券对齐的因子截面。",
+            "factor_history(key, window)": "返回因子矩阵、交易日和证券代码。",
+            "price(field='adj_close', window=1)": "返回行情截面或历史矩阵。",
+            "market_cap(kind='circ_mv')": "返回流通或总市值截面。",
+            "industry(scheme='sw2021')": "返回证券行业名称映射。",
+            "benchmark(symbol='000300.SH', field='close', window=1)": "返回基准值或历史序列。",
+            "benchmark_ma(symbol='000300.SH', window=60)": "返回基准收盘均值。",
+        },
+        "requirements": [
+            "factors",
+            "benchmarks",
+            "history_days",
+            "price_fields",
+            "market_cap",
+            "neutralize_size",
+            "industries",
+        ],
+    }
+
+
+@router.post("/validate")
+def validate(body: dict):
+    code = body.get("code", "")
+    try:
+        compile_strategy(code)
+        keys, indices, dynamic, requirements = dependencies(code)
+        available = published(data_directory())
+        missing = sorted(keys - available.keys())
+        unsupported = sorted(
+            (indices | {body.get("benchmark", "000300.SH")}) - BENCHMARK_INDICES.keys()
+        )
+        if missing:
+            return {"valid": False, "error": f"缺少已发布因子 {missing}"}
+        if unsupported:
+            return {"valid": False, "error": f"未知基准指数 {unsupported}"}
+        if dynamic and requirements is None:
+            return {
+                "valid": True,
+                "dynamic_dependencies": True,
+                "requirements": None,
+                "warning": "存在动态依赖，兼容模式会加载完整历史与传统面板。",
+            }
+        return {
+            "valid": True,
+            "dynamic_dependencies": dynamic,
+            "requirements": requirements,
+            "factors": sorted(keys),
+            "benchmarks": sorted(indices),
+        }
+    except (SyntaxError, TypeError, ValueError) as exc:
+        return {
+            "valid": False,
+            "error": str(exc),
+            "line": getattr(exc, "lineno", None),
+            "column": getattr(exc, "offset", None),
+        }
 
 
 @router.post("/generate-code")
