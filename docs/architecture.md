@@ -222,7 +222,7 @@ BaoStock 适配器按字段名选择并校验返回列，下载进程通过 `Dow
 | `metadata.db` | SQLite 3 快照，包含证券 ID、映射、交易日历、状态、元数据版本和来源记录 |
 | `daily.db` | SQLite 3 快照，包含日 K、停牌、复权因子、Qlib 指标和导入记录，引用同包证券 ID |
 
-字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前各 SQLite 数据库 schema 版本为 19。日期、价格、成交量、成交额和比例沿用数据库单位。SFK1 离线包支持 schema 8 至 19。离线包不含因子公式和结果分库。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check、预期表以及与对应版本迁移一致的触发器和视图，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
+字段定义见 [SQLite 迁移](../source/backend/stockfarm/storage/migrations/)，当前各 SQLite 数据库 schema 版本为 20。日期、价格、成交量、成交额和比例沿用数据库单位。SFK1 离线包支持 schema 8 至 20。离线包不含因子公式和结果分库。恢复时对固定成员逐一核对摘要、版本、SQLite quick_check、预期表以及与对应版本迁移一致的触发器和视图，在同级临时目录初始化其余空库，最后重命名发布。任务日志、自选股和分时快照不随包迁移。摘要只能检测传输损坏，请只导入可信来源的快照。
 
 ### 从文件初始化项目数据库
 
@@ -332,3 +332,13 @@ SQLite 016 在 `factors.db` 增加 `diagnosis_results`（池、因子、发布�
 ### 因子库定义迁移
 
 SQLite 版本 18 在 `factors.db` 保存因子来源和 `factor_library_settings`。来源名称与自定义算子配置和因子版本、依赖、任务一起进行事务提交。旧 `operators.json` 在数据库尚无配置时兼容读取。系统算子实现随代码发布，JSON 只传递接口契约用于兼容性校验。初始化由用户在因子研究页面显式触发。完整格式及导出历史依赖的处理见[因子库 JSON](factor-library.md)。
+
+## 策略工作台与日频组合回测
+
+[工作台](../source/frontend/src/views/Backtest.vue)调用 [backtests API](../source/backend/stockfarm/api/backtests.py)。策略的 `config` 包含 `execution`、`universe` 和可选 `form`。提交 `POST /api/backtests/runs` 时传入 `strategy_id`，后端检查完整交易日区间、指数成分和已发布版本，保存参数、源码和因子 release ID。后台任务持有因子 ReaderGate 共享许可，复用 ProcessManager 启动独立 Python 进程。取消、超时和退出沿用现有监督逻辑，重启会将遗留的排队或运行记录标为失败。
+
+[模拟器](../source/backend/stockfarm/services/backtest/simulation.py)按永久证券列读取因子月块，结合日 K、交易限制、市值、历史成分和行业构造按日对齐的面板。表单只预加载所需回看区间。Python 可动态指定窗口，因此预加载至截止日的可用历史，策略公开接口只返回截至当前决策日的副本。行业优先使用 PIT 区间，没有覆盖的交易日可按自然季度使用最新快照，结果注明近似，不写回行业表。
+
+[撮合内核](../source/backend/stockfarm/services/backtest/engine.py)按后复权单位记录持仓，以不复权价格进行买入手数取整。每日先处理退市，再执行前一日收盘产生的目标，卖出未完成部分逐日重试，新目标覆盖旧指令。收盘盯市后才调用当日策略。收益按 252 个交易日复利年化，换手为双向成交额除以两倍前日资产，成本拖累为累计显性费用和滑点除以初始资金。
+
+迁移 [020](../source/backend/stockfarm/storage/migrations/020/backtests.sql) 新增独立的 `backtests.db`。保存策略在 `strategies`，运行状态和快照在 `backtest_runs`，删除策略保留历史运行。子进程收到 COMMIT 后在同一事务保存 zstd 压缩时序、订单、持仓、指标与成功状态。删除运行级联清理三张明细表。SFK1 仅传输行情与元数据，不包含用户策略。选股推送在 `user.db` 的单次事务内同步自定义组成员与当日快照。
