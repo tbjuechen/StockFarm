@@ -344,7 +344,9 @@ def simulate(root, snap, progress):
             data, t, scheduled, positions, broker.cash, equity, logs, ic
         )
         if target is not None or last:
-            industry = ctx.industry()
+            # Industry is optional for strategies that declare no group dependency.
+            # Keep holdings available without forcing an otherwise unused panel.
+            industry = ctx.industry() if "sw2021" in data.groups else {}
             holdings[day] = [
                 {
                     "symbol": s,
