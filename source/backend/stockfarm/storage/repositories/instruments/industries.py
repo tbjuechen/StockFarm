@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
+from contextlib import nullcontext
 from datetime import date, timedelta
 from time import time_ns
 
@@ -31,7 +32,7 @@ def upsert_snapshot(
         )
     }
     inserted = changed = unchanged = 0
-    with db:
+    with nullcontext() if db.in_transaction else db:
         for pk, (l1, l2, l3) in mapping.items():
             l1, l2, l3 = l1.strip(), l2.strip(), l3.strip()
             if not l1:
@@ -47,6 +48,8 @@ def upsert_snapshot(
                 inserted += 1
                 continue
             start, old_l1, old_l2, old_l3, _ = existing
+            if day < start:
+                raise ValueError("行业快照早于当前区间，已取消写入")
             if (old_l1, old_l2, old_l3) == (l1, l2, l3):
                 db.execute(
                     """UPDATE industry_membership SET updated_at = ?
@@ -111,9 +114,28 @@ def import_pit_intervals(
                     )
             payload.append((pk, scheme, l1, l2, l3, start, end, 1, source, stamp))
 
-    with db:
+    with nullcontext() if db.in_transaction else db:
         if replace:
-            db.execute("DELETE FROM industry_membership WHERE scheme = ?", (scheme,))
+            db.execute(
+                "DELETE FROM industry_membership WHERE scheme = ? AND is_pit=1",
+                (scheme,),
+            )
+        else:
+            for pk, _, _, _, _, start, end, *_ in payload:
+                if db.execute(
+                    """SELECT 1 FROM industry_membership
+                    WHERE scheme=? AND instrument_id=? AND is_pit=1
+                    AND start_date<>? AND start_date<=? AND coalesce(end_date,99991231)>=?""",
+                    (scheme, pk, start, end or 99991231, start),
+                ).fetchone():
+                    raise ValueError(f"证券 {pk} 与已有行业区间重叠")
+        # Keep unrelated latest snapshots. An open PIT interval supersedes the
+        # snapshot for that stock when syncing subsequent observations.
+        db.executemany(
+            """DELETE FROM industry_membership WHERE scheme=? AND instrument_id=?
+            AND is_pit=0 AND end_date IS NULL""",
+            ((scheme, row[0]) for row in payload if row[6] is None),
+        )
         db.executemany(
             """INSERT OR REPLACE INTO industry_membership
             (instrument_id, scheme, level1, level2, level3, start_date, end_date, is_pit, source, updated_at)

@@ -47,7 +47,8 @@ def sync_eastmoney_industries(root: Path, *, day: int | None = None) -> dict:
     fetched = fetch_industries()
     effective = day or today()
     stats = {}
-    with connection(root / "metadata.db") as db:
+    with connection(root / "metadata.db") as db, db:
+        db.execute("BEGIN IMMEDIATE")
         for scheme, entries in fetched.items():
             matched = {
                 ids[sym]: levels for sym, levels in entries.items() if sym in ids
@@ -104,6 +105,8 @@ def import_industry_csv(
     unmatched = 0
     total_rows = 0
     for line_no, raw_row in enumerate(reader, start=2):
+        if None in raw_row:
+            raise ValueError(f"第 {line_no} 行列数超过表头")
         row = {(k.strip().lower() if k else ""): (v or "") for k, v in raw_row.items()}
         symbol = _pick(row, "symbol", "ts_code").upper()
         if not symbol:
@@ -132,7 +135,8 @@ def import_industry_csv(
         raise ValueError("CSV 中未匹配到本地证券，请检查股票代码格式（如 600000.SH）")
 
     imported = {}
-    with connection(root / "metadata.db") as db:
+    with connection(root / "metadata.db") as db, db:
+        db.execute("BEGIN IMMEDIATE")
         for scheme, entries in by_scheme.items():
             count = import_pit_intervals(db, scheme, entries, "csv", replace=replace)
             imported[scheme] = count

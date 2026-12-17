@@ -89,3 +89,21 @@ def test_eastmoney_industry_sync_and_pit_csv_import(tmp_path, monkeypatch):
         ids = dict(db.execute("SELECT symbol, id FROM instruments"))
         assert industry_as_of(db, "sw2021", 20220601)[ids["000002.SZ"]][0] == "房地产"
         assert industry_as_of(db, "sw2021", 20230601)[ids["000002.SZ"]][0] == "建筑装饰"
+
+
+def test_pit_import_atomic_across_schemes(tmp_path):
+    import pytest
+
+    _seed_stocks(tmp_path)
+    header = "symbol,scheme,level1,start_date,end_date\n"
+    first = "600000.SH,sw2021,银行,20250101,\n"
+    second = "000001.SZ,em2016,金融,20250101,\n"
+    with pytest.raises(ValueError, match="重叠"):
+        industry_sync.import_industry_csv(tmp_path, header + first + second + second)
+    with connection(tmp_path / "metadata.db") as db:
+        assert db.execute("select count(*) from industry_membership").fetchone() == (0,)
+    industry_sync.import_industry_csv(tmp_path, header + first)
+    with pytest.raises(ValueError, match="重叠"):
+        industry_sync.import_industry_csv(
+            tmp_path, header + first.replace("20250101", "20250201"), replace=False
+        )
