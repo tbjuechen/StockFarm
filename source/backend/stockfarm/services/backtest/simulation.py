@@ -92,14 +92,31 @@ def snapshot(root, strategy, as_of=None, selecting=False):
     }
 
 
+def warmup(form, horizon):
+    lookback = 20 if form.selection.weighting == "inv_vol" else 0
+    if form.combine_method == "icir" or any(
+        f.direction == "auto" for f in form.factors
+    ):
+        # The last admissible signal is t - H - 1, so W signals need W + H prior days.
+        lookback = max(lookback, form.window + (form.horizon or horizon))
+    return lookback
+
+
 def load(root, snap, p, warnings):
     c, u = p.execution, p.universe
     data = SimpleNamespace(bench={}, groups={}, group_names={}, factors={})
+    data.horizon = {"daily": 1, "weekly": 5, "monthly": 20, "every_n": c.rebalance_n}[
+        c.rebalance
+    ]
     with store(root) as db:
         full, _ = calendar(db)
         days = [d for d in full if d <= c.end_date]
         start = next(i for i, d in enumerate(days) if d >= c.start_date)
-        # Keep pre-start observations for moving averages and realized IC.
+        # Arbitrary Python windows can be dynamic. Form dependencies are bounded.
+        if snap["mode"] == "form":
+            skip = max(0, start - warmup(p.form, data.horizon))
+            days = days[skip:]
+            start -= skip
         data.days = days
         data.start = start
         fields = {
@@ -114,6 +131,14 @@ def load(root, snap, p, warnings):
             "turnover_rate",
             "pct_chg",
         }
+        if snap["mode"] == "form":
+            fields = {
+                c.price_mode,
+                "adj_" + c.price_mode,
+                "close",
+                "adj_close",
+                "pct_chg",
+            }
         market = Market(db, full, fields)
         data.index = market.slots
         data.symbols = tuple(sorted(data.index, key=data.index.get))
@@ -127,9 +152,6 @@ def load(root, snap, p, warnings):
                 )
             for field in ("open", "close", "ret_open", "ret_close"):
                 data.bench[symbol, field] = getattr(b, field)
-    data.horizon = {"daily": 1, "weekly": 5, "monthly": 20, "every_n": c.rebalance_n}[
-        c.rebalance
-    ]
     data.flags = build_tradeability(
         root,
         days,
@@ -137,8 +159,20 @@ def load(root, snap, p, warnings):
         new_listing_days=u.exclude_new_days,
         min_amount=u.min_amount,
     ).flags
-    cap = build_market_cap_panel(root, days, slots=data.index)
-    data.caps = {"circ_mv": cap.circ_mv, "total_mv": cap.total_mv}
+    if (
+        snap["selecting"]
+        or snap["mode"] == "python"
+        or u.kind == "market_cap"
+        or any(
+            "size" in (f.preprocess or p.form.preprocess).neutralize
+            for f in p.form.factors
+        )
+    ):
+        cap = build_market_cap_panel(root, days, slots=data.index)
+        data.caps = {"circ_mv": cap.circ_mv, "total_mv": cap.total_mv}
+    else:
+        missing = np.broadcast_to(np.nan, data.flags.shape)
+        data.caps = {"circ_mv": missing, "total_mv": missing}
     data.mask = np.zeros(data.flags.shape, bool)
     with connection(root / "metadata.db") as db:
         for i, d in enumerate(days):
@@ -152,7 +186,10 @@ def load(root, snap, p, warnings):
                 data.flags[i], u, data.caps[u.field][i], members
             )
         data.excluded = {s: r for s, r in zip(data.symbols, reasons) if r}
-    for scheme in ("sw2021", "em2016"):
+    schemes = {"sw2021"}
+    if snap["mode"] == "python" or "em2016" in str(snap["config"]):
+        schemes.add("em2016")
+    for scheme in schemes:
         g = load_group_panel(root, days, slots=data.index, scheme=scheme)
         data.groups[scheme] = g.labels
         data.group_names[scheme] = g.group_names
@@ -167,6 +204,11 @@ def load(root, snap, p, warnings):
         columns = np.array([slots.get(s, 2**31) for s in data.symbols])
         for key, release in snap["releases"].items():
             manifest = tiles.manifest(db, release["release_id"])
+            if not manifest:
+                raise ValueError(f"{key} 的已发布月块不可用，请重新计算")
+            manifest = {
+                m: block for m, block in manifest.items() if m <= days[-1] // 100
+            }
             data.factors[key] = panel(root, release["version"], manifest, days, columns)
             if (~np.isfinite(data.factors[key][start:])).all(axis=1).any():
                 warnings.add(f"{key} 部分交易日没有有效因子值")

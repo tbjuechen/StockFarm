@@ -104,3 +104,14 @@ def test_future_is_invisible():
     for x in [*data.prices.values(), *data.factors.values()]:
         x[7:] = rng.random((3, 5)) * 100
     assert decisions() == before
+
+
+def test_form_warmup():
+    from stockfarm.services.backtest.simulation import FactorFormConfig, warmup
+
+    f = FactorFormConfig(factors=[{"key": "a"}])
+    assert warmup(f, 20) == 0
+    f.selection.weighting = "inv_vol"
+    assert warmup(f, 5) == 20
+    f.factors[0].direction = "auto"
+    assert warmup(f, 5) == 65

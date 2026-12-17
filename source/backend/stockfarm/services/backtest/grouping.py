@@ -32,20 +32,26 @@ def load_group_panel(
             slots = {s: j for j, s in enumerate(sorted(set(stocks.values())))}
         labels = np.full((len(days), max(slots.values(), default=-1) + 1), -1, np.int32)
         names = {}
-        quarters = {}
+        snapshot = None
+        previous_quarter = None
+        quarter_row = None
         approximate = False
         for i, d in enumerate(days):
             rows = industry_as_of(db, scheme, d)
             if not rows and allow_snapshot_fallback:
                 q = (d // 10000, (d // 100 % 100 - 1) // 3)
                 # TODO: replace only this lookup with imported quarterly/daily group files.
-                if q not in quarters:
-                    snap = industry_as_of(db, scheme, 0, allow_snapshot=True)
-                    if not snap and scheme == "sw2021":
-                        snap = industry_as_of(db, "em2016", 0, allow_snapshot=True)
-                    quarters[q] = snap
-                rows = quarters[q]
+                if snapshot is None:
+                    snapshot = industry_as_of(db, scheme, 0, allow_snapshot=True)
+                    if not snapshot and scheme == "sw2021":
+                        snapshot = industry_as_of(db, "em2016", 0, allow_snapshot=True)
+                if previous_quarter == q:
+                    labels[i] = quarter_row
+                    continue
+                rows = snapshot
                 approximate |= bool(rows)
+                previous_quarter = q
+                quarter_row = labels[i]
             for pk, levels in rows.items():
                 s = stocks.get(pk)
                 name = levels[level - 1]
