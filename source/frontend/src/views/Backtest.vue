@@ -112,7 +112,7 @@ async function open(item: ReturnType<typeof blank>) {
 onMounted(() =>
   action(async () => {
     const [caps, items, saved, examples] = await Promise.all([
-      jsonRequest<any>("/api/capabilities", {}, 30000),
+      jsonRequest<any>("/api/capabilities?summary=true", {}, 30000),
       api("/factors"),
       api("/strategies"),
       api("/templates"),
