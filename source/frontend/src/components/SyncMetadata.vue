@@ -62,11 +62,13 @@ async function submit() {
         </button>
       </div>
       <div class="bar summary">
-        BaoStock · 默认同步全部 {{ keys.length }} 项基础元数据（日历、证券、状态、基础行业）
+        BaoStock · 同步交易日历、证券资料、最新状态和基础行业。7
+        只宽基由服务自动建档。
       </div>
       <details class="subset">
         <summary>
-          按需选择分项（已选 {{ selected.length }} / {{ keys.length }}）
+          高级选项 · 选择同步范围（已选 {{ selected.length }} /
+          {{ keys.length }}）
         </summary>
         <div class="bar subset-bar">
           <span>仅在需要局部重刷时调整</span>
@@ -93,7 +95,9 @@ async function submit() {
         </label>
       </details>
       <p v-if="error" role="alert">{{ error }}</p>
-      <p v-else>完成后即可进行日 K 回补、宽基同步与可选扩展数据导入。</p>
+      <p v-else>
+        日 K 回补会自动同步宽基行情。申万行业与历史成分可在「可选扩展」中补充。
+      </p>
       <footer>
         <button type="button" :disabled="busy" @click="dialog?.close()">
           取消</button

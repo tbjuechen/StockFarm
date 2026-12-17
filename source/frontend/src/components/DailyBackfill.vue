@@ -68,7 +68,12 @@ async function preview() {
   if (
     !form.start ||
     !form.end ||
-    (!isTdx.value && !(Number.isInteger(form.workers) && form.workers > 0))
+    (!isTdx.value &&
+      !(
+        Number.isInteger(form.workers) &&
+        form.workers > 0 &&
+        form.workers <= 8
+      ))
   )
     return;
   try {
@@ -79,12 +84,16 @@ async function preview() {
   }
 }
 
-function range(days: number) {
+function range(years: number) {
   if (!last.value || !first.value) return;
   const d = new Date(last.value);
-  d.setUTCDate(d.getUTCDate() - days + 1);
+  if (years) {
+    const month = d.getUTCMonth();
+    d.setUTCFullYear(d.getUTCFullYear() - years);
+    if (d.getUTCMonth() === month) d.setUTCDate(d.getUTCDate() + 1);
+  }
   const start = d.toISOString().slice(0, 10);
-  form.start = days && start > first.value ? start : first.value;
+  form.start = years && start > first.value ? start : first.value;
   form.end = last.value;
 }
 
@@ -105,6 +114,8 @@ function selectSfk(event: Event) {
 
 onMounted(async () => {
   dialog.value?.showModal();
+  if (props.marketBusy && !props.busySources.includes("baostock"))
+    form.source = "baostock";
   if (!props.readyDaily) {
     form.source = "sfk";
     return;
@@ -120,7 +131,7 @@ onMounted(async () => {
     first.value = dateText(bounds.first);
     last.value = dateText(bounds.last);
     // Default to 3 years for online BaoStock so first-time users avoid accidental 35-year crawls.
-    range(365 * 3);
+    range(3);
     const saved = localStorage.getItem(key)?.split(",");
     if (
       saved &&
@@ -132,7 +143,6 @@ onMounted(async () => {
       form.end = saved[1];
       form.workers = Number(saved[2]) || 1;
       form.strategy = saved[3] === "stock" ? "stock" : "day";
-      if (saved[4] === "baostock") form.source = "baostock";
     }
   } catch (e) {
     error.value = (e as Error).message;
@@ -217,8 +227,8 @@ async function submitOnline() {
     <div>
       <header>
         <div>
-          <h2 id="daily-title">补日 K（含 7 只宽基）</h2>
-          沪深 A 股 · 不复权日线与除权事件
+          <h2 id="daily-title">补日 K</h2>
+          沪深 A 股 · 首次建库或补齐历史区间
         </div>
         <button
           type="button"
@@ -230,25 +240,33 @@ async function submitOnline() {
         </button>
       </header>
 
-      <div class="strategies sources-two" role="group" aria-label="日 K 来源">
+      <div class="strategies sources" role="group" aria-label="日 K 来源">
         <button
           type="button"
           :disabled="busy || uploading || marketBusy"
           :aria-pressed="isSfk"
-          @click="form.source = 'sfk'; error = ''"
+          @click="
+            form.source = 'sfk';
+            error = '';
+          "
         >
-          离线包导入 (.sfk) <span>首次推荐</span>
+          导入 .sfk 离线包 <span>首次推荐</span>
           <small>{{
             marketBusy
               ? "已有互斥任务"
-              : "秒级恢复完整 BaoStock 日 K、复权与状态"
+              : "恢复包内证券资料、行情、复权和交易状态"
           }}</small>
         </button>
         <button
           type="button"
-          :disabled="busy || uploading || !readyDaily || busySources.includes('baostock')"
+          :disabled="
+            busy || uploading || !readyDaily || busySources.includes('baostock')
+          "
           :aria-pressed="form.source === 'baostock'"
-          @click="form.source = 'baostock'; error = ''"
+          @click="
+            form.source = 'baostock';
+            error = '';
+          "
         >
           BaoStock 在线回补
           <small>{{
@@ -263,8 +281,9 @@ async function submitOnline() {
 
       <form v-if="isSfk" @submit.prevent="submitSfk">
         <p>
-          选择 StockFarm 导出的 <code>.sfk</code>
-          文件。导入期间行情查询与下载暂时不可用，完成后即可直接用「每日增量」续更最新交易日与 7 只宽基指数。
+          请选择可信的 StockFarm
+          离线包。导入期间暂停行情查询与下载。完成后运行「每日增量」更新最近交易日并补齐
+          7 只宽基。
         </p>
         <label class="picker">
           <input
@@ -321,7 +340,10 @@ async function submitOnline() {
         <nav>
           <button
             type="button"
-            v-for="(name, mode) in { incremental: '增量回补', full: '全量回补' }"
+            v-for="(name, mode) in {
+              incremental: '增量回补',
+              full: '全量回补',
+            }"
             :key="mode"
             :disabled="busy"
             :class="{ chosen: form.mode === mode }"
@@ -350,18 +372,13 @@ async function submitOnline() {
         <div class="quick">
           <b>回补区间</b>
           <button
-            v-for="(label, n) in {
-              365: '近一年',
-              1095: '近 3 年',
-              1825: '近 5 年',
-              0: '全部历史',
-            }"
+            v-for="n in [3, 5, 0]"
             :key="n"
             :disabled="busy || !last"
             type="button"
-            @click="range(Number(n))"
+            @click="range(n)"
           >
-            {{ label }}
+            {{ n ? "近 " + n + " 年" : "全部历史" }}
           </button>
         </div>
 
@@ -390,13 +407,15 @@ async function submitOnline() {
               type="number"
               step="1"
               min="1"
+              max="8"
               :disabled="busy"
               required
           /></label>
         </div>
 
         <p v-if="isTdx" class="warning">
-          通达信整包仅导入纯量价用于快速看盘预览，不含 ST、停牌记录、复权核验与全市场检查点，不用于因子计算与严谨回测。
+          通达信整包仅导入纯量价用于快速看盘预览，不含
+          ST、停牌记录、复权核验与全市场检查点，不用于因子计算与严谨回测。
         </p>
         <p v-else>
           {{
@@ -429,10 +448,17 @@ async function submitOnline() {
         </p>
 
         <p
-          v-if="!isTdx && !(Number.isInteger(form.workers) && form.workers > 0)"
+          v-if="
+            !isTdx &&
+            !(
+              Number.isInteger(form.workers) &&
+              form.workers > 0 &&
+              form.workers <= 8
+            )
+          "
           role="alert"
         >
-          Worker 数必须为正整数
+          下载 Worker 数须为 1 到 8 的整数
         </p>
         <p v-if="error" role="alert">{{ error }}</p>
 
@@ -469,14 +495,18 @@ async function submitOnline() {
         <summary>高级选项 · 通达信整包（仅纯量价预览）</summary>
         <div class="advanced-body">
           <p>
-            需要快速浏览历史 K 线但暂不跑回测时，可切换到通达信整包导入；后续仍需用
-            BaoStock 或 <code>.sfk</code> 补齐完整状态与复权。
+            需要快速浏览历史 K
+            线但暂不跑回测时，可切换到通达信整包导入；后续仍需用 BaoStock 或
+            <code>.sfk</code> 补齐完整状态与复权。
           </p>
           <button
             type="button"
             class="secondary"
             :disabled="busy || uploading || busySources.includes('tdx')"
-            @click="form.source = isTdx ? 'baostock' : 'tdx'; error = ''"
+            @click="
+              form.source = isTdx ? 'baostock' : 'tdx';
+              error = '';
+            "
           >
             {{
               isTdx
@@ -494,8 +524,37 @@ async function submitOnline() {
 
 <style scoped src="./backfill.css"></style>
 <style scoped>
-.sources-two {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.strategies.sources {
+  margin: 18px 24px 0;
+}
+.option input {
+  width: 16px;
+  height: 16px;
+}
+footer > div {
+  flex: 1 1 240px;
+}
+@media (max-width: 540px) {
+  .strategies.sources {
+    grid-template-columns: 1fr;
+    margin: 14px 16px 0;
+  }
+  form {
+    padding: 16px;
+  }
+  .fields label {
+    flex-basis: 128px;
+  }
+  .quick {
+    gap: 6px;
+  }
+  .strategies button {
+    padding: 10px;
+  }
+  .stats {
+    gap: 8px;
+    padding: 12px;
+  }
 }
 .picker {
   position: relative;
@@ -540,7 +599,7 @@ progress {
   width: 100%;
 }
 .advanced {
-  margin-top: 16px;
+  margin: 0 24px 20px;
   padding-top: 12px;
   border-top: 1px solid #e6efec;
   font-size: 12px;

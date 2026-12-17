@@ -25,7 +25,7 @@ const error = ref("");
 // Industry CSV import state
 const csvFile = ref<File>();
 const csvScheme = ref("sw2021");
-const csvReplace = ref(true);
+const csvReplace = ref(false);
 
 // Qlib state
 const qlibMode = ref<"incremental" | "full">("incremental");
@@ -76,7 +76,13 @@ function refreshAllCsi() {
       total: number;
       succeeded: number;
       failed: number;
-    }>("watchlists/refresh-indices", "POST", undefined, { timeout: 60000 });
+      items: { name: string; ok: boolean; error?: string }[];
+    }>("watchlists/refresh-indices", "POST", undefined, { timeout: 180000 });
+    const failures = res.items.filter((item) => !item.ok);
+    if (failures.length)
+      error.value = failures
+        .map((item) => item.name + " · " + item.error)
+        .join("；");
     return `中证最新成分已更新 · 成功 ${res.succeeded} / ${res.total} 只${res.failed ? `（失败 ${res.failed} 只）` : ""}`;
   });
 }
@@ -102,6 +108,10 @@ function selectCsv(event: Event) {
   csvFile.value = undefined;
   error.value = "";
   if (!file) return;
+  if (file.size > 16 * 1024 * 1024) {
+    error.value = "CSV 文件不能超过 16 MB";
+    return;
+  }
   if (!file.name.toLowerCase().endsWith(".csv") || !file.size) {
     error.value = "请选择非空的 .csv 文件";
     return;
@@ -111,6 +121,11 @@ function selectCsv(event: Event) {
 
 function uploadIndustryCsv() {
   if (!csvFile.value) return;
+  if (
+    csvReplace.value &&
+    !confirm("将替换文件涉及的行业体系中全部历史 PIT 区间，确认继续？")
+  )
+    return;
   const selected = csvFile.value;
   return runAction(async () => {
     const text = await selected.text();
@@ -121,7 +136,11 @@ function uploadIndustryCsv() {
     }>(
       "metadata/industries/import",
       "POST",
-      { csv: text, scheme: csvScheme.value.trim() || "sw2021", replace: csvReplace.value },
+      {
+        csv: text,
+        scheme: csvScheme.value.trim() || "sw2021",
+        replace: csvReplace.value,
+      },
       { timeout: 120000 },
     );
     csvFile.value = undefined;
@@ -184,47 +203,71 @@ async function startQlib() {
         </button>
       </header>
 
-      <nav class="tabs" role="tablist">
+      <nav class="tabs" aria-label="扩展数据类别">
         <button
           type="button"
+          :disabled="busy"
           :class="{ active: tab === 'indices' }"
-          @click="tab = 'indices'; error = ''; message = ''"
+          @click="
+            tab = 'indices';
+            error = '';
+            message = '';
+          "
         >
           指数成分
         </button>
         <button
           type="button"
+          :disabled="busy"
           :class="{ active: tab === 'industries' }"
-          @click="tab = 'industries'; error = ''; message = ''"
+          @click="
+            tab = 'industries';
+            error = '';
+            message = '';
+          "
         >
           行业分类
         </button>
         <button
           type="button"
+          :disabled="busy"
           :class="{ active: tab === 'qlib' }"
-          @click="tab = 'qlib'; error = ''; message = ''"
+          @click="
+            tab = 'qlib';
+            error = '';
+            message = '';
+          "
         >
           Qlib 估值
         </button>
         <button
           type="button"
+          :disabled="busy"
           :class="{ active: tab === 'financial' }"
-          @click="tab = 'financial'; error = ''; message = ''"
+          @click="
+            tab = 'financial';
+            error = '';
+            message = '';
+          "
         >
           财务 F10
         </button>
       </nav>
 
+      <p v-if="!capabilities?.metadata.stocks" class="empty-note">
+        请先补元数据或导入 .sfk 离线包，建立本地证券表。
+      </p>
       <section v-if="tab === 'indices'" class="panel">
         <p class="hint">
-          首次铺底只需下载约 6–7 MB 的 Qlib 轻量增量包提取沪深 300 / 中证 500 / 800 /
-          1000 历史调仓区间；日常一键刷新全部 5 只中证最新成分并自动续写历史区间。
+          首次铺底只需下载约 6–7 MB 的 Qlib 轻量增量包提取沪深 300 / 中证 500 /
+          800 / 1000 历史调仓区间；日常一键刷新全部 5
+          只中证最新成分并自动续写历史区间。
         </p>
         <div class="btn-row">
           <button
             type="button"
             class="primary"
-            :disabled="busy"
+            :disabled="busy || !capabilities?.metadata.stocks"
             @click="importQlibIndices"
           >
             {{ busy ? "处理中…" : "导入历史成分（Qlib ~7MB）" }}
@@ -232,91 +275,109 @@ async function startQlib() {
           <button
             type="button"
             class="secondary"
-            :disabled="busy"
+            :disabled="busy || !capabilities?.metadata.stocks"
             @click="refreshAllCsi"
           >
             一键更新 5 只中证最新成分
           </button>
         </div>
-        <table
+        <div class="scroll">
+          <table
+            v-if="
+              Object.keys(capabilities?.historical_index_members.indices ?? {})
+                .length
+            "
+            class="mini-table"
+          >
+            <thead>
+              <tr>
+                <th>指数</th>
+                <th>历史覆盖</th>
+                <th>当前成分</th>
+                <th>来源</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(item, sym) in capabilities?.historical_index_members
+                  .indices"
+                :key="sym"
+              >
+                <td>{{ sym }}</td>
+                <td>
+                  {{ dayText(item.first_date) }} ~ {{ dayText(item.last_date) }}
+                </td>
+                <td>{{ item.active_count }} 只</td>
+                <td>{{ item.sources.join(" + ") }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p
           v-if="
-            Object.keys(capabilities?.historical_index_members.indices ?? {})
+            !Object.keys(capabilities?.historical_index_members.indices ?? {})
               .length
           "
-          class="mini-table"
+          class="empty-note"
         >
-          <thead>
-            <tr>
-              <th>指数</th>
-              <th>历史覆盖</th>
-              <th>当前成分</th>
-              <th>来源</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="(item, sym) in capabilities?.historical_index_members
-                .indices"
-              :key="sym"
-            >
-              <td>{{ sym }}</td>
-              <td>
-                {{ dayText(item.first_date) }} ~ {{ dayText(item.last_date) }}
-              </td>
-              <td>{{ item.active_count }} 只</td>
-              <td>{{ item.sources.join(" + ") }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-else class="empty-note">尚未导入历史指数成分区间。</p>
+          尚未导入历史指数成分区间。
+        </p>
       </section>
 
       <section v-else-if="tab === 'industries'" class="panel">
         <p class="hint">
-          支持两种口径：① 一键拉取东方财富最新申万 2021 / 东财三级行业快照（后续同步自动记录变更，历史研究需显式开启近似开关）；② 导入标准历史 PIT 行业 CSV，直接解锁严格 PIT 行业中性化。
+          东方财富提供申万 2021 和东财 2016
+          行业。首次同步保存最新快照，后续记录观测到的变更。严格历史分析请导入带生效日期的
+          PIT 区间。
         </p>
         <div class="btn-row">
           <button
             type="button"
             class="primary"
-            :disabled="busy"
+            :disabled="busy || !capabilities?.metadata.stocks"
             @click="syncEastmoneyIndustries"
           >
             {{ busy ? "同步中…" : "同步东方财富最新行业快照" }}
           </button>
         </div>
 
-        <table
-          v-if="capabilities?.historical_industries.details.length"
-          class="mini-table"
-        >
-          <thead>
-            <tr>
-              <th>体系</th>
-              <th>状态</th>
-              <th>股票数</th>
-              <th>一级类目</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="row in capabilities.historical_industries.details"
-              :key="row.scheme"
-            >
-              <td>{{ row.scheme }}</td>
-              <td>{{ row.pit_ready ? "PIT 就绪" : "仅最新快照" }}</td>
-              <td>
-                {{ count(row.pit_ready ? row.pit_stocks : row.snapshot_stocks) }}
-              </td>
-              <td>{{ row.level1_count }} 个</td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="scroll">
+          <table
+            v-if="capabilities?.historical_industries.details.length"
+            class="mini-table"
+          >
+            <thead>
+              <tr>
+                <th>体系</th>
+                <th>状态</th>
+                <th>股票数</th>
+                <th>一级类目</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in capabilities.historical_industries.details"
+                :key="row.scheme"
+              >
+                <td>{{ row.scheme }}</td>
+                <td>{{ row.pit_ready ? "有 PIT 区间" : "仅最新快照" }}</td>
+                <td>
+                  {{
+                    count(row.pit_ready ? row.pit_stocks : row.snapshot_stocks)
+                  }}
+                </td>
+                <td>{{ row.level1_count }} 个</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
 
         <div class="csv-box">
           <h3>导入历史 PIT 行业 CSV</h3>
           <p class="hint">
-            表头支持 <code>symbol/ts_code</code>、<code>level1/l1</code>、<code>level2/l2</code>、<code>level3/l3</code>、<code>start_date/in_date</code>、<code>end_date/out_date</code>（在市可留空）。
+            表头支持
+            <code>symbol/ts_code</code
+            >、<code>level1/l1</code>、<code>level2/l2</code>、<code>level3/l3</code>、<code>start_date/in_date</code>、<code>end_date/out_date</code>（在市可留空）。
           </p>
           <div class="csv-controls">
             <label>
@@ -325,7 +386,7 @@ async function startQlib() {
             </label>
             <label class="chk">
               <input v-model="csvReplace" type="checkbox" :disabled="busy" />
-              覆盖同体系旧记录
+              替换同体系全部 PIT 区间
             </label>
           </div>
           <div class="btn-row">
@@ -341,7 +402,7 @@ async function startQlib() {
             <button
               type="button"
               class="primary"
-              :disabled="busy || !csvFile"
+              :disabled="busy || !csvFile || !capabilities?.metadata.stocks"
               @click="uploadIndustryCsv"
             >
               导入 PIT 行业
@@ -352,7 +413,9 @@ async function startQlib() {
 
       <section v-else-if="tab === 'qlib'" class="panel">
         <p class="hint">
-          一次性补充全市场历史股本、总市值、流通市值与估值指标（PE/PB/PS/股息率）。复权口径统一以 BaoStock 为准，平时日更无需重复下载 Qlib 全包。
+          一次性补充全市场历史股本、总市值、流通市值与估值指标（PE/PB/PS/股息率）。不覆盖
+          BaoStock
+          的复权事件。日更可用成交量与换手率估算流通市值，总市值需要已有股本。
         </p>
         <p class="meta-line">
           当前状态：{{
@@ -401,10 +464,15 @@ async function startQlib() {
 
       <section v-else class="panel">
         <p class="hint">
-          从东方财富 F10 按报告年度回补资产负债表、利润表、现金流量表与主要财务指标（独立任务，可与日 K 并行）。
+          从东方财富 F10
+          按报告年度回补资产负债表、利润表、现金流量表与主要财务指标（独立任务，可与日
+          K 并行）。
         </p>
         <p class="meta-line">
-          已入库：{{ count(capabilities?.financial_pit.report_count ?? 0) }} 条{{
+          已入库：{{
+            count(capabilities?.financial_pit.report_count ?? 0)
+          }}
+          条{{
             capabilities?.financial_pit.latest_report_date
               ? ` · 最新报告期 ${dayText(capabilities.financial_pit.latest_report_date)}`
               : ""
@@ -414,7 +482,7 @@ async function startQlib() {
           <button
             type="button"
             class="primary"
-            :disabled="financialBusy"
+            :disabled="financialBusy || !capabilities?.metadata.financial_ready"
             @click="emit('openFinancial')"
           >
             {{ financialBusy ? "财务任务执行中" : "配置并启动财务回补" }}
@@ -470,6 +538,8 @@ header button {
   color: #58707a;
 }
 .tabs {
+  height: auto;
+  padding: 0;
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
@@ -478,6 +548,8 @@ header button {
   padding-bottom: 8px;
 }
 .tabs button {
+  margin: 0;
+  height: auto;
   padding: 6px 12px;
   border-radius: 8px;
   font-size: 13px;
@@ -489,6 +561,9 @@ header button {
   color: #fff;
 }
 .panel {
+  padding: 14px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -517,6 +592,7 @@ header button {
   border: 1px solid #b4d9d1;
 }
 .mini-table {
+  min-width: 430px;
   width: 100%;
   border-collapse: collapse;
   font-size: 12px;
@@ -568,6 +644,8 @@ header button {
   accent-color: #08775f;
 }
 .file-btn {
+  overflow: hidden;
+  max-width: 100%;
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -580,6 +658,7 @@ header button {
   cursor: pointer;
 }
 .file-btn input {
+  width: 100%;
   position: absolute;
   inset: 0;
   opacity: 0;
@@ -599,5 +678,19 @@ footer {
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
+}
+@media (max-width: 520px) {
+  .box {
+    padding: 14px;
+  }
+  .panel {
+    padding: 10px;
+  }
+  .tabs button {
+    padding: 6px 9px;
+  }
+  .btn-row button {
+    white-space: normal;
+  }
 }
 </style>
