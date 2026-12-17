@@ -50,12 +50,12 @@ curl 'http://127.0.0.1:8000/api/metadata/instruments?limit=10&offset=0'
 
 ## 日 K 回补
 
-先同步交易日历和证券资料。打开[日 K 回补](http://localhost:5173/#/daily)，首次默认选择通达信整包和全部历史，后续记住提交过的数据源与区间。上海时间 18:00 后可选当天，实际发布以供应商返回为准。
+打开[补日 K](http://localhost:5173/#/daily)，优先导入可信的 `.sfk`。在线回补先同步日历和证券资料，再选择 BaoStock。通达信仅供量价预览。上海时间 18:00 后可选当天，实际发布以供应商返回为准。
 
 ### 组合任务与 Qlib
 
 - `POST /api/daily/pipeline/bootstrap` 按需同步元数据、增量导入通达信历史量价、同步 Qlib。
-- `POST /api/daily/pipeline/update` 按需同步元数据、用单个 BaoStock Worker 核对上海时间 18 点截止规则下最近一个交易日。已完成的交易日直接跳过。两个入口均为手动操作，返回 202 与任务 ID，已有数据任务时返回 409。
+- `POST /api/daily/pipeline/update` 按需同步元数据、用单个 BaoStock Worker 核对上海时间 18 点截止规则下最近一个交易日。已完成的个股交易日直接跳过，仍会检查 7 只宽基的缺口。定时日更复用该流程。两个 HTTP 入口均返回 202 与任务 ID，已有数据任务时返回 409。
 - 单独回补在 `POST /api/daily/plan` 和 `POST /api/daily/backfill` 使用 `source: "qlib"`、`start`、`end` 和 `mode`。计划数表示待扫描的交易日，文件与股票匹配、复用数在执行时确定。全量模式重新校验全包并替换选定范围内匹配股票的 Qlib 记录。
 
 默认从 [investment_data Releases](https://github.com/xu-duqing/investment_data/releases) 读取最新日期版本。也可设置 `STOCKFARM_QLIB_DIR` 指向以 `YYYY-MM-DD` 命名的本地版本目录，内含同版本的 `qlib_bin.tar.gz` 和 `daily_basic_qlib_features.tar.gz`。已有匹配基线时可提供 `qlib_bin_delta.tar.gz` 和 `daily_basic_qlib_features_delta.tar.gz`。离线目录缺少所需文件时任务失败，不联网补包。元数据和通达信使用各自的来源配置。
