@@ -173,7 +173,17 @@ export interface Capabilities {
     financial_ready: boolean;
     stocks: number;
     calendar_end: number | null;
+    status_date: number | null;
     synced_at: number | null;
+  };
+  stock_coverage: {
+    first: number | null;
+    last: number | null;
+    days: number;
+    missing: number;
+    first_missing: number | null;
+    stocks: number;
+    turnover_stocks: number;
   };
   daily_ready: boolean;
   daily_bars_count: number;
@@ -185,6 +195,14 @@ export interface Capabilities {
     total: number;
     available: string[];
     aligned: string[];
+    details: {
+      name: string;
+      symbol: string;
+      first_date: number | null;
+      last_date: number | null;
+      coverage_through: number | null;
+      coverage_missing: number;
+    }[];
   };
   tradeability: {
     ready: boolean;

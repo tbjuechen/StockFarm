@@ -72,6 +72,7 @@ const clock = ref(Date.now()),
   filter = ref("全部");
 const modal = ref<"metadata" | "daily" | "optional" | "financial">(),
   capabilities = ref<Capabilities | null>(null),
+  readinessError = ref(""),
   lastActive = ref(-1),
   total = ref(0),
   active = ref(0),
@@ -89,17 +90,21 @@ function show(f: string, start = 0) {
   offset.value = start;
   refresh();
 }
+let refreshId = 0;
 async function loadCapabilities() {
+  const id = ++refreshId;
   try {
-    capabilities.value = await request<Capabilities>("capabilities");
-  } catch {
-    // Offline or exclusive import in progress; keep previous summary.
+    const data = await request<Capabilities>("capabilities");
+    if (id !== refreshId || stopped) return;
+    capabilities.value = data;
+    readinessError.value = "";
+  } catch (e) {
+    if (!stopped && id === refreshId) readinessError.value = (e as Error).message;
   }
 }
 function started() {
   modal.value = undefined;
   show("全部");
-  void loadCapabilities();
 }
 const time = (ms: number) =>
   new Date(ms).toLocaleString("sv-SE", {
@@ -148,6 +153,9 @@ async function refresh() {
       if (!item.busy) item.status = result.resident?.[item.key];
     }
     const prevActive = lastActive.value;
+    const changed =
+      runs.value[0]?.id !== data[0]?.id ||
+      runs.value[0]?.state !== data[0]?.state;
     lastActive.value = result.active;
     total.value = result.total;
     active.value = result.active;
@@ -156,7 +164,7 @@ async function refresh() {
     marketBusy.value = result.market_busy;
     financialBusy.value = !!result.financial_busy;
     busySources.value = result.busy_sources ?? [];
-    if (prevActive < 0 || (prevActive > 0 && result.active < prevActive)) {
+    if (prevActive < 0 || result.active < prevActive || (!result.active && changed) || !online.value) {
       void loadCapabilities();
     }
     if (!data.length && offset.value) {
@@ -175,10 +183,11 @@ async function refresh() {
     clock.value = Date.now();
     online.value = true;
     const hash = location.hash;
-    if (hash === "#/daily" || hash === "#/financial") {
-      shortcut.value = hash === "#/daily" ? "daily" : "financial";
+    if (hash === "#/extensions" || hash === "#/daily" || hash === "#/financial") {
+      shortcut.value =
+        hash === "#/extensions" ? "optional" : hash === "#/daily" ? "daily" : "financial";
       if (
-        (shortcut.value === "daily" || ready.value.financial) &&
+        (shortcut.value !== "financial" || ready.value.financial) &&
         !shortcutHint.value &&
         !modal.value
       )
@@ -237,7 +246,7 @@ async function submitTask(path: string, message: string) {
     await refresh();
   }
 }
-const shortcut = ref<"daily" | "financial">();
+const shortcut = ref<"daily" | "financial" | "optional">();
 const dailyBlocked = computed(() => busySources.value.length >= 3);
 const shortcutHint = computed(() => {
   if (shortcut.value === "daily" && dailyBlocked.value)
@@ -272,16 +281,11 @@ onUnmounted(() => {
           · {{ active }} 个进行中　·　{{ total - active }} 个已结束</span
         >
       </div>
-      <div class="actions">
-        <button
-          class="primary"
-          :disabled="!online || busy || pipelineBusy || !ready.daily"
-          @click="dailyUpdate"
-        >
-          每日增量
-        </button>
-      </div>
     </div>
+    <p v-if="readinessError" role="alert">
+      数据总览未更新 · {{ readinessError }}
+      <button @click="loadCapabilities">重试</button>
+    </p>
     <DataReadiness
       :capabilities="capabilities"
       :online="online"
@@ -289,7 +293,7 @@ onUnmounted(() => {
       :market-busy="marketBusy"
       :pipeline-busy="pipelineBusy"
       :ready-daily="ready.daily"
-      :ready-financial="ready.financial"
+      :daily-blocked="dailyBlocked"
       @metadata="modal = 'metadata'"
       @daily="modal = 'daily'"
       @update="dailyUpdate"
@@ -453,7 +457,7 @@ onUnmounted(() => {
                       {{ r.options.replace ? "全量覆盖" : "空库初始化" }} </span
                     ><span v-else class="scope">{{
                       r.options?.source === "update"
-                        ? "最近交易日 · BaoStock + Qlib"
+                        ? "最近交易日 · BaoStock 与 7 只宽基"
                         : r.options?.source === "bootstrap"
                           ? "历史量价 · 通达信 + Qlib"
                           : r.options?.start
@@ -620,7 +624,7 @@ onUnmounted(() => {
               ? "正在尝试重新连接"
               : total
                 ? "切换筛选查看其他记录"
-                : "点击「同步元数据」下载证券资料、交易日历与行业分类。"
+                : "点击「补元数据」同步基础资料，或在「补日 K」导入 .sfk 离线包。"
           }}
         </p>
       </div>
@@ -674,6 +678,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.wrap { min-width: 0; }
 .resident {
   padding: 14px 16px;
   margin-bottom: 12px;
@@ -714,13 +719,9 @@ onUnmounted(() => {
   color: #a02c32;
   font-size: 13px;
 }
-.heading,
-.actions {
+.heading {
   flex-wrap: wrap;
   gap: 10px;
-}
-.actions {
-  display: flex;
 }
 .backfill {
   background: white;

@@ -223,7 +223,7 @@ async function remove() {
           >尚无已发布因子，前往<a href="#/factors">因子研究</a>计算并发布。
         </span>
         <span v-if="!cap.benchmarks.available.length"
-          >请在<a href="#/processes">进程管理</a>同步宽基指数。</span
+          >请在<a href="#/processes">进程管理</a>运行每日增量以补齐宽基。</span
         >
       </div>
       <div class="workspace" :class="{ collapsed }">

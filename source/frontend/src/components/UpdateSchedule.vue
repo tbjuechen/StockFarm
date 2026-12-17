@@ -52,7 +52,7 @@ onMounted(() => sync());
         <div>
           <label
             ><input type="checkbox" v-model="settings.daily" />日 K 增量</label
-          ><small>交易日 · BaoStock · 最早 18:00</small
+          ><small>交易日 · 元数据、日 K 与宽基 · 最早 18:00</small
           ><input
             aria-label="日 K 执行时间"
             type="time"
@@ -81,8 +81,7 @@ onMounted(() => sync());
           enabled
             ? "北京时间 · 已过设定时间且今天未调度的任务可能立即启动。"
             : "服务端已禁用定时调度，保存只更新配置。"
-        }}</small
-        ><span role="status" v-if="saved">已保存</span
+        }}</small><span role="status" v-if="saved">已保存</span
         ><button class="primary" :disabled="busy">保存计划</button>
       </footer>
     </form>
@@ -93,6 +92,7 @@ onMounted(() => sync());
 </template>
 <style scoped>
 .schedule {
+  margin-bottom: 12px;
   background: white;
   border: 1px solid #dce7e3;
   border-radius: 12px;
@@ -109,6 +109,7 @@ summary span {
   font-size: 13px;
 }
 fieldset {
+  min-width: 0;
   border: 0;
   padding: 0;
   margin: 14px 0;

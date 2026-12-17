@@ -234,12 +234,6 @@ function edit(s: Stock, add: boolean) {
     await load();
   });
 }
-function refresh() {
-  run(async () => {
-    await request("watchlists/" + id.value + "/refresh", "POST");
-    await load();
-  });
-}
 onMounted(() => {
   void run(() => load());
   timer = window.setInterval(poll, 10000);
@@ -307,9 +301,7 @@ onUnmounted(() => {
           >
             返回最新
           </button>
-          <button v-else-if="current.code" :disabled="busy" @click="refresh">
-            更新成分
-          </button>
+          <a v-else-if="current.code" href="#/extensions">管理指数成分</a>
         </header>
         <p class="source">
           {{ current.code ? "中证指数 · " + current.code : "个人股票池" }} ·
@@ -381,7 +373,7 @@ onUnmounted(() => {
               : date && !current.day
                 ? "该日期及以前没有快照"
                 : current.code
-                  ? "更新成分后即可查看股票"
+                  ? "在可选扩展中更新指数成分后即可查看股票"
                   : "分组为空，搜索股票后即可加入"
           }}
         </p>

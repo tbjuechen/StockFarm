@@ -128,7 +128,7 @@ async function load() {
 }
 onMounted(load);
 const isIndex = computed(() => quote.value?.asset_type === "INDEX");
-const syncLabel = computed(() => (isIndex.value ? "同步指数" : "同步该股"));
+const syncLabel = computed(() => (isIndex.value ? "补日 K" : "同步该股"));
 const { snapshot, source } = useIntraday(quote);
 
 const latest = computed(() => quote.value?.bars.at(-1));
@@ -301,7 +301,8 @@ const metrics = computed<
       >
         ↻ 刷新
       </button>
-      <button
+      <a v-if="isIndex" class="primary sync" href="#/daily">补日 K</a>
+      <button v-else
         class="primary sync"
         :disabled="loading || syncing || !quote"
         @click="syncStock"
