@@ -166,6 +166,10 @@ def register(state, snap):
     )
 
 
+def failure_message(run):
+    return run.error_message or (run.logs[-1]["message"] if run.logs else "回测中断")
+
+
 async def execute(state, run, snap, rid):
     root = data_directory()
     try:
@@ -209,7 +213,7 @@ async def execute(state, run, snap, rid):
                     "UPDATE backtest_runs SET state=?,error=?,finished_at=? WHERE id=? AND state IN ('queued','running')",
                     (
                         "cancelled" if run.state == "cancelled" else "failed",
-                        run.error_message or run.logs[-1]["message"],
+                        failure_message(run),
                         now(),
                         rid,
                     ),
@@ -259,7 +263,7 @@ async def select(request: Request, sid: str, body: AsOf | None = None):
     run = register(state, snap)
     result = await execute(state, run, snap, "")
     if result is None:
-        raise HTTPException(422, run.error_message or run.logs[-1]["message"])
+        raise HTTPException(422, failure_message(run))
     return result
 
 

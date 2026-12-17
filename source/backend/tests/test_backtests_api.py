@@ -113,3 +113,13 @@ def test_run(tmp_path, monkeypatch):
         assert saved["params_snapshot"]["releases"]["value1"]["release_id"]
         assert c.delete(f"{URL}/runs/{rid}").is_success
         assert c.get(f"{URL}/runs/{rid}").status_code == 404
+
+
+def test_failure_without_logs():
+    from types import SimpleNamespace
+    from stockfarm.api.backtests import failure_message
+
+    run = SimpleNamespace(error_message=None, logs=[])
+    assert failure_message(run) == "回测中断"
+    run.error_message = "已取消"
+    assert failure_message(run) == "已取消"
