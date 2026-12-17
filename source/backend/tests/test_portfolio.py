@@ -119,6 +119,7 @@ def test_form_warmup():
 
 def test_partial_factor_coverage_and_context_validation():
     import pytest
+
     from stockfarm.services.backtest.python_runner import StrategyContext
 
     ctx = StrategyContext.__new__(StrategyContext)
@@ -133,11 +134,15 @@ def test_partial_factor_coverage_and_context_validation():
         "c": np.ones((1, 4)),
     }
     score = ctx.combine(
-        dict(
-            combine_method="custom",
-            factors=[dict(key="a"), dict(key="b", weight=3), dict(key="c", weight=0)],
-            preprocess=dict(winsorize="none", standardize="none"),
-        )
+        {
+            "combine_method": "custom",
+            "factors": [
+                {"key": "a"},
+                {"key": "b", "weight": 3},
+                {"key": "c", "weight": 0},
+            ],
+            "preprocess": {"winsorize": "none", "standardize": "none"},
+        }
     )
     np.testing.assert_allclose(score.values, [2.5, 2, 4, np.nan])
     np.testing.assert_array_equal(score.valid_factor_count, [2, 1, 1, 0])
@@ -162,3 +167,43 @@ def test_icir_minimum_realized_observations():
     x = np.array([1.0, np.nan, 2.0, np.nan, 3.0, np.nan, 99.0, 99.0])
     assert rolling_ic(x, 7, 6, 1) == (2.0, 2 / np.std([1.0, 2.0, 3.0]))
     assert rolling_ic(x, 5, 6, 1) == (1.5, 0.0)
+
+
+def test_windowed_picks_match_full_history_with_icir_and_volatility():
+    from types import SimpleNamespace
+
+    from stockfarm.services.backtest.python_runner import StrategyContext
+    from stockfarm.services.backtest.simulation import FactorFormConfig, warmup
+
+    rng = np.random.default_rng(40)
+    symbols = tuple("abcdefgh")
+    prices = np.exp(np.cumsum(rng.normal(0, 0.02, (90, 8)), axis=0))
+    factors = {"a": rng.random((90, 8)), "b": rng.random((90, 8))}
+    factors["b"][78] = np.nan
+    form = FactorFormConfig(
+        factors=[{"key": "a", "direction": "auto"}, {"key": "b", "direction": "auto"}],
+        combine_method="icir",
+        window=30,
+        selection={"top_n": 4, "weighting": "inv_vol", "max_single_weight": 1},
+    )
+
+    def decide(first):
+        data = SimpleNamespace(
+            days=list(range(first, 90)),
+            symbols=symbols,
+            index={s: i for i, s in enumerate(symbols)},
+            prices={"adj_close": prices[first:]},
+            factors={k: x[first:] for k, x in factors.items()},
+            mask=np.ones_like(prices[first:], bool),
+            caps={"circ_mv": np.ones_like(prices[first:])},
+            bench={},
+            groups={"sw2021": np.zeros_like(prices[first:], int)},
+            group_names={},
+            horizon=5,
+        )
+        ctx = StrategyContext(data, len(data.days) - 1, True, {}, 100, 100, [], {})
+        return ctx.select_top(ctx.combine(form), **form.selection.model_dump())
+
+    full = decide(0)
+    assert len(full) == 4
+    assert decide(89 - warmup(form, 5)) == full

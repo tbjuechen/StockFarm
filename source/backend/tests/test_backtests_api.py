@@ -86,11 +86,19 @@ def test_run(tmp_path, monkeypatch):
 
         sid, nav = run()
         code = c.post(URL + "/generate-code", json={"form": form}).json()["code"]
-        assert run(code)[1] == nav
+        python_sid, python_nav = run(code)
+        assert python_nav == nav
         res = c.post(f"{URL}/strategies/{sid}/picks")
         assert res.is_success, res.text
         symbols = [r["symbol"] for r in res.json()["picks"]]
         assert symbols
+        full = c.post(f"{URL}/strategies/{python_sid}/picks")
+        assert full.is_success, full.text
+
+        def weights(response):
+            return {r["symbol"]: r["target_weight"] for r in response.json()["picks"]}
+
+        assert weights(res) == weights(full)
         body = {"group_name": "demo", "symbols": symbols}
         push = URL + "/picks/push-watchlist"
         gid = c.post(push, json=body).json()["group_id"]
@@ -117,6 +125,7 @@ def test_run(tmp_path, monkeypatch):
 
 def test_failure_without_logs():
     from types import SimpleNamespace
+
     from stockfarm.api.backtests import failure_message
 
     run = SimpleNamespace(error_message=None, logs=[])

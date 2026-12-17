@@ -113,3 +113,11 @@ def test_partial_share_disclosures_on_skipped_dates(tmp_path):
         col = panel.slots["600000.SH"]
         assert panel.circ_mv[-1, col] == 12 * 119_900_000
         assert panel.total_mv[-1, col] == 12 * 150_000_000
+
+
+def test_share_warmup_for_single_day_picks(tmp_path):
+    _seed(tmp_path)
+    full = build_market_cap_panel(tmp_path, [20261209, 20261210])
+    fast = build_market_cap_panel(tmp_path, [20261210], history_start=20261209)
+    np.testing.assert_equal(fast.circ_mv[0], full.circ_mv[-1])
+    np.testing.assert_equal(fast.total_mv[0], full.total_mv[-1])

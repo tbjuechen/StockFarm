@@ -113,8 +113,18 @@ def load(root, snap, p, warnings):
         days = [d for d in full if d <= c.end_date]
         start = next(i for i, d in enumerate(days) if d >= c.start_date)
         # Arbitrary Python windows can be dynamic. Form dependencies are bounded.
+        share_start = None
         if snap["mode"] == "form":
-            skip = max(0, start - warmup(p.form, data.horizon))
+            lookback = warmup(p.form, data.horizon)
+            if snap["selecting"] and p.form.selection.buffer_n is None:
+                # Share smoothing is stateful even when portfolio selection isn't.
+                if u.kind == "market_cap" or any(
+                    "size" in (f.preprocess or p.form.preprocess).neutralize
+                    for f in p.form.factors
+                ):
+                    share_start = days[max(0, start - lookback)]
+                start = len(days) - 1
+            skip = max(0, start - lookback)
             days = days[skip:]
             start -= skip
         data.days = days
@@ -168,7 +178,9 @@ def load(root, snap, p, warnings):
             for f in p.form.factors
         )
     ):
-        cap = build_market_cap_panel(root, days, slots=data.index)
+        cap = build_market_cap_panel(
+            root, days, slots=data.index, history_start=share_start
+        )
         data.caps = {"circ_mv": cap.circ_mv, "total_mv": cap.total_mv}
     else:
         missing = np.broadcast_to(np.nan, data.flags.shape)

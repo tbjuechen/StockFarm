@@ -30,6 +30,7 @@ def build_market_cap_panel(
     days,
     *,
     slots: dict[str, int] | None = None,
+    history_start: int | None = None,
 ) -> MarketCapPanel:
     """Build (T, N) circ_mv and total_mv panels in yuan without mutating raw tables.
 
@@ -66,7 +67,12 @@ def build_market_cap_panel(
             for s in items
             if s.security in resolved_slots
         }
-        first_day = int(days_arr[0])
+        # Replay earlier share changes without allocating historical output panels.
+        first_day = (
+            int(days_arr[0])
+            if history_start is None
+            else min(history_start, int(days_arr[0]))
+        )
         last_day = int(days_arr[-1])
         day_pos = {int(d): i for i, d in enumerate(days_arr)}
 
@@ -124,54 +130,41 @@ def build_market_cap_panel(
             if q_total_share and q_total_share > 0:
                 last_total[col] = float(q_total_share)
 
-            # Sparse output dates still need intervening share disclosures.
-            if ti is None:
+            # Sparse requests carry disclosures only. Explicit warmup replays
+            # the same smoothing steps as a contiguous simulation.
+            if ti is None and trade_date >= days_arr[0]:
                 continue
-
-            # 1. Circulation market cap
-            if q_circ_mv is not None and q_circ_mv > 0:
-                circ_mv[ti, col] = float(q_circ_mv)
-                circ_src[ti, col] = SRC_QLIB
-                if (
-                    not np.isfinite(last_float[col])
-                    and np.isfinite(close)
-                    and close > 0
-                ):
-                    last_float[col] = float(q_circ_mv) / close
-            elif np.isfinite(close) and close > 0:
-                implied = (
-                    float(volume) / float(turnover_rate)
-                    if volume and volume > 0 and turnover_rate and turnover_rate > 0
-                    else np.nan
-                )
-                prior = last_float[col]
-                if np.isfinite(implied):
-                    if (
+            exact_float = q_circ_mv is not None and q_circ_mv > 0
+            exact_total = q_total_mv is not None and q_total_mv > 0
+            source = SRC_CARRY
+            if np.isfinite(close):
+                if exact_float:
+                    if not np.isfinite(last_float[col]):
+                        last_float[col] = q_circ_mv / close
+                elif volume and volume > 0 and turnover_rate and turnover_rate > 0:
+                    implied = volume / turnover_rate
+                    prior = last_float[col]
+                    if np.isfinite(implied) and (
                         not np.isfinite(prior)
                         or abs(implied - prior) / prior > SHARE_DRIFT_THRESHOLD
                     ):
-                        effective = implied
                         last_float[col] = implied
-                        circ_src[ti, col] = SRC_TURNOVER
-                    else:
-                        effective = prior
-                        circ_src[ti, col] = SRC_CARRY
-                    circ_mv[ti, col] = close * effective
-                elif np.isfinite(prior):
-                    circ_mv[ti, col] = close * prior
-                    circ_src[ti, col] = SRC_CARRY
+                        source = SRC_TURNOVER
+                if exact_total and not np.isfinite(last_total[col]):
+                    last_total[col] = q_total_mv / close
 
-            # 2. Total market cap
-            if q_total_mv is not None and q_total_mv > 0:
-                total_mv[ti, col] = float(q_total_mv)
+            if ti is None:
+                continue
+            if exact_float:
+                circ_mv[ti, col] = q_circ_mv
+                circ_src[ti, col] = SRC_QLIB
+            elif np.isfinite(close) and np.isfinite(last_float[col]):
+                circ_mv[ti, col] = close * last_float[col]
+                circ_src[ti, col] = source
+            if exact_total:
+                total_mv[ti, col] = q_total_mv
                 total_src[ti, col] = SRC_QLIB
-                if (
-                    not np.isfinite(last_total[col])
-                    and np.isfinite(close)
-                    and close > 0
-                ):
-                    last_total[col] = float(q_total_mv) / close
-            elif np.isfinite(close) and close > 0 and np.isfinite(last_total[col]):
+            elif np.isfinite(close) and np.isfinite(last_total[col]):
                 total_mv[ti, col] = close * last_total[col]
                 total_src[ti, col] = SRC_CARRY
 
