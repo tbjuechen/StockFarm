@@ -167,3 +167,54 @@ def test_signal_filters_are_not_execution_rejections(tmp_path):
         "LOW_LIQUIDITY",
         "SUSPENDED",
     }
+
+
+def test_picks_replay_only_when_holdings_matter(tmp_path):
+    from stockfarm.services.backtest.simulation import Params, load
+
+    fixture(tmp_path)
+    params = Params(
+        execution={"start_date": 20261210, "end_date": 20261211},
+        form={"factors": [{"key": "value1"}]},
+    )
+    snap = {
+        "mode": "form",
+        "selecting": True,
+        "indices": ["000300.SH"],
+        "config": {},
+        "releases": {},
+        "code": "",
+    }
+    assert load(tmp_path, snap, params, set()).days == [20261211]
+    params.form.selection.buffer_n = 2
+    assert load(tmp_path, snap, params, set()).days == [20261210, 20261211]
+    params.form.selection.buffer_n = None
+    snap["mode"] = "python"
+    assert load(tmp_path, snap, params, set()).days == [20261210, 20261211]
+
+
+def test_signal_to_execution_audit(tmp_path):
+    from stockfarm.services.backtest.simulation import Strategy, simulate, snapshot
+
+    fixture(tmp_path)
+    with store(tmp_path) as db, db:
+        db.execute("""UPDATE bars_1d SET is_st=(trade_date=20261211)
+            WHERE instrument_id=(SELECT id FROM meta.instruments WHERE symbol='600000.SH')""")
+    strategy = Strategy(
+        name="overnight",
+        mode="python",
+        config={
+            "execution": {"start_date": 20261210, "end_date": 20261211},
+            "universe": {"exclude_new_days": 0},
+        },
+        code='def on_bar(ctx): return {"600000.SH":0.5, "000001.SZ":0.5}',
+    )
+    result = simulate(tmp_path, snapshot(tmp_path, strategy), lambda *_: None)
+    assert "20261210 选股过滤 000001.SZ SUSPENDED" in result["logs"]
+    (order,) = result["trades"]
+    assert (order["signal_date"], order["trade_date"]) == (20261210, 20261211)
+    assert (order["symbol"], order["action"], order["reason"]) == (
+        "600000.SH",
+        "BUY_REJECTED",
+        "IS_ST",
+    )
