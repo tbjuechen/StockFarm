@@ -212,6 +212,43 @@ def load(root, document):
                     update={"formula": operators.expand(item.formula, rules)}
                 )
         imported = {}
+        local_definitions = {}
+        requested_definitions = {}
+
+        def local_definition(ident):
+            if ident not in local_definitions:
+                formula = reg.one(
+                    db, "SELECT formula FROM factor_versions WHERE id=?", (ident,)
+                )["formula"]
+                local_definitions[ident] = (
+                    "".join(formula.split()).lower(),
+                    tuple(
+                        (key, local_definition(dependency))
+                        for key, dependency in sorted(
+                            reg.dependencies(db, ident).items()
+                        )
+                    ),
+                )
+            return local_definitions[ident]
+
+        def requested_definition(key, chain=()):
+            if key not in incoming:
+                return local_definition(known[key])
+            if key in chain or len(chain) >= 64:
+                raise FormulaError(
+                    "循环引用或依赖层级过深 " + " → ".join((*chain, key))
+                )
+            if key not in requested_definitions:
+                formula = operators.expand(incoming[key].formula, rules)
+                tree = parse(formula, set(known) | set(incoming))
+                requested_definitions[key] = (
+                    "".join(formula.split()).lower(),
+                    tuple(
+                        (dependency, requested_definition(dependency, (*chain, key)))
+                        for dependency in sorted(tree.names - set(FIELDS))
+                    ),
+                )
+            return requested_definitions[key]
 
         def register(key, chain=()):
             if key in imported:
@@ -225,19 +262,13 @@ def load(root, document):
             for dependency in sorted(tree.names - set(FIELDS)):
                 if dependency in pending:
                     register(dependency, (*chain, key))
-                elif dependency in incoming and dependency in known:
-                    actual = db.execute(
-                        "SELECT formula FROM factor_versions WHERE id=?",
-                        (known[dependency],),
-                    ).fetchone()[0]
-                    requested = operators.expand(incoming[dependency].formula, rules)
-                    if (
-                        "".join(actual.split()).lower()
-                        != "".join(requested.split()).lower()
-                    ):
-                        raise ValueError(
-                            "已有依赖公式不同，请重命名后导入 " + dependency
-                        )
+                elif (
+                    dependency in incoming
+                    and dependency in known
+                    and local_definition(known[dependency])
+                    != requested_definition(dependency)
+                ):
+                    raise ValueError("已有依赖公式不同，请重命名后导入 " + dependency)
             preserved = {key: job["version_id"] for key, job in imported.items()}
             bindings = reg.describe(db, item.formula, key, known | preserved)[
                 "bindings"

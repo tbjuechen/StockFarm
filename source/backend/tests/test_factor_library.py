@@ -290,6 +290,61 @@ def test_different_existing_dependency_rejects_entire_bundle(root):
     assert operators.read(root) == {}
 
 
+@pytest.mark.parametrize(
+    ("latest_formula", "incoming_formula", "conflict"),
+    [
+        ("close", "close", True),
+        ("close", None, True),
+        ("OPEN", "open", False),
+        ("OPEN", None, False),
+        ("close", "open", False),
+    ],
+)
+def test_import_checks_transitive_pins(
+    root, latest_formula, incoming_formula, conflict
+):
+    with reg.catalog(root, True) as db:
+        first = reg.register(db, "upstream", "上游", "open", {})["version_id"]
+        db.execute(
+            "UPDATE factors SET default_version_id=? WHERE key='upstream'", (first,)
+        )
+        middle = reg.register(db, "middle", "中间", "upstream", {"upstream": first})[
+            "version_id"
+        ]
+        db.execute(
+            "UPDATE factors SET default_version_id=? WHERE key='middle'", (middle,)
+        )
+        latest = reg.register(db, "upstream", "上游", latest_formula, {}, base=first)[
+            "version_id"
+        ]
+        db.execute(
+            "UPDATE factors SET default_version_id=? WHERE key='upstream'", (latest,)
+        )
+        original_jobs = db.execute("SELECT count(*) FROM factor_jobs").fetchone()[0]
+    entries = [entry("valid"), entry("child", "middle"), entry("middle", "UPSTREAM")]
+    if incoming_formula is not None:
+        entries.append(entry("upstream", incoming_formula))
+    document = bundle(factors=entries, operators=[custom()])
+    document.factor_sources["classic"] = "技术指标"
+    if conflict:
+        with pytest.raises(ValueError, match="已有依赖公式不同"):
+            library.load(root, document)
+        with reg.catalog(root) as db:
+            assert {v["key"] for v in reg.versions(db)} == {"upstream", "middle"}
+            assert (
+                db.execute("SELECT count(*) FROM factor_jobs").fetchone()[0]
+                == original_jobs
+            )
+            assert not db.execute("SELECT * FROM factor_library_settings").fetchall()
+        assert operators.read(root) == {}
+    else:
+        assert library.load(root, document)["imported"] == 2
+        with reg.catalog(root) as db:
+            child = next(v for v in reg.versions(db) if v["key"] == "child")
+            assert reg.dependencies(db, child["id"]) == {"middle": middle}
+            assert reg.dependencies(db, middle) == {"upstream": first}
+
+
 def test_export_respects_import_size_limit(root, monkeypatch):
     library.load(root, bundle(factors=[entry()]))
     monkeypatch.setattr(library, "MAX_BYTES", 1)
