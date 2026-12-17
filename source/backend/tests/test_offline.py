@@ -438,6 +438,9 @@ def test_older_snapshot_migrates(tmp_path, monkeypatch, schema):
         sqlite.initialize_databases(src)
         export(src, tmp_path / "old.sfk")
     restore(tmp_path / "old.sfk", tmp_path / "dest")
+    with connection(tmp_path / "dest" / "backtests.db") as db:
+        assert db.execute("pragma user_version").fetchone() == (sqlite.VERSION,)
+        assert db.execute("select count(*) from strategies").fetchone() == (0,)
     with store(tmp_path / "dest") as db:
         assert db.execute("pragma user_version").fetchone() == (sqlite.VERSION,)
         assert db.execute("select instance from input_state").fetchone()
