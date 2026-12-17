@@ -78,8 +78,9 @@ def list_benchmarks(root):
     from stockfarm.storage.repositories.bars.daily import store
 
     with store(root) as db:
-        _, status = calendar(db)
+        stock_days, status = calendar(db)
         through = status["complete_through"]
+        required = {d for d in stock_days if through is not None and d <= through}
         dates = [
             d
             for (d,) in db.execute(
@@ -113,7 +114,7 @@ def list_benchmarks(root):
                     "bar_count": len(seen),
                     "missing_count": len(missing),
                     "aligned_through": through
-                    if through and last and last >= through
+                    if through in seen and required <= seen
                     else None,
                 }
             )

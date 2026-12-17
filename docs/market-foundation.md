@@ -18,7 +18,7 @@
 
 指数日 K 与股票回补状态隔离，不生成股票检查点、复权事件或证券永久列，也不写行情变更游标。单指数同步可使用 `POST /api/daily/sync/{symbol}`。批量同步使用 `POST /api/daily/sync-benchmarks`，可传指数 `symbols` 与 `mode`（`incremental` 或 `full`），返回 202 和任务 ID。全量回补允许上游历史缺口，但要求覆盖区间末端。增量校验请求开放日完整性。每日股票增量完成后会尝试刷新本地已有的指数数据，指数刷新失败只记告警。
 
-`GET /api/daily/benchmarks` 返回每只指数的首末日期、连续区间起点、实际条数、缺失日数及对齐到的股票完成日。`load_benchmark(db, symbol, days, strict=True)` 按传入开放日对齐开盘、收盘和收益率，不前向填充缺值。收益率以前一个上海开放日的价格为基准，首日若没有前一开放日数据则为空。严格模式遇到缺行情时抛出 `BenchmarkCoverageError`，包含缺失日期。
+`GET /api/daily/benchmarks` 返回每只指数的首末日期、连续区间起点、实际条数、缺失日数及对齐到的股票完成日。只有指数正式不复权行情覆盖股票 `ready_start` 至 `complete_through` 的全部开放日，`aligned_through` 才返回股票完成日，否则为空。该区间外的缺口不影响对齐状态。`load_benchmark(db, symbol, days, strict=True)` 按传入开放日对齐开盘、收盘和收益率，不前向填充缺值。收益率以前一个上海开放日的价格为基准，首日若没有前一开放日数据则为空。严格模式遇到缺行情时抛出 `BenchmarkCoverageError`，包含缺失日期。
 
 ## 数据能力探针
 

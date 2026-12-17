@@ -5,6 +5,7 @@ from test_daily import ROWS, seed
 
 from stockfarm.main import app
 from stockfarm.services.backfill.daily import normalize_index
+from stockfarm.services.capabilities import capabilities
 from stockfarm.services.market.benchmarks import (
     BENCHMARK_INDICES,
     BenchmarkCoverageError,
@@ -165,6 +166,58 @@ def test_returns_and_continuous_coverage(tmp_path):
         assert np.isnan(series.ret_close[0])
     item = next(b for b in list_benchmarks(tmp_path) if b["symbol"] == "000300.SH")
     assert item["missing_count"] == 1 and item["continuous_from"] == 20261211
+
+
+@pytest.mark.parametrize(
+    ("days", "aligned"),
+    [
+        ([], False),
+        ([10], False),
+        ([10, 14], False),
+        ([9, 11, 14], False),
+        ([11], False),
+        ([10, 11], True),
+        ([10, 11, 14, 16], True),
+        ([8, 10, 11], True),
+    ],
+)
+def test_alignment_requires_complete_stock_interval(
+    tmp_path, monkeypatch, days, aligned
+):
+    from test_factor_market import populate
+
+    monkeypatch.setenv("STOCKFARM_FACTOR_START", "20261210")
+    populate(tmp_path)
+    ensure_indices(tmp_path)
+    with store(tmp_path) as db:
+        with db:
+            db.executemany(
+                "INSERT INTO meta.trading_calendar(exchange,trade_date,is_open) VALUES('SH',?,?)",
+                [(20261208, 1), (20261209, 1), (20261213, 0)]
+                + [(20261200 + day, 1) for day in (14, 15, 16)],
+            )
+        stock = target_stock(db, "000300.SH")
+        if days:
+            bars, _ = normalize_index(
+                stock.instrument_id,
+                [
+                    (f"2026-12-{day:02}", stock.source_symbol, *ROWS[0][2:])
+                    for day in days
+                ],
+                {20261200 + day for day in days},
+                code=stock.source_symbol,
+            )
+            save_batch(db, [(bars, [])], lambda: None, factor_sets=[])
+    item = next(b for b in list_benchmarks(tmp_path) if b["symbol"] == "000300.SH")
+    assert item["aligned_through"] == (20261211 if aligned else None)
+    status = capabilities(tmp_path)
+    assert status["daily_ready"] and status["complete_through"] == 20261211
+    assert ("000300.SH" in status["benchmarks"]["aligned"]) == aligned
+    if aligned:
+        with store(tmp_path) as db:
+            assert not load_benchmark(
+                db, "000300.SH", [20261210, 20261211]
+            ).missing_days
 
 
 def test_attached_refresh_preserves_stock_checkpoints(tmp_path, monkeypatch):

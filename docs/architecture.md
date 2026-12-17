@@ -268,7 +268,7 @@ BaoStock 下载 worker 使用独立进程隔离 SDK 全局连接，默认并发�
 
 启动时幂等注册七只 BaoStock 宽基指数并保留已有主键，复用 metadata.db 和 daily.db，该能力不新增数据库迁移。指数写入不生成股票完成检查点、复权因子、证券列或 change_log。批量同步通过 POST /api/daily/sync-benchmarks 使用 BaoStock 调度槽，支持指定 symbols 与 incremental/full 模式。全量允许历史缺口并记录年份和数量，但必须返回截止开放日。增量必须覆盖请求开放日。日更在股票提交后刷新本地已有宽基，失败只记告警。
 
-GET /api/daily/benchmarks 返回实际覆盖范围、缺口数、连续起点及与股票完成日的对齐状态。共享 load_benchmark 按请求日期输出开收盘价和收益，前值使用前一个日历开放日，缺失保留 NaN，严格模式抛出带 missing_days 的异常。GET /api/capabilities 返回日 K、宽基和交易规则就绪状态，并明确禁用缺乏历史数据支持的行业、成分和财务 PIT 能力。
+GET /api/daily/benchmarks 返回实际覆盖范围、缺口数、连续起点及与股票完成日的对齐状态。aligned_through 要求正式不复权指数行情覆盖股票 ready_start 至 complete_through 的全部开放日，区间外缺口不影响对齐状态。共享 load_benchmark 按请求日期输出开收盘价和收益，前值使用前一个日历开放日，缺失保留 NaN，严格模式抛出带 missing_days 的异常。GET /api/capabilities 返回日 K、宽基和交易规则就绪状态，并明确禁用缺乏历史数据支持的行业、成分和财务 PIT 能力。
 
 ## 可交易性面板
 
