@@ -182,6 +182,7 @@ class StrategyContext:
         self._excluded = {}
         self._reserves = []
         self._cap = 1.0
+        self._industry_limit = None
 
     def _section(self, x):
         return CrossSection(x, self._symbols, self)

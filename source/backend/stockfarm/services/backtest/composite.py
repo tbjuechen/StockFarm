@@ -118,6 +118,7 @@ def select(
     groups = ctx.industry() if max_industry_weight else {}
     if max_industry_weight and not groups:
         raise ValueError("行业上限需要先导入行业数据")
+    ctx._industry_limit = (groups, max_industry_weight) if max_industry_weight else None
     chosen = {}
     used = {}
     unit = min(1 / n, max_single_weight)

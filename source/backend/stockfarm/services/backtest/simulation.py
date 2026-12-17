@@ -226,6 +226,7 @@ def simulate(root, snap, progress):
     target = None
     cap = 1.0
     reserves = []
+    industry_limit = None
     holdings = {}
     logs = []
     ic = {}
@@ -246,15 +247,20 @@ def simulate(root, snap, progress):
                 int(data.flags[t, j]),
             )
 
-        broker.step(day, quote, target, cap=cap, reserves=reserves)
+        broker.step(
+            day,
+            quote,
+            target,
+            cap=cap,
+            reserves=reserves,
+            industry_limit=industry_limit,
+        )
         equity = broker.equity
         positions = {}
         for s, h in broker.positions.items():
-            j = data.index[s]
-            raw = data.prices["close"][t, j]
             positions[s] = PositionInfo(
                 h.value / equity,
-                h.value / raw if raw > 0 else h.units,
+                h.units * h.multiplier,
                 h.entry,
                 h.cost,
                 h.price,
@@ -299,6 +305,7 @@ def simulate(root, snap, progress):
                 eligible = set(ctx.universe) | positions.keys()
                 target = {s: w for s, w in target.items() if s in eligible}
             cap, reserves = ctx._cap, ctx._reserves
+            industry_limit = ctx._industry_limit
         except Exception as exc:
             raise ValueError(f"策略执行失败 · {day} · {exc}") from exc
     if snap["selecting"]:

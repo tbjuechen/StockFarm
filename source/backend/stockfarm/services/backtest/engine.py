@@ -61,6 +61,7 @@ class Holding:
     cost: float
     entry: int
     age: int = 0
+    multiplier: float = 1.0
 
     @property
     def value(self):
@@ -104,7 +105,9 @@ class Broker:
     def equity(self):
         return self.cash + sum(p.value for p in self.positions.values())
 
-    def step(self, day, quote, target=None, *, cap=1.0, reserves=()):
+    def step(
+        self, day, quote, target=None, *, cap=1.0, reserves=(), industry_limit=None
+    ):
         c = self.cfg
         prev = self.equity
         signal = self.series["days"][-1] if self.series["days"] else day
@@ -171,7 +174,13 @@ class Broker:
             q = quote(s)
             p.age += 1
             if int(q.flag) & F.OUTSIDE:
-                record(s, "FORCED_DELIST", 0, price=p.price, shares=p.units)
+                record(
+                    s,
+                    "FORCED_DELIST",
+                    0,
+                    price=p.price / p.multiplier,
+                    shares=p.units * p.multiplier,
+                )
                 self.cash += p.value
                 del self.positions[s]
                 self.pending.pop(s, None)
@@ -249,9 +258,26 @@ class Broker:
             )
             for s, w in buys.items()
         }
-        need = sum(v * (1 + slip) + fee(v * (1 + slip)) for v in budgets.values())
+        # Substitutions and redistribution must respect the signal-day grouping.
+        # Locked holdings still occupy their industry budget.
+        if industry_limit:
+            groups, maximum = industry_limit
+            room = {}
+            for s, holding in self.positions.items():
+                group = groups.get(s)
+                room[group] = room.get(group, maximum * base) - holding.value
+            for s, budget in budgets.items():
+                group = groups.get(s)
+                left = max(0, room.get(group, maximum * base))
+                budgets[s] = min(budget, left)
+                room[group] = left - budgets[s]
+        need = sum(
+            v * (1 + slip) + fee(v * (1 + slip)) for v in budgets.values() if v > 0
+        )
         ratio = min(1, self.cash / need) if need else 0
         for s, budget in budgets.items():
+            if budget <= 0:
+                continue
             q = quote(s)
             limit = (
                 self.cash
@@ -279,6 +305,8 @@ class Broker:
             q = quote(s)
             if q.close > 0 and (c.frictionless or not int(q.flag) & F.SUSPENDED):
                 p.price = q.close
+                if q.raw > 0 and q.adjusted > 0:
+                    p.multiplier = q.adjusted / q.raw
         equity = self.equity
         for k, v in zip(
             self.series,

@@ -57,3 +57,27 @@ def test_free():
     b.step(2, lambda s: Quote(11, 22, 33, F.LIMIT_UP_OPEN), {"a": 1})
     assert b.equity == pytest.approx(1.5e6)
     assert not b.trades[0]["commission"]
+
+
+def test_locked_industry_budget_and_delist_share_units():
+    b = Broker(
+        ExecutionConfig(
+            start_date=1,
+            end_date=4,
+            initial_capital=10000,
+            frictionless=True,
+            unfilled_cash_policy="redistribute",
+        )
+    )
+    b.step(1, None)
+    b.step(
+        2,
+        lambda s: Quote(10, 100, 100, 0),
+        {"a": 0.5, "b": 0.5},
+        industry_limit=({"a": "bank", "b": "bank"}, 0.6),
+    )
+    assert b.cash == pytest.approx(4000)
+    b.step(3, lambda s: Quote(0, 0, 0, F.OUTSIDE))
+    assert b.trades[-1]["price"] == 10
+    assert b.trades[-1]["shares"] == pytest.approx(100)
+    assert b.cash == pytest.approx(10000)
