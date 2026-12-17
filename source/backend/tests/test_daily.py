@@ -161,7 +161,7 @@ class Result:
         self.data=rows
         (root/str(os.getpid())).touch()
         for i in range(100):
-            if len(list(root.glob("[0-9]*")))==2:break
+            if len(list(root.glob("[0-9]*")))>=2:break
             time.sleep(.01)
         else: raise RuntimeError("workers did not overlap")
     def next(self):return self.cur_row_num<len(self.data)

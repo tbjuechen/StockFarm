@@ -103,7 +103,12 @@ def _retry(
 
 
 def download(
-    jobs: Sequence[DownloadJob], workers: int, metrics: TransferMetrics
+    jobs: Sequence[DownloadJob],
+    workers: int,
+    metrics: TransferMetrics,
+    *,
+    report_transfer: bool = True,
+    attempts: int = FETCH_ATTEMPTS,
 ) -> Iterator[tuple[str, DownloadResult]]:
     """Bound outstanding results to one batch per worker, consume in completion order."""
     if not jobs:
@@ -124,14 +129,17 @@ def download(
             requests=counter.value,
             download_ms=round((monotonic() - started) * 1000),
         )
-        progress(DOWNLOAD, message, transfer=metrics)
+        if report_transfer:
+            progress(DOWNLOAD, message, transfer=metrics)
+        else:
+            progress(DOWNLOAD, message)
 
     with ProcessPoolExecutor(
         size, mp_context=ctx, initializer=connect, initargs=(counter,)
     ) as pool:
         while True:
             while len(pending) < size and (job := next(todo, None)):
-                pending[pool.submit(fetch, job)] = job.key
+                pending[pool.submit(fetch, job, attempts)] = job.key
                 report(f"正在下载 {job.key}", job.key)
             if not pending:
                 break

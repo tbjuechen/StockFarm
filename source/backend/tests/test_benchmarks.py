@@ -245,7 +245,8 @@ def test_attached_refresh_preserves_stock_checkpoints(tmp_path, monkeypatch):
         monkeypatch.setattr(daily, "sync_index", fail)
         monkeypatch.setattr(daily, "progress", lambda *a, **kw: None)
         daily.refresh_benchmarks(db, "2026-12-11")
-        assert seen
+        # All 7 registered benchmarks are attempted, including empty cold-start indices.
+        assert {call[3] for call in seen} == set(BENCHMARK_INDICES)
         assert db.execute("SELECT * FROM daily_imports").fetchall() == checkpoints
         assert db.execute("SELECT * FROM change_log").fetchall() == changes
 

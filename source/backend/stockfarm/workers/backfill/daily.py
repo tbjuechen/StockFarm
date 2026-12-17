@@ -231,6 +231,8 @@ def sync_index(
     symbol: str = INDEX_SYMBOL,
     *,
     full: bool = False,
+    report_transfer: bool = True,
+    attempts: int | None = None,
 ) -> None:
     stock = target_stock(db, symbol)
     if not stock:
@@ -242,7 +244,12 @@ def sync_index(
     metrics = stats(1)
     metrics.pop("factors")
     metrics.update(unit="stock", batch_size=1, range=f"{start} 至 {end}")
-    for _, (rows, _) in download([DownloadJob(code, start, end)], 1, metrics):
+    kwargs = {}
+    if not report_transfer:
+        kwargs["report_transfer"] = False
+    if attempts is not None:
+        kwargs["attempts"] = attempts
+    for _, (rows, _) in download([DownloadJob(code, start, end)], 1, metrics, **kwargs):
         bars, skipped = normalize_index(pk, rows, dates, code=code, full=full)
         missing = dates - {day_number(row[0]) for row in rows}
         if missing:
@@ -290,7 +297,17 @@ def sync_benchmarks(
                 first = max(first, latest + 1)
             dates = open_dates(db, first, day_number(end))
             if dates:
-                sync_index(db, iso(min(dates)), iso(max(dates)), symbol, full=full)
+                extra = (
+                    {"report_transfer": False, "attempts": 1} if tolerate_errors else {}
+                )
+                sync_index(
+                    db,
+                    iso(min(dates)),
+                    iso(max(dates)),
+                    symbol,
+                    full=full,
+                    **extra,
+                )
         except Exception as exc:
             if not tolerate_errors:
                 raise
@@ -298,15 +315,9 @@ def sync_benchmarks(
 
 
 def refresh_benchmarks(db, end):
-    symbols = [
-        s
-        for s in BENCHMARK_INDICES
-        if db.execute(
-            "SELECT 1 FROM bars_1d b JOIN meta.instruments i ON i.id=b.instrument_id WHERE i.symbol=? LIMIT 1",
-            (s,),
-        ).fetchone()
-    ]
-    sync_benchmarks(db, symbols, "1990-12-19", end, tolerate_errors=True)
+    symbols = [s for s in BENCHMARK_INDICES if target_stock(db, s) is not None]
+    if symbols:
+        sync_benchmarks(db, symbols, "1990-12-19", end, tolerate_errors=True)
 
 
 def main(start, end, mode, strategy, workers, symbol=None):
@@ -330,8 +341,7 @@ def main(start, end, mode, strategy, workers, symbol=None):
         stocks = universe(db)
         if strategy == "stock":
             by_stock(db, mode == "full", days, stocks, workers)
-            if mode == "incremental":
-                refresh_benchmarks(db, end)
+            refresh_benchmarks(db, end)
             progress(RECONCILED_DONE, "已完成全部交易日")
         else:
             metrics = stats(len(days))
@@ -341,8 +351,7 @@ def main(start, end, mode, strategy, workers, symbol=None):
             ):
                 metrics["message"] = publish(db, day_number(dt), rows, stocks, metrics)
             verify(metrics)
-            if mode == "incremental":
-                refresh_benchmarks(db, end)
+            refresh_benchmarks(db, end)
             progress(DIRECT_DONE, "已完成全部交易日")
 
 
